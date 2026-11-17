@@ -63,6 +63,7 @@ Many policies can hit these, so they are shared rather than allocated per policy
 | `960003` | `policy.FaultCodeNoModelAvailable` | **A model-routing policy has no model left to route to** — every configured model suspended or excluded, so the request never reached a provider. Type `Mediation`, direction `Request`. |
 | `960004` | `policy.FaultCodeInvalidRequestHeader` | **A request header the policy needed is missing, malformed, or contradicts the body.** The failure is the caller's. Type `Validation`, direction `Request`. |
 | `960005` | `policy.FaultCodeInvalidRequestURI` | **The request path or query string could not be used** — a query string that does not parse, a path that does not match the shape the policy rewrites. The failure is the caller's. Type `Validation`, direction `Request`. |
+| `960006` | `policy.FaultCodeNoBackendAvailable` | **A backend-routing policy has no Backend it may route the request to** — the value it chose names none, or one outside the API's allowlist, or the Backend it chose can't take the request. The request never reached an upstream. Type `Mediation`, direction `Request`. |
 
 Do not allocate a per-policy code for any of these. `FaultDetails.Policy` already carries *which*
 policy failed — the gateway fills it in and it reaches the analytics event — so a code that
@@ -89,7 +90,7 @@ the wrong range files the rejection as the wrong kind of failure.
 | `900800`–`900899` | throttling | `policy.FaultCodeThrottled*` |
 | `101500`–`101599`, `303001` | upstream / target | `policy.FaultCodeUpstream*` |
 | `906000`–`906399` | guardrail | `policy.GuardrailCode*` — one block, one range test |
-| `960000`–`964999` | **shipped policies** — `other` | `FaultCodeMediationFailed`, `FaultCodeInvalidRequestBody`, `FaultCodeProviderStreamFailed`, `FaultCodeNoModelAvailable`, `FaultCodeInvalidRequestHeader`, `FaultCodeInvalidRequestURI` (`960000`–`960005`), plus any specific ones |
+| `960000`–`964999` | **shipped policies** — `other` | `FaultCodeMediationFailed`, `FaultCodeInvalidRequestBody`, `FaultCodeProviderStreamFailed`, `FaultCodeNoModelAvailable`, `FaultCodeInvalidRequestHeader`, `FaultCodeInvalidRequestURI`, `FaultCodeNoBackendAvailable` (`960000`–`960006`), plus any specific ones |
 | `965000`–`969999` | **reserved for your own policies** — `other` | yours to allocate; nothing shipped will ever take a number here |
 
 Classifying as `other` is the honest answer for a condition the taxonomy has no category for —
