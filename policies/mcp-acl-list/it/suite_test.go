@@ -27,7 +27,7 @@ import (
 	"github.com/wso2/gateway-controllers/policies/mcp-acl-list/it/steps"
 )
 
-var config = suite.Config{Register: steps.Register}
+var config = suite.Config{RegisterWithBase: steps.Register}
 
 func TestMain(m *testing.M) {
 	suite.Main(m, config)

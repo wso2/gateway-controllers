@@ -64,3 +64,8 @@ blocks:
       - name: mcp-acl-list-validation
         features:
           - features/mcp_acl_list_validation.feature
+      # A real MCP SDK client chooses its own handshake; the proxy declares 2025-11-25 and the
+      # upstream path is version-neutral, so no version tag.
+      - name: mcp-acl-list-sdk-client
+        features:
+          - features/mcp_acl_list_sdk_client.feature
