@@ -25,13 +25,20 @@ Feature: MCP proxies throttled by mcp-ratelimit
   # request, which mirrors the method and capability name into headers; the others send
   # handshake-era requests, which mirror nothing.
   #
-  # The runner is gated to gateway builds later than 1.2.0 because the modern scenarios need the
-  # operation resolver, which no released 1.2.0 carries.
+  # The handshake-era scenarios run on gateways 1.1.0, 1.2.0 and latest: they build their upstream
+  # URL with ${CTX:gatewayMCPUpstreamPath}. The modern scenario needs the operation resolver, which
+  # no released 1.2.0 carries, so it starts with a gateway-version step and runs on latest only.
+  #
+  # A "# MRL #N" line above a scenario names the row of the MRL test-scenario sheet it covers.
 
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
+  # MRL #1: a tool rule with a name, a limit and a duration deploys.
+  # MRL #7: the calls within the limit reach the MCP server; the next one is rejected with 429.
+  # MRL #10: an allowed call carries the limit and the number of calls left.
+  # MRL #13: a tool without a rule is still allowed after another tool's limit is reached.
   @gateway-v1.2
   Scenario: An MCP proxy with mcp-ratelimit throttles a specific tool
     Given I generate a unique resource name from "mcp-ratelimit-tool" and store it as "mcpName"
@@ -45,8 +52,8 @@ Feature: MCP proxies throttled by mcp-ratelimit
       | version           | ${CTX:mcpVersion}                 |
       | context           | ${CTX:mcpContext}                 |
       | specVersion       | 2025-06-18                         |
-      | spec.upstream.url | http://testbench:3009/mcp          |
-      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":2,"duration":"1m"}]}]}}] |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]}}] |
     Then the response should be successful
 
     And I set header "Content-Type" to "application/json"
@@ -88,6 +95,7 @@ Feature: MCP proxies throttled by mcp-ratelimit
     And I delete the MCP proxy "${CTX:mcpName}"
     Then the response should be successful
 
+  # MRL #24: a method rule on tools/list rejects the call past its limit with 429.
   @gateway-v1.2
   Scenario: An MCP proxy with mcp-ratelimit throttles a JSON-RPC method
     Given I generate a unique resource name from "mcp-ratelimit-method" and store it as "mcpName"
@@ -101,8 +109,8 @@ Feature: MCP proxies throttled by mcp-ratelimit
       | version           | ${CTX:mcpVersion}                 |
       | context           | ${CTX:mcpContext}                 |
       | specVersion       | 2025-06-18                         |
-      | spec.upstream.url | http://testbench:3009/mcp          |
-      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"methods":[{"name":"tools/list","limits":[{"limit":2,"duration":"1m"}]}]}}] |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"methods":[{"name":"tools/list","limits":[{"limit":2,"duration":"1h"}]}]}}] |
     Then the response should be successful
 
     And I set header "Content-Type" to "application/json"
@@ -147,8 +155,10 @@ Feature: MCP proxies throttled by mcp-ratelimit
   # The limit is per capability, so the policy has to know which one was invoked before it can
   # count. Counting is engine state carried across requests, which is why the third call is the
   # assertion rather than the first.
+  # MRL #46 (plain Mcp-Name): a limited tool named in the mirrored headers is rejected past the limit.
   Scenario: mcp-ratelimit counts a tool named by the mirrored header
-    Given I generate a unique resource name from "mcp-rl-modern" and store it as "mcpName"
+    Given the gateway version satisfies ">1.2.0"
+    And I generate a unique resource name from "mcp-rl-modern" and store it as "mcpName"
     And I generate a unique value from "mcp-rl-modern" and store it as "mcpDisplayName"
     And I generate a unique API version from "mcp-rl-modern" and store it as "mcpVersion"
     And I generate a unique API context from "/mcp-rl-modern" and store it as "mcpContext"
@@ -159,8 +169,8 @@ Feature: MCP proxies throttled by mcp-ratelimit
       | version           | ${CTX:mcpVersion}         |
       | context           | ${CTX:mcpContext}         |
       | specVersion       | 2026-07-28                |
-      | spec.upstream.url | http://testbench:3009/mcp |
-      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":2,"duration":"1m"}]}]}}] |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]}}] |
     Then the response should be successful
 
     # The warm-up is an echo call, which no rule targets, so waiting for the route to come live

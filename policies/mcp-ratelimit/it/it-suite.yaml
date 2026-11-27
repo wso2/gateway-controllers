@@ -42,11 +42,12 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
+      # No gateway tag: the one scenario that needs a gateway newer than 1.2.0 (a 2026-07-28 request)
+      # gates itself with "the gateway version satisfies".
       - name: mcp-ratelimit-policy
-        tags: "gateway-version>1.2.0"
         features:
           - features/mcp_ratelimit.feature
+      # No gateway tag: the recorded 429 is the same on gateways 1.1.0, 1.2.0 and latest.
       - name: mcp-ratelimit
-        tags: "gateway-version>=1.2.0"
         features:
           - features/mcp_ratelimit_error_compatibility.feature
