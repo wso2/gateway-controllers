@@ -42,6 +42,9 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
+      - name: prompt-decorator-text
+        features:
+          - features/prompt_decorator_text.feature
       - name: prompt-decorator
         features:
           - features/prompt_decorator.feature
