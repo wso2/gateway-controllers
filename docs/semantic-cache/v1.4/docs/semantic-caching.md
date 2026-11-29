@@ -288,7 +288,7 @@ embedding_provider_allowed_endpoints = ["https://<resource>.openai.azure.com"]
 
 **Gateway versions**
 
-v1.4 needs Go 1.26.10 or later to build. The latest gateway's builder has it. A 1.2.0 gateway's builder
+v1.4 needs Go 1.26.11 or later to build. The latest gateway's builder has it. A 1.2.0 gateway's builder
 downloads a newer Go during the build, so the build machine needs internet access. A 1.1.0 gateway's builder
 can't build v1.4: pin the policy to `@v1.3.0` in `build.yaml` before rebuilding, because `@v1` would pick
 v1.4.
