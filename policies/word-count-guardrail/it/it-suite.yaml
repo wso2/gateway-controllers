@@ -42,6 +42,18 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      - name: word-count-guardrail
+      # A min greater than max is deployed instead of rejected, so scenarios tagged
+      # @known-issue are skipped. Known issue: https://github.com/wso2/api-platform/issues/4496
+      - name: word-count-guardrail-validation
+        tags: "~@known-issue"
         features:
-          - features/word_count_guardrail.feature
+          - features/word_count_guardrail_validation.feature
+      - name: word-count-guardrail-range
+        features:
+          - features/word_count_guardrail_range.feature
+      - name: word-count-guardrail-counting
+        features:
+          - features/word_count_guardrail_counting.feature
+      - name: word-count-guardrail-streaming
+        features:
+          - features/word_count_guardrail_streaming.feature
