@@ -45,6 +45,9 @@ blocks:
       - name: prompt-decorator-text
         features:
           - features/prompt_decorator_text.feature
+      - name: prompt-decorator-messages
+        features:
+          - features/prompt_decorator_messages.feature
       - name: prompt-decorator
         features:
           - features/prompt_decorator.feature
