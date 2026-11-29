@@ -30,6 +30,7 @@ import (
 	"maps"
 	"math"
 	"net/textproto"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -225,6 +226,7 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the JSON response field "([^"]*)" should be "([^"]*)"$`, b.jsonFieldIs)
 	sc.Step(`^the JSON response field "([^"]*)" should not equal "([^"]*)"$`, b.jsonFieldNotEqual)
 	sc.Step(`^the JSON response field "([^"]*)" should be:$`, b.jsonFieldIsDoc)
+	sc.Step(`^the JSON response field "([^"]*)" should equal JSON:$`, b.jsonFieldEqualsJSON)
 	sc.Step(`^the JSON response field "([^"]*)" should contain "([^"]*)"$`, b.jsonFieldContains)
 	sc.Step(`^the JSON response field "([^"]*)" should contain "([^"]*)" before "([^"]*)"$`,
 		b.jsonFieldContainsBefore)
@@ -2060,6 +2062,57 @@ func (b *Base) jsonFieldNotEqual(ctx context.Context, field, want string) error 
 // for instance — or spanning lines is only expressible as a DocString.
 func (b *Base) jsonFieldIsDoc(ctx context.Context, field string, want *godog.DocString) error {
 	return b.jsonFieldIs(ctx, field, want.Content)
+}
+
+// jsonFieldEqualsJSON checks that a field of the JSON response, such as "json.messages", equals
+// the JSON in the doc string. The doc string can contain ${CTX:...} values. They are pasted in
+// as-is, so a value used inside a JSON string must not contain quotes, backslashes or line
+// breaks. Both sides are parsed before comparing, so spacing, key order inside objects and number
+// format (1 vs 1.0) don't matter, but array order and every value do. Use it for objects and
+// arrays: "should be:" can't compare those, because it turns them into Go's own text format, not
+// JSON.
+func (b *Base) jsonFieldEqualsJSON(ctx context.Context, field string, want *godog.DocString) error {
+	expanded, err := stepscommon.Expand(ctx, want.Content)
+	if err != nil {
+		return err
+	}
+	var expected any
+	if err := json.Unmarshal([]byte(expanded), &expected); err != nil {
+		return fmt.Errorf("the expected value of JSON field %q is not valid JSON after filling in "+
+			"stored values: %w\n%s", field, err, expanded)
+	}
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	if !resp.HasBody() {
+		return fmt.Errorf("reading JSON field %s: response has no body: %s", field, resp.Describe())
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		return fmt.Errorf("response is not a JSON object: %w (%s)", err, resp.Describe())
+	}
+	got, present := traverseJSON(doc, field)
+	if !present {
+		return fmt.Errorf("JSON field %q is absent from %s", field, resp.Describe())
+	}
+	if !reflect.DeepEqual(got, expected) {
+		return fmt.Errorf("JSON field %q: expected %s, got %s: %s",
+			field, compactJSON(expected), compactJSON(got), resp.Describe())
+	}
+	return nil
+}
+
+// compactJSON turns a parsed JSON value back into one line of JSON, with object keys sorted, so
+// an error message shows both sides in the same form.
+func compactJSON(value any) string {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return fmt.Sprintf("%v", value)
+	}
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 // jsonFieldIsNumber asserts the field at a dotted path holds exactly the given number.
