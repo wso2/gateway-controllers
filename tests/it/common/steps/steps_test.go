@@ -208,6 +208,129 @@ func TestJSONFieldContainsBefore(t *testing.T) {
 	}
 }
 
+func TestJSONFieldEqualsJSON(t *testing.T) {
+	// The response every case reads: two messages, the second with a number, true and null.
+	const first = `{"role":"system","content":"Be brief."}`
+	const second = `{"role":"user","content":"Hi","n":1,"ok":true,"tool":null}`
+	const body = `{"json":{"messages":[` + first + `,` + second + `]}}`
+
+	tests := []struct {
+		name    string
+		field   string
+		want    string
+		wantErr string // empty when the step must pass
+	}{
+		// Cases that must pass.
+		{
+			name:  "same value, keys in another order and extra spaces",
+			field: "json.messages",
+			want:  `[ {"content":"Be brief.","role":"system"}, {"tool":null,"ok":true,"n":1.0,"content":"Hi","role":"user"} ]`,
+		},
+		{
+			name:  "a stored value is filled in",
+			field: "json.messages[0]",
+			want:  `{"role":"system","content":"${CTX:instruction}"}`,
+		},
+		{
+			name:  "a string",
+			field: "json.messages[1].content",
+			want:  `"Hi"`,
+		},
+		{
+			name:  "a number",
+			field: "json.messages[1].n",
+			want:  `1`,
+		},
+		{
+			name:  "true",
+			field: "json.messages[1].ok",
+			want:  `true`,
+		},
+		{
+			name:  "null counts as present",
+			field: "json.messages[1].tool",
+			want:  `null`,
+		},
+
+		// Cases that must fail.
+		{
+			name:    "items in another order",
+			field:   "json.messages",
+			want:    `[` + second + `,` + first + `]`,
+			wantErr: `JSON field "json.messages": expected`,
+		},
+		{
+			name:    "one value differs",
+			field:   "json.messages[0]",
+			want:    `{"role":"system","content":"Be short."}`,
+			wantErr: `expected {"content":"Be short.","role":"system"}, got {"content":"Be brief.","role":"system"}`,
+		},
+		{
+			name:    "an extra item",
+			field:   "json.messages",
+			want:    `[` + first + `,` + second + `,` + second + `]`,
+			wantErr: `JSON field "json.messages": expected`,
+		},
+		{
+			name:    "an object with a key missing",
+			field:   "json.messages[0]",
+			want:    `{"role":"system"}`,
+			wantErr: `JSON field "json.messages[0]": expected`,
+		},
+		{
+			name:    "an object with an extra key",
+			field:   "json.messages[0]",
+			want:    `{"role":"system","content":"Be brief.","extra":1}`,
+			wantErr: `JSON field "json.messages[0]": expected`,
+		},
+		{
+			name:    "a string where the response has a number",
+			field:   "json.messages[1].n",
+			want:    `"1"`,
+			wantErr: `JSON field "json.messages[1].n": expected`,
+		},
+		{
+			name:    "absent field",
+			field:   "json.history",
+			want:    `[]`,
+			wantErr: "is absent",
+		},
+		{
+			name:    "index past the end",
+			field:   "json.messages[5]",
+			want:    `{}`,
+			wantErr: "is absent",
+		},
+		{
+			name:    "expected value is not valid JSON",
+			field:   "json.messages",
+			want:    `[{"role":}]`,
+			wantErr: "is not valid JSON",
+		},
+		{
+			name:    "a stored value that was never set",
+			field:   "json.messages[0]",
+			want:    `{"role":"system","content":"${CTX:missing}"}`,
+			wantErr: `no value in context for key "missing"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			local := tcontext.NewLocal("runner")
+			local.Set("instruction", "Be brief.")
+			ctx := tcontext.WithLocal(context.Background(), local)
+			require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{Body: []byte(body)}))
+
+			err := (&Base{}).jsonFieldEqualsJSON(ctx, tt.field, &godog.DocString{Content: tt.want})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestResponseHeaderPattern(t *testing.T) {
 	tests := []struct {
 		name    string
