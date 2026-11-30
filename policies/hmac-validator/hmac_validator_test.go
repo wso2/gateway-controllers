@@ -324,7 +324,7 @@ func TestOnRequestBody_NilBody(t *testing.T) {
 func TestOnRequestBody_HexEncoding(t *testing.T) {
 	p := &HmacValidatorPolicy{
 		cfg: PolicyConfig{
-			KeyMap:         map[string][]byte{"k": []byte("s")},
+			KeyMap:          map[string][]byte{"k": []byte("s")},
 			SignatureHeader: "x-signature",
 			KeyHeader:       "key",
 			Algorithm:       "sha256",
@@ -350,7 +350,7 @@ func TestOnRequestBody_HexEncoding(t *testing.T) {
 func TestOnRequestBody_CustomDelimiter(t *testing.T) {
 	p := &HmacValidatorPolicy{
 		cfg: PolicyConfig{
-			KeyMap:         map[string][]byte{"k": []byte("s")},
+			KeyMap:          map[string][]byte{"k": []byte("s")},
 			SignatureHeader: "x-signature",
 			KeyHeader:       "key",
 			Algorithm:       "sha256",
@@ -907,13 +907,13 @@ func TestSignaturePrefix_ValidPrefix_Passes(t *testing.T) {
 
 	p := &HmacValidatorPolicy{cfg: PolicyConfig{
 		KeyMap:          map[string][]byte{"key-alpha": []byte("secret-alpha")},
-		SignatureHeader:  defaultSignatureHeader,
-		KeyHeader:        defaultKeyHeader,
-		Algorithm:        defaultAlgorithm,
-		Encoding:         defaultEncoding,
-		SignedContent:    []string{tokenBody, "header:Content-Type", tokenBodyLength, "header:X-Request-Id"},
-		Delimiter:        defaultDelimiter,
-		SignaturePrefix:  "sha256=",
+		SignatureHeader: defaultSignatureHeader,
+		KeyHeader:       defaultKeyHeader,
+		Algorithm:       defaultAlgorithm,
+		Encoding:        defaultEncoding,
+		SignedContent:   []string{tokenBody, "header:Content-Type", tokenBodyLength, "header:X-Request-Id"},
+		Delimiter:       defaultDelimiter,
+		SignaturePrefix: "sha256=",
 	}}
 
 	ctx := buildReqCtx(map[string]string{
@@ -936,13 +936,13 @@ func TestSignaturePrefix_MissingPrefix_Returns401(t *testing.T) {
 
 	p := &HmacValidatorPolicy{cfg: PolicyConfig{
 		KeyMap:          map[string][]byte{"key-alpha": []byte("secret-alpha")},
-		SignatureHeader:  defaultSignatureHeader,
-		KeyHeader:        defaultKeyHeader,
-		Algorithm:        defaultAlgorithm,
-		Encoding:         defaultEncoding,
-		SignedContent:    []string{tokenBody, "header:Content-Type", tokenBodyLength, "header:X-Request-Id"},
-		Delimiter:        defaultDelimiter,
-		SignaturePrefix:  "sha256=",
+		SignatureHeader: defaultSignatureHeader,
+		KeyHeader:       defaultKeyHeader,
+		Algorithm:       defaultAlgorithm,
+		Encoding:        defaultEncoding,
+		SignedContent:   []string{tokenBody, "header:Content-Type", tokenBodyLength, "header:X-Request-Id"},
+		Delimiter:       defaultDelimiter,
+		SignaturePrefix: "sha256=",
 	}}
 
 	ctx := buildReqCtx(map[string]string{
@@ -971,7 +971,7 @@ func TestBodyHashToken_ValidSignature(t *testing.T) {
 	canonical := bodyHash + "application/json"
 
 	p := &HmacValidatorPolicy{cfg: PolicyConfig{
-		KeyMap:         map[string][]byte{"key-alpha": []byte("secret-alpha")},
+		KeyMap:          map[string][]byte{"key-alpha": []byte("secret-alpha")},
 		SignatureHeader: defaultSignatureHeader,
 		KeyHeader:       defaultKeyHeader,
 		Algorithm:       defaultAlgorithm,
@@ -999,7 +999,7 @@ func TestBodyHashToken_WrongBody_Returns401(t *testing.T) {
 	canonical := wrongBodyHash + "application/json"
 
 	p := &HmacValidatorPolicy{cfg: PolicyConfig{
-		KeyMap:         map[string][]byte{"key-alpha": []byte("secret-alpha")},
+		KeyMap:          map[string][]byte{"key-alpha": []byte("secret-alpha")},
 		SignatureHeader: defaultSignatureHeader,
 		KeyHeader:       defaultKeyHeader,
 		Algorithm:       defaultAlgorithm,
@@ -1045,7 +1045,7 @@ func buildReqCtxWithPath(headers map[string]string, body []byte, path string) *p
 func TestQueryParamToken_ValidSignature(t *testing.T) {
 	// canonical = "txn-99"
 	p := &HmacValidatorPolicy{cfg: PolicyConfig{
-		KeyMap:         map[string][]byte{"key-alpha": []byte("secret-alpha")},
+		KeyMap:          map[string][]byte{"key-alpha": []byte("secret-alpha")},
 		SignatureHeader: defaultSignatureHeader,
 		KeyHeader:       defaultKeyHeader,
 		Algorithm:       defaultAlgorithm,
@@ -1071,7 +1071,7 @@ func TestQueryParamToken_ValidSignature(t *testing.T) {
 func TestQueryParamToken_MissingParam_EmptyString(t *testing.T) {
 	// canonical = "" (param absent → empty string)
 	p := &HmacValidatorPolicy{cfg: PolicyConfig{
-		KeyMap:         map[string][]byte{"key-alpha": []byte("secret-alpha")},
+		KeyMap:          map[string][]byte{"key-alpha": []byte("secret-alpha")},
 		SignatureHeader: defaultSignatureHeader,
 		KeyHeader:       defaultKeyHeader,
 		Algorithm:       defaultAlgorithm,
@@ -1338,7 +1338,7 @@ func TestNonce_ExpiredEntry_Accepted(t *testing.T) {
 // missing value as "" and accept a request that signed over ""; it must reject it.
 func TestQueryParamToken_SemicolonInQuery_Returns401(t *testing.T) {
 	p := &HmacValidatorPolicy{cfg: PolicyConfig{
-		KeyMap:         map[string][]byte{"key-alpha": []byte("secret-alpha")},
+		KeyMap:          map[string][]byte{"key-alpha": []byte("secret-alpha")},
 		SignatureHeader: defaultSignatureHeader,
 		KeyHeader:       defaultKeyHeader,
 		Algorithm:       defaultAlgorithm,
@@ -1372,7 +1372,7 @@ func TestQueryParamToken_SemicolonInQuery_Returns401(t *testing.T) {
 // Signing only the first value would let an attacker inject extra values.
 func TestQueryParamToken_DuplicateParam_Returns401(t *testing.T) {
 	p := &HmacValidatorPolicy{cfg: PolicyConfig{
-		KeyMap:         map[string][]byte{"key-alpha": []byte("secret-alpha")},
+		KeyMap:          map[string][]byte{"key-alpha": []byte("secret-alpha")},
 		SignatureHeader: defaultSignatureHeader,
 		KeyHeader:       defaultKeyHeader,
 		Algorithm:       defaultAlgorithm,

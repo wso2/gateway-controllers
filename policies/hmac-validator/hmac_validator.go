@@ -205,7 +205,7 @@ func GetPolicy(
 	params map[string]interface{},
 ) (policy.Policy, error) {
 	cfg := PolicyConfig{
-		KeyMap:         make(map[string][]byte),
+		KeyMap:          make(map[string][]byte),
 		SignatureHeader: defaultSignatureHeader,
 		KeyHeader:       defaultKeyHeader,
 		Algorithm:       defaultAlgorithm,
