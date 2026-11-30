@@ -254,6 +254,38 @@ spec:
 
 - Always transmit API keys over HTTPS only and ensure logging practices do not inadvertently expose sensitive key material.
 
+## Identifying the key in later policies
+
+After a successful authentication the policy records which key was used in the
+request's authentication context, next to `ApplicationID` and `ApplicationName`. A later
+policy can read these properties without ever seeing the key value.
+
+| Property | Description |
+|----------|-------------|
+| `APIKeyID` | UUID of the API key. It stays the same when the key is regenerated. |
+| `APIKeyName` | Name of the API key, unique within an API. |
+| `APIKeyOwner` | User who created the API key. |
+
+The properties are set for keys that the platform created. A key that has no value for a
+property leaves it empty.
+
+For example, `advanced-ratelimit` can give each key its own counter, without the key value
+appearing in the counter key or in the logs:
+
+```yaml
+- name: advanced-ratelimit
+  version: v1
+  params:
+    quotas:
+      - name: requests
+        keyExtraction:
+          - type: apiname
+          - type: authproperty
+            key: APIKeyID
+        limits:
+          - { limit: 1000, duration: "24h" }
+```
+
 ## Fault reporting
 
 From v1.3, every rejection this policy makes is also reported to the gateway as a **fault**:
