@@ -71,7 +71,8 @@ parameters:
             Specifies whether requests continue when the moderation check cannot
             be completed (Mistral API error, timeout, invalid response, or a
             JSONPath that cannot be read). True allows passthrough; false blocks.
-            A detected violation is always blocked.
+            A detected violation is always blocked, and so is content Mistral
+            rejects with HTTP 400 or 413 (for example, over its size limit).
           default: false
         showAssessment:
           type: boolean
@@ -255,7 +256,8 @@ parameters:
             Specifies whether responses continue when the moderation check cannot
             be completed (Mistral API error, timeout, invalid response, or a
             JSONPath that cannot be read). True allows passthrough; false blocks.
-            A detected violation is always blocked.
+            A detected violation is always blocked, and so is content Mistral
+            rejects with HTTP 400 or 413 (for example, over its size limit).
           default: false
         showAssessment:
           type: boolean

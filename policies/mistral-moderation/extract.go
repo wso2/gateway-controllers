@@ -62,8 +62,12 @@ func extractReply(payload []byte, params phaseParams) (string, error) {
 // isSSE reports whether payload looks like a server-sent event stream.
 func isSSE(payload []byte) bool {
 	trimmed := bytes.TrimLeft(payload, " \t\r\n")
-	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:")) ||
-		bytes.HasPrefix(trimmed, []byte(":"))
+	for _, field := range []string{"data:", "event:", "id:", "retry:", ":"} {
+		if bytes.HasPrefix(trimmed, []byte(field)) {
+			return true
+		}
+	}
+	return false
 }
 
 // extractSSEText concatenates the streamingJsonPath fragment of every data event. Events
@@ -75,32 +79,64 @@ func isSSE(payload []byte) bool {
 func extractSSEText(payload []byte, streamingJSONPath string) (string, error) {
 	var sb strings.Builder
 	parsed, resolved := 0, 0
-	for _, line := range strings.Split(string(payload), "\n") {
-		line = strings.TrimRight(line, "\r")
-		if !strings.HasPrefix(line, "data:") {
-			continue
+	wildcard := strings.Contains(streamingJSONPath, "*")
+
+	// An event's data fields form one payload, joined by newlines, and a blank line ends the
+	// event, so a JSON event split over several data lines is decoded whole.
+	var data []string
+	dispatch := func() error {
+		if len(data) == 0 {
+			return nil
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
+		payload := strings.TrimSpace(strings.Join(data, "\n"))
+		data = data[:0]
+		if payload == "" || payload == "[DONE]" {
+			return nil
 		}
 		var event map[string]interface{}
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			continue
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			return nil
 		}
 		parsed++
 		value, err := utils.ExtractValueFromJsonpath(event, streamingJSONPath)
 		if err != nil {
-			continue
+			return nil
 		}
 		resolved++
 		// A fragment is read the same way as a non-streamed reply, so a provider that streams
-		// content parts instead of a string is still moderated.
-		text, err := textFromValue(value)
-		if err != nil {
-			return "", fmt.Errorf("stream event %d: %w", parsed, err)
+		// content parts instead of a string is still moderated. A wildcard path yields a list
+		// of matches; one event can match none of them (a usage frame) without that being an
+		// error, so each match is read on its own.
+		values := []interface{}{value}
+		if wildcard {
+			matches, _ := value.([]interface{})
+			values = matches
 		}
-		sb.WriteString(text)
+		for _, v := range values {
+			text, err := textFromValue(v)
+			if err != nil {
+				return fmt.Errorf("stream event %d: %w", parsed, err)
+			}
+			sb.WriteString(text)
+		}
+		return nil
+	}
+
+	for _, line := range strings.Split(string(payload), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			if err := dispatch(); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if value, ok := strings.CutPrefix(line, "data:"); ok {
+			data = append(data, strings.TrimPrefix(value, " "))
+		}
+	}
+	// A buffered stream can end without the final blank line.
+	if err := dispatch(); err != nil {
+		return "", err
 	}
 	if parsed == 0 {
 		return "", fmt.Errorf("event stream has no JSON data events")
@@ -168,18 +204,30 @@ func textFromContentParts(parts []interface{}) (string, error) {
 		case string:
 			texts = append(texts, part)
 		case map[string]interface{}:
+			// An object with a role is a message, so the path points at the messages array
+			// instead of one message's content, which must not moderate as empty.
+			if _, hasRole := part["role"]; hasRole {
+				return "", fmt.Errorf("array element %d at JSONPath is a message, not a content part", i)
+			}
 			if text, ok := part["text"].(string); ok {
 				texts = append(texts, text)
 				continue
 			}
-			// A part without text (an image, a Gemini functionCall, a Bedrock toolUse) is
-			// skipped. An object shaped like a message means the path points at the messages
-			// array instead of one message's content, which must not moderate as empty.
-			_, hasRole := part["role"]
-			_, hasContent := part["content"]
-			if hasRole || hasContent {
-				return "", fmt.Errorf("array element %d at JSONPath is a message, not a content part", i)
+			// A part that nests its own content, such as an Anthropic tool_result, is read
+			// through it, so a tool result is moderated rather than rejected.
+			if nested, ok := part["content"]; ok {
+				text, err := textFromValue(nested)
+				if err != nil {
+					return "", fmt.Errorf("array element %d: %w", i, err)
+				}
+				if strings.TrimSpace(text) != "" {
+					texts = append(texts, text)
+				}
 			}
+			// Any other part without text (an image, a Gemini functionCall, a Bedrock toolUse)
+			// is skipped.
+		case nil:
+			// A null element has nothing to moderate.
 		default:
 			return "", fmt.Errorf("array element %d at JSONPath is not a content part", i)
 		}
@@ -260,15 +308,4 @@ func chatRole(role string) string {
 		// classified, as the user's, rather than dropped.
 		return "user"
 	}
-}
-
-// hasClassifiableTurn reports whether the conversation has a message other than system ones;
-// Mistral rejects a conversation of system messages alone.
-func hasClassifiableTurn(messages []chatMessage) bool {
-	for _, m := range messages {
-		if m.Role != "system" {
-			return true
-		}
-	}
-	return false
 }

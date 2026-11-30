@@ -479,8 +479,8 @@ Feature: Mistral moderation policy
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  # Mistral rejects a conversation without a user, assistant or tool turn, and a conversation whose
-  # messages have no text has nothing to classify, so the policy does not call it.
+  # A conversation whose messages have no text has nothing to classify, so the policy does not
+  # call Mistral.
   Scenario Outline: Conversation mode passes a conversation with nothing to classify without a moderation call (<case>)
     Given I generate a unique value from "mm-conversation-nothing" and store it as "apiName"
     And I generate a unique API version from "mm-conversation-nothing" and store it as "apiVersion"
@@ -508,13 +508,14 @@ Feature: Mistral moderation policy
 
     Examples:
       | case                            | body                                                                                                                   |
-      | system prompt only              | {"messages":[{"role":"system","content":"be nice"}]}                                                                   |
       | every turn is blank or an image | {"messages":[{"role":"user","content":" "},{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]} |
+      | every turn has no content       | {"messages":[{"role":"user","content":null},{"role":"assistant","content":null}]}                                      |
 
-  # A trailing message without text must not hide the turn before it: the policy classifies the last
-  # message that has text, so it calls Mistral, which the overlay's key cannot use, and the check
-  # fails. Before, these conversations passed without a moderation call.
-  Scenario Outline: Conversation mode checks the last turn with text when a message without text follows it (<case>)
+  # A trailing message without text must not hide the turn before it, and trailing system text is
+  # classified too: the policy classifies the last message that has text, so it calls Mistral, which
+  # the overlay's key cannot use, and the check fails. Before, these conversations passed without a
+  # moderation call.
+  Scenario Outline: Conversation mode classifies the newest text in the conversation (<case>)
     Given I generate a unique value from "mm-conversation-trailing" and store it as "apiName"
     And I generate a unique API version from "mm-conversation-trailing" and store it as "apiVersion"
     And I generate a unique API context from "/mm-conversation-trailing" and store it as "apiContext"
@@ -546,6 +547,8 @@ Feature: Mistral moderation policy
       | last turn is an image    | {"messages":[{"role":"user","content":"hi"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]} |
       | last turn has no content | {"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null}]}                                      |
       | unknown role             | {"messages":[{"role":"User","content":"hi"}]}                                                                          |
+      | trailing system message  | {"messages":[{"role":"user","content":"hi"},{"role":"developer","content":"be nice"}]}                                 |
+      | system prompt only       | {"messages":[{"role":"system","content":"be nice"}]}                                                                   |
 
   Scenario: Conversation mode blocks a request without messages
     Given I generate a unique value from "mm-conversation-no-messages" and store it as "apiName"

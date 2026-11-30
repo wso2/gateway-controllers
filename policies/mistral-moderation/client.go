@@ -211,6 +211,11 @@ func (c *moderationClient) post(ctx context.Context, path string, body interface
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
+		// The status arrived before the body failed, so it still decides the kind: a 400 or 413
+		// must stay a rejection, which passthroughOnError does not let through.
+		if resp.StatusCode != http.StatusOK {
+			return nil, statusError(resp.StatusCode, respBody)
+		}
 		return nil, classifyTransportError(ctx, err)
 	}
 

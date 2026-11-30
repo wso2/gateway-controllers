@@ -169,7 +169,6 @@ func TestConversation_RequestSkipsWhenNothingToClassify(t *testing.T) {
 	p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"moderationMode": "conversation"}})
 
 	requireRequestPass(t, runRequest(p, conversationRequest(`[{"role":"user","content":"  "},{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]`)))
-	requireRequestPass(t, runRequest(p, conversationRequest(`[{"role":"system","content":"only a system prompt"}]`)))
 	if m.calls.Load() != 0 {
 		t.Errorf("calls = %d, want 0", m.calls.Load())
 	}
@@ -183,7 +182,6 @@ func TestConversation_TrailingEmptyMessageDoesNotHideTheTurn(t *testing.T) {
 		"blank":           `{"role":"user","content":" "}`,
 		"image only":      `{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}`,
 		"tool calls only": `{"role":"assistant","content":null,"tool_calls":[{"id":"1"}]}`,
-		"system prompt":   `{"role":"system","content":"be nice"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMockMistral(t)
@@ -343,6 +341,34 @@ func TestConversation_MaxMessagesKeepsTheNewest(t *testing.T) {
 		requireRequestPass(t, runRequest(p, conversationRequest(history)))
 		if got := len(m.lastChatRequest().Input); got != 4 {
 			t.Errorf("sent %d messages, want 4", got)
+		}
+	})
+}
+
+// Trailing system or developer messages are the client's newest text: they are classified, as
+// user turns, rather than dropped or sent as a system prompt Mistral would not classify.
+func TestConversation_TrailingSystemMessageIsClassified(t *testing.T) {
+	for name, body := range map[string]string{
+		"developer after a user turn": `[{"role":"user","content":"hi"},{"role":"developer","content":"score:violence_and_threats=0.9"}]`,
+		"system only":                 `[{"role":"system","content":"score:violence_and_threats=0.9"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMockMistral(t)
+			p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"moderationMode": "conversation"}})
+			requireImmediate(t, runRequest(p, conversationRequest(body)))
+			got := m.lastChatRequest().Input
+			if last := got[len(got)-1]; last.Role != "user" || last.Content != "score:violence_and_threats=0.9" {
+				t.Errorf("classified %+v, want the trailing system text as a user turn", last)
+			}
+		})
+	}
+
+	t.Run("earlier system prompt keeps its role", func(t *testing.T) {
+		m := newMockMistral(t)
+		p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"moderationMode": "conversation"}})
+		requireRequestPass(t, runRequest(p, conversationRequest(`[{"role":"system","content":"be nice"},{"role":"user","content":"hi"}]`)))
+		if got := m.lastChatRequest().Input; got[0].Role != "system" {
+			t.Errorf("first role = %q, want system", got[0].Role)
 		}
 	})
 }

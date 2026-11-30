@@ -241,3 +241,27 @@ func TestFallbackClient_ProxyOnlyForHTTPS(t *testing.T) {
 		t.Errorf("http request proxied via %v (%v), want direct", u, err)
 	}
 }
+
+// A rejection status must survive a body that fails to read, or passthroughOnError would let
+// rejected content through as a network failure.
+func TestClient_RejectionStatusSurvivesBodyReadFailure(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			// Promise more body than is sent, then drop the connection mid-body.
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"object":"error"`))
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, _, _ := hj.Hijack()
+				_ = conn.Close()
+			}
+		}))
+		_, err := newTestClient(server.URL, testAPIKey).moderate(context.Background(), "x", time.Second)
+		server.Close()
+		svcErr := requireServiceError(t, err, errKindRequestRejected)
+		if svcErr.StatusCode != status {
+			t.Errorf("status = %d, want %d", svcErr.StatusCode, status)
+		}
+	}
+}
