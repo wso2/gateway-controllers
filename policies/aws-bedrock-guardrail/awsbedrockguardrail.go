@@ -451,6 +451,7 @@ func (p *AWSBedrockGuardrailPolicy) stateKey(key streamStateKey) string {
 type AWSBedrockGuardrailPolicyParams struct {
 	Enabled               bool
 	JsonPath              string
+	FallbackJsonPaths     []string
 	RedactPII             bool
 	PassthroughOnError    bool
 	ShowAssessment        bool
@@ -463,6 +464,16 @@ type AWSBedrockGuardrailPolicyParams struct {
 	// StreamingTextUnitChars is how many characters of assistant text are
 	// batched before each ApplyGuardrail call. Unused when Streaming is false.
 	StreamingTextUnitChars int
+}
+
+// extractionPaths returns the JSONPaths to try, in order: jsonPath, then the
+// fallback paths. An empty jsonPath validates the whole payload, so no path
+// follows it.
+func (params AWSBedrockGuardrailPolicyParams) extractionPaths() []string {
+	if params.JsonPath == "" || len(params.FallbackJsonPaths) == 0 {
+		return []string{params.JsonPath}
+	}
+	return append([]string{params.JsonPath}, params.FallbackJsonPaths...)
 }
 
 // statusCodeRange is an inclusive range of HTTP status codes. A single code is
@@ -613,6 +624,37 @@ func (p *AWSBedrockGuardrailPolicy) Mode() policy.ProcessingMode {
 	}
 }
 
+// parseFallbackJSONPaths validates fallbackJsonPaths: an array of non-empty, valid JSONPaths.
+func parseFallbackJSONPaths(raw interface{}) ([]string, error) {
+	var entries []interface{}
+	switch v := raw.(type) {
+	case []interface{}:
+		entries = v
+	case []string:
+		for _, s := range v {
+			entries = append(entries, s)
+		}
+	default:
+		return nil, fmt.Errorf("'fallbackJsonPaths' must be an array of strings")
+	}
+
+	fallbackPaths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		path, ok := entry.(string)
+		if !ok {
+			return nil, fmt.Errorf("'fallbackJsonPaths' must be an array of strings")
+		}
+		if strings.TrimSpace(path) == "" {
+			return nil, fmt.Errorf("'fallbackJsonPaths' entries must not be empty")
+		}
+		if _, err := parseJSONPath(path); err != nil {
+			return nil, fmt.Errorf("invalid 'fallbackJsonPaths' entry: %w", err)
+		}
+		fallbackPaths = append(fallbackPaths, path)
+	}
+	return fallbackPaths, nil
+}
+
 // parseRequestResponseParams parses and validates request/response parameters from map to struct
 func parseRequestResponseParams(params map[string]interface{}, isResponse bool) (AWSBedrockGuardrailPolicyParams, error) {
 	result := AWSBedrockGuardrailPolicyParams{
@@ -642,6 +684,15 @@ func parseRequestResponseParams(params map[string]interface{}, isResponse bool) 
 		} else {
 			return result, fmt.Errorf("'jsonPath' must be a string")
 		}
+	}
+
+	// Extract optional fallbackJsonPaths parameter. They are tried in order after jsonPath.
+	if fallbackRaw, ok := params["fallbackJsonPaths"]; ok {
+		fallbackPaths, err := parseFallbackJSONPaths(fallbackRaw)
+		if err != nil {
+			return result, err
+		}
+		result.FallbackJsonPaths = fallbackPaths
 	}
 
 	// Extract optional redactPII parameter
@@ -1323,11 +1374,20 @@ func (p *AWSBedrockGuardrailPolicy) loadAWSConfig(ctx context.Context, region st
 	return cfg, nil
 }
 
+// guardrailSource is the ApplyGuardrail source for a check: INPUT for a request and
+// OUTPUT for a response, so the guardrail applies its input or output settings.
+func guardrailSource(isResponse bool) types.GuardrailContentSource {
+	if isResponse {
+		return types.GuardrailContentSourceOutput
+	}
+	return types.GuardrailContentSourceInput
+}
+
 // applyBedrockGuardrail calls AWS Bedrock Guardrail ApplyGuardrail API
 //
 // Each text is sent as its own content block, so a payload with several values to
 // check (every MCP tool argument, say) costs one call rather than one per value.
-func (p *AWSBedrockGuardrailPolicy) applyBedrockGuardrail(ctx context.Context, awsCfg aws.Config, guardrailID, guardrailVersion string, contents ...string) (*bedrockruntime.ApplyGuardrailOutput, error) {
+func (p *AWSBedrockGuardrailPolicy) applyBedrockGuardrail(ctx context.Context, awsCfg aws.Config, guardrailID, guardrailVersion string, source types.GuardrailContentSource, contents ...string) (*bedrockruntime.ApplyGuardrailOutput, error) {
 	// Create Bedrock Runtime client
 	newClient := p.newBedrockClientFunc
 	if newClient == nil {
@@ -1348,7 +1408,7 @@ func (p *AWSBedrockGuardrailPolicy) applyBedrockGuardrail(ctx context.Context, a
 	input := &bedrockruntime.ApplyGuardrailInput{
 		GuardrailIdentifier: aws.String(guardrailID),
 		GuardrailVersion:    aws.String(guardrailVersion),
-		Source:              types.GuardrailContentSourceInput,
+		Source:              source,
 		Content:             blocks,
 	}
 
@@ -3467,7 +3527,8 @@ func lastWordEnd(runes []rune, limit int) int {
 	return 0
 }
 
-// applyGuardrailToText runs one ApplyGuardrail call for the given text.
+// applyGuardrailToText runs one ApplyGuardrail call for the given text of a
+// streamed response.
 func (p *AWSBedrockGuardrailPolicy) applyGuardrailToText(text string) (interface{}, error) {
 	loadConfig := p.loadAWSConfigFunc
 	if loadConfig == nil {
@@ -3477,7 +3538,7 @@ func (p *AWSBedrockGuardrailPolicy) applyGuardrailToText(text string) (interface
 	if err != nil {
 		return nil, fmt.Errorf("loading AWS config: %w", err)
 	}
-	output, err := p.applyBedrockGuardrail(context.Background(), awsCfg, p.guardrailID, p.guardrailVersion, text)
+	output, err := p.applyBedrockGuardrail(context.Background(), awsCfg, p.guardrailID, p.guardrailVersion, types.GuardrailContentSourceOutput, text)
 	if err != nil {
 		return nil, err
 	}
@@ -4681,13 +4742,7 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 	// An event stream is read as one even when it opens with a line that is not an
 	// SSE field: re-sniffing it here would reject what the checks above accepted
 	// (with passthroughOnError, deliver it unassessed).
-	var extracted *extractedPayload
-	var err error
-	if eventStream {
-		extracted, err = extractPayloadAs(payload, params.JsonPath, true)
-	} else {
-		extracted, err = extractPayload(payload, params.JsonPath)
-	}
+	extracted, err := extractFirstHit(payload, params.extractionPaths(), eventStream)
 	if err == nil && extracted.missed != nil {
 		if !params.PassthroughOnError {
 			err = extracted.missed
@@ -4712,7 +4767,7 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 	if len(contents) == 0 {
 		// Nothing to assess: an MCP initialize or tools/list, say, or a JSON-RPC
 		// notification. Deliver whatever restoration did.
-		slog.Debug("AWSBedrockGuardrail: no text to validate", "jsonPath", params.JsonPath, "isResponse", isResponse)
+		slog.Debug("AWSBedrockGuardrail: no text to validate", "paths", params.extractionPaths(), "isResponse", isResponse)
 		return noModification(isResponse, restoredBody(payload, restored))
 	}
 
@@ -4828,7 +4883,7 @@ func (p *AWSBedrockGuardrailPolicy) assessContents(contents []string, params AWS
 		return nil, p.passOrBlock("Error loading AWS config", err, params, isResponse, nil,
 			checkFailureFault("Error loading AWS config", isResponse), payload, restored)
 	}
-	output, err := p.applyBedrockGuardrail(context.Background(), awsCfg, p.guardrailID, p.guardrailVersion, contents...)
+	output, err := p.applyBedrockGuardrail(context.Background(), awsCfg, p.guardrailID, p.guardrailVersion, guardrailSource(isResponse), contents...)
 	if err != nil {
 		return nil, p.passOrBlock("Error calling AWS Bedrock Guardrail", err, params, isResponse, nil,
 			checkFailureFault("Error calling AWS Bedrock Guardrail", isResponse), payload, restored)
