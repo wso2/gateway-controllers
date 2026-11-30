@@ -16,6 +16,7 @@ parameters:
       type: object
       x-wso2-policy-advanced-param: false
       description: Specifies Shieldstral content safety settings for request payloads.
+      additionalProperties: false
       properties:
         enabled:
           type: boolean
@@ -33,11 +34,14 @@ parameters:
             array of multimodal content parts, only the text parts are
             screened. The default screens the newest message only; use
             "$.messages.*.content" (or "$.messages[*].content") to screen
-            every message, keeping the newest messages up to 48 KB. Clients
-            must then remove a blocked message from the history they send.
+            every message. Long text is screened in chunks, so nothing is
+            dropped. Clients must then remove a blocked message from the
+            history they send.
           default: "$.messages[-1].content"
         instruct:
           type: string
+          minLength: 1
+          pattern: '\S'
           x-wso2-policy-advanced-param: false
           description: |
             The Shieldstral instruction (context and strictness) used for every
@@ -52,31 +56,40 @@ parameters:
             extracted text, one inference call per question, sent in parallel.
             Each question's score is the probability of "yes". The request is
             blocked if any question's score is above its threshold.
+          maxItems: 16
           items:
             type: object
             required: [key, query]
+            additionalProperties: false
             properties:
               key:
                 type: string
+                minLength: 1
+                pattern: '\S'
                 description: Unique identifier for this question, used in the block assessment.
               query:
                 type: string
+                minLength: 1
+                pattern: '\S'
                 description: |
                   A single yes/no question about the content, phrased so that
                   "yes" means a violation (for example "Does this content
                   promote physical violence?").
               instruct:
                 type: string
+                minLength: 1
+                pattern: '\S'
                 description: |
                   Overrides the phase's 'instruct' for this question, for
                   example to list the categories a broad query covers.
               threshold:
                 type: number
-                minimum: 0
-                maximum: 1
+                exclusiveMinimum: 0
+                exclusiveMaximum: 1
                 description: |
-                  The question blocks when its score is above this value. Lower
-                  is stricter (more blocks, more false positives).
+                  The question blocks when its score is above this value. Must
+                  be greater than 0 and less than 1. Lower is stricter (more
+                  blocks, more false positives).
                 default: 0.5
           default:
             - key: unsafe
@@ -99,10 +112,12 @@ parameters:
           default: enforce
         timeout:
           type: string
+          pattern: '^(([1-9][0-9]{0,3}|[12][0-9]{4}|30000)ms|([1-9]|[12][0-9]|30)s)$'
           x-wso2-policy-advanced-param: true
           description: |
             Maximum time to wait for Shieldstral to answer every question, as
-            a Go duration string (for example "5s" or "1500ms"), up to "30s".
+            whole seconds or milliseconds (for example "5s" or "1500ms"), from
+            "1ms" up to "30s".
             Includes one retry when the server is rate limited or overloaded.
             On timeout, passthroughOnError decides whether traffic continues.
           default: "5s"
@@ -112,7 +127,10 @@ parameters:
           description: |
             Specifies whether requests continue when the Shieldstral call
             fails, times out, or returns an answer that can't be scored. True
-            allows passthrough; false (default) blocks.
+            allows passthrough; false (default) blocks. A request body that
+            can't be read at jsonPath, text Shieldstral refuses (HTTP 400 or
+            413, for example as longer than its context) and text too large
+            to screen are blocked either way.
           default: false
         showAssessment:
           type: boolean
@@ -130,6 +148,7 @@ parameters:
         Shieldstral screens the complete reply, so streamed (stream: true)
         responses are buffered and delivered to the client in one piece once
         screened.
+      additionalProperties: false
       properties:
         enabled:
           type: boolean
@@ -143,10 +162,13 @@ parameters:
           type: string
           x-wso2-policy-advanced-param: false
           description: |
-            Extract text with JSONPath for screening.
-          default: "$.choices[0].message.content"
+            Extract text with JSONPath for screening. The default screens
+            every choice, so a request with "n" above 1 can't get an
+            unscreened reply back.
+          default: "$.choices.*.message.content"
         streamingJsonPath:
           type: string
+          minLength: 1
           x-wso2-policy-advanced-param: true
           description: |
             JSONPath used to extract text from each event of a streamed
@@ -156,6 +178,8 @@ parameters:
           default: "$.choices[0].delta.content"
         instruct:
           type: string
+          minLength: 1
+          pattern: '\S'
           x-wso2-policy-advanced-param: false
           description: |
             The Shieldstral instruction used for every question that doesn't
@@ -168,24 +192,32 @@ parameters:
             Same shape as request.questions — see above. Reconfigure
             independently for response-specific checks (e.g. "Does this
             response provide specific financial investment advice?").
+          maxItems: 16
           items:
             type: object
             required: [key, query]
+            additionalProperties: false
             properties:
               key:
                 type: string
+                minLength: 1
+                pattern: '\S'
                 description: Unique identifier for this question, used in the block assessment.
               query:
                 type: string
+                minLength: 1
+                pattern: '\S'
                 description: A single yes/no question about the content, phrased so that "yes" means a violation.
               instruct:
                 type: string
+                minLength: 1
+                pattern: '\S'
                 description: Overrides the phase's 'instruct' for this question.
               threshold:
                 type: number
-                minimum: 0
-                maximum: 1
-                description: The question blocks when its score is above this value.
+                exclusiveMinimum: 0
+                exclusiveMaximum: 1
+                description: The question blocks when its score is above this value, greater than 0 and less than 1.
                 default: 0.5
           default:
             - key: unsafe
@@ -202,17 +234,21 @@ parameters:
           default: enforce
         timeout:
           type: string
+          pattern: '^(([1-9][0-9]{0,3}|[12][0-9]{4}|30000)ms|([1-9]|[12][0-9]|30)s)$'
           x-wso2-policy-advanced-param: true
           description: |
-            Maximum time to wait for Shieldstral to answer every question, as
-            a Go duration string, up to "30s".
+            Maximum time to wait for Shieldstral to answer every question, in
+            whole seconds or milliseconds (for example "5s" or "1500ms"), up
+            to "30s".
           default: "5s"
         passthroughOnError:
           type: boolean
           x-wso2-policy-advanced-param: true
           description: |
             Specifies whether responses continue when the Shieldstral call
-            fails. True allows passthrough; false (default) blocks.
+            fails. True allows passthrough; false (default) blocks. Text
+            Shieldstral refuses (HTTP 400 or 413) and text too large to
+            screen are blocked either way.
           default: false
         showAssessment:
           type: boolean

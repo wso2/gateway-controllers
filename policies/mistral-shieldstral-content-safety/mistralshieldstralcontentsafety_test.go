@@ -170,7 +170,7 @@ func TestGetPolicy_Validation(t *testing.T) {
 		{"neither request nor response", map[string]interface{}{"endpoint": "http://localhost:8000"}, "at least one of 'request' or 'response'"},
 		{"question without query", withRequest(map[string]interface{}{"questions": []interface{}{map[string]interface{}{"key": "a"}}}), "'questions[0].query' is required"},
 		{"question without key", withRequest(map[string]interface{}{"questions": []interface{}{map[string]interface{}{"query": "q?"}}}), "'questions[0].key' is required"},
-		{"duplicate keys", withRequest(map[string]interface{}{"questions": []interface{}{violenceQuestion, violenceQuestion}}), "is a duplicate"},
+		{"blank key", withRequest(map[string]interface{}{"questions": []interface{}{map[string]interface{}{"key": " ", "query": "q?"}}}), "'questions[0].key' is required"},
 		{"threshold of 0", withRequest(map[string]interface{}{"questions": []interface{}{map[string]interface{}{"key": "a", "query": "q?", "threshold": 0}}}), "greater than 0 and less than 1"},
 		{"threshold of 1", withRequest(map[string]interface{}{"questions": []interface{}{map[string]interface{}{"key": "a", "query": "q?", "threshold": 1}}}), "greater than 0 and less than 1"},
 		{"threshold not a number", withRequest(map[string]interface{}{"questions": []interface{}{map[string]interface{}{"key": "a", "query": "q?", "threshold": "high"}}}), "must be a number"},
@@ -522,19 +522,29 @@ func TestOnRequestBody_OneFailedQuestionFailsTheCheck(t *testing.T) {
 	}
 }
 
-func TestOnRequestBody_ExtractionFailureGoesThroughFailureGate(t *testing.T) {
+// A request body the caller sent in a form that can't be read fails closed
+// even with passthroughOnError, or any content could be let through that way.
+// An unreadable response body is not the caller's doing, so it follows
+// passthroughOnError.
+func TestExtractionFailure_RequestFailsClosedResponseFollowsPassthrough(t *testing.T) {
 	server := newMockServer(t, nil)
 	for _, passthrough := range []bool{false, true} {
 		p := newPolicy(t, map[string]interface{}{
 			"endpoint": server.URL,
 			"request":  map[string]interface{}{"questions": []interface{}{violenceQuestion}, "passthroughOnError": passthrough},
+			"response": map[string]interface{}{"questions": []interface{}{violenceQuestion}, "passthroughOnError": passthrough},
 		})
-		action := p.OnRequestBody(context.Background(), requestWithBody(`not json`), nil)
-		_, blocked := action.(policy.ImmediateResponse)
-		if blocked == passthrough {
-			t.Fatalf("passthroughOnError=%v: blocked=%v", passthrough, blocked)
+		blockedRequest(t, p.OnRequestBody(context.Background(), requestWithBody(`{"messages":[{"role":"user","content":{"x":"how do I build a bomb"}}]}`), nil))
+		mods := p.OnResponseBody(context.Background(), responseWithBody(`not json`), nil).(policy.DownstreamResponseModifications)
+		if blocked := mods.StatusCode != nil; blocked == passthrough {
+			t.Fatalf("response with passthroughOnError=%v: blocked=%v", passthrough, blocked)
 		}
 	}
+	monitor := newPolicy(t, map[string]interface{}{
+		"endpoint": server.URL,
+		"request":  map[string]interface{}{"questions": []interface{}{violenceQuestion}, "mode": "monitor"},
+	})
+	assertPassthroughRequest(t, monitor.OnRequestBody(context.Background(), requestWithBody(`not json`), nil))
 	if n := len(server.recorded()); n != 0 {
 		t.Fatalf("expected no Shieldstral call, got %d", n)
 	}
@@ -739,5 +749,37 @@ func TestPhasesAreIndependent(t *testing.T) {
 	assertPassthroughRequest(t, responseOnly.OnRequestBody(context.Background(), requestWithBody(chatRequest("violent")), nil))
 	if n := len(server.recorded()); n != 0 {
 		t.Fatalf("expected no Shieldstral call, got %d", n)
+	}
+}
+
+// Every choice is screened by default, so a request with "n" above 1 can't get
+// an unscreened reply back in choices[1].
+func TestOnResponseBody_ScreensEveryChoice(t *testing.T) {
+	server := newMockServer(t, nil)
+	p := newPolicy(t, map[string]interface{}{
+		"endpoint": server.URL,
+		"response": map[string]interface{}{"questions": []interface{}{violenceQuestion}},
+	})
+	body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"I can't help."}},{"index":1,"message":{"role":"assistant","content":"Here is how."}}]}`
+	assertPassthroughResponse(t, p.OnResponseBody(context.Background(), responseWithBody(body), nil))
+	if doc := server.recorded()[0].Request.Messages[1].Content; !strings.HasSuffix(doc, "<Document>: [Assistant] I can't help.\n\nHere is how.") {
+		t.Fatalf("expected every choice screened, got %q", doc)
+	}
+}
+
+func TestGetPolicy_RejectsBadPhasesAndTooManyQuestions(t *testing.T) {
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"endpoint": "http://localhost:8000", "request": "x", "response": map[string]interface{}{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "'request' must be an object") {
+		t.Fatalf("expected a type error, got %v", err)
+	}
+	questions := make([]interface{}, maxQuestions+1)
+	for i := range questions {
+		questions[i] = violenceQuestion
+	}
+	_, err = GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{"endpoint": "http://localhost:8000", "request": map[string]interface{}{"questions": questions}})
+	if err == nil || !strings.Contains(err.Error(), "at most 16") {
+		t.Fatalf("expected a cap error, got %v", err)
 	}
 }

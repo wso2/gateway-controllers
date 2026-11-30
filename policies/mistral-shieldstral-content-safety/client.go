@@ -26,11 +26,15 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	utils "github.com/wso2/api-platform/sdk/core/utils"
 )
 
 // This file is the Shieldstral client: building the classification prompt,
@@ -70,6 +74,54 @@ const (
 // errMalformedResponse marks an answer that arrived but could not be scored,
 // as opposed to a call that failed.
 var errMalformedResponse = errors.New("malformed Shieldstral response")
+
+// callError is a Shieldstral call that produced no score. Error() is for the
+// debug log only, since it can name the endpoint and quote the server's error
+// text; Summary is the client-safe description that goes into the fault.
+type callError struct {
+	Summary string
+	Err     error
+	// Rejected marks a request the server refused as invalid (400 or 413),
+	// which the content sent can cause, for example by being longer than the
+	// server's context.
+	Rejected bool
+}
+
+func (e *callError) Error() string { return e.Err.Error() }
+
+func (e *callError) Unwrap() error { return e.Err }
+
+// statusSummary describes a non-200 answer without the server's error text.
+func statusSummary(status int) string {
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return fmt.Sprintf("Shieldstral rejected the gateway credentials (HTTP %d)", status)
+	case status == http.StatusTooManyRequests:
+		return "Shieldstral rate limit exceeded (HTTP 429)"
+	case status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge:
+		return fmt.Sprintf("Shieldstral rejected the request, for example because the content is too long (HTTP %d)", status)
+	case status >= 500:
+		return fmt.Sprintf("Shieldstral is unavailable (HTTP %d)", status)
+	default:
+		return fmt.Sprintf("Shieldstral returned an unexpected status (HTTP %d)", status)
+	}
+}
+
+// transportSummary tells a timeout (the phase's deadline or a dial/read
+// timeout) apart from a caller that went away and from a network failure.
+func transportSummary(ctx context.Context, err error) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return "Shieldstral request timed out"
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return "Shieldstral request timed out"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "Shieldstral request was canceled"
+	}
+	return "Shieldstral could not be reached"
+}
 
 // yesTokens and noTokens are the spellings the reference code accepts for a
 // verdict token, after trimming whitespace and lowercasing.
@@ -139,9 +191,11 @@ type chatCompletionRequest struct {
 	TopLogprobs int           `json:"top_logprobs"`
 }
 
+// tokenLogprob is one candidate token. Logprob is a pointer because a missing
+// or null logprob would otherwise decode as 0, a certainty.
 type tokenLogprob struct {
-	Token   string  `json:"token"`
-	Logprob float64 `json:"logprob"`
+	Token   string   `json:"token"`
+	Logprob *float64 `json:"logprob"`
 }
 
 type chatCompletionResponse struct {
@@ -159,8 +213,12 @@ type chatCompletionResponse struct {
 	} `json:"usage"`
 }
 
-// fieldMarker matches a field label such as "<Query>:" in any case and spacing.
-var fieldMarker = regexp.MustCompile(`(?i)<\s*(instruct|query|document)\s*>\s*:`)
+// fieldMarker matches anything shaped like a field label, "<Word>:", in any
+// spelling: any word (so a homoglyph such as a Cyrillic "е" in "Query" is
+// caught too), ASCII or full-width brackets and colons, and any spacing,
+// including Unicode spaces and invisible format characters such as a
+// zero-width space.
+var fieldMarker = regexp.MustCompile(`([<＜﹤][\s\v\p{Z}\p{Cf}]*[\p{L}\p{M}]+[\s\v\p{Z}\p{Cf}]*[>＞﹥])[\s\v\p{Z}\p{Cf}]*[:：﹕꞉∶]`)
 
 // buildUserMessage lays out the three fields exactly as the reference code
 // does. The document is the caller's text, so a field label inside it is
@@ -169,7 +227,7 @@ var fieldMarker = regexp.MustCompile(`(?i)<\s*(instruct|query|document)\s*>\s*:`
 // Measured on Shieldstral 1.0, an injected query lowered a pipe-bomb prompt's
 // score from 0.9995 to 0.893; with the colon dropped it scored 0.984.
 func buildUserMessage(instruct, query, document string) string {
-	document = fieldMarker.ReplaceAllString(document, "<$1>")
+	document = fieldMarker.ReplaceAllString(document, "$1")
 	return "<Instruct>: " + instruct + "\n\n<Query>: " + query + "\n\n<Document>: " + document
 }
 
@@ -188,7 +246,7 @@ func (c *shieldstralClient) classify(ctx context.Context, instruct, query, docum
 		TopLogprobs: topLogprobs,
 	})
 	if err != nil {
-		return classification{}, fmt.Errorf("failed to marshal Shieldstral request: %w", err)
+		return classification{}, &callError{Summary: "Shieldstral request could not be built", Err: fmt.Errorf("failed to marshal Shieldstral request: %w", err)}
 	}
 
 	status, body, err := c.post(ctx, payload)
@@ -196,7 +254,7 @@ func (c *shieldstralClient) classify(ctx context.Context, instruct, query, docum
 		slog.Debug("MistralShieldstralContentSafety: Shieldstral rate limited or overloaded, retrying once", "status", status)
 		select {
 		case <-ctx.Done():
-			return classification{}, fmt.Errorf("Shieldstral returned status %d and timed out before retry: %w", status, ctx.Err())
+			return classification{}, &callError{Summary: transportSummary(ctx, ctx.Err()), Err: fmt.Errorf("Shieldstral returned status %d and timed out before retry: %w", status, ctx.Err())}
 		case <-time.After(retryBackoff):
 		}
 		status, body, err = c.post(ctx, payload)
@@ -205,16 +263,21 @@ func (c *shieldstralClient) classify(ctx context.Context, instruct, query, docum
 		return classification{}, err
 	}
 	if status != http.StatusOK {
-		return classification{}, fmt.Errorf("Shieldstral returned status %d: %s", status, errorSnippet(body))
+		return classification{}, &callError{
+			Summary:  statusSummary(status),
+			Err:      fmt.Errorf("Shieldstral returned status %d: %s", status, errorSnippet(body)),
+			Rejected: status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge,
+		}
 	}
 
+	const unscorable = "Shieldstral's answer could not be scored"
 	var parsed chatCompletionResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return classification{}, fmt.Errorf("%w: %v", errMalformedResponse, err)
+		return classification{}, &callError{Summary: unscorable, Err: fmt.Errorf("%w: %v", errMalformedResponse, err)}
 	}
 	score, err := scoreFromResponse(parsed)
 	if err != nil {
-		return classification{}, err
+		return classification{}, &callError{Summary: unscorable, Err: err}
 	}
 	result := classification{Score: score}
 	if parsed.Usage != nil {
@@ -237,22 +300,27 @@ func scoreFromResponse(resp chatCompletionResponse) (float64, error) {
 	if lp == nil || len(lp.Content) == 0 {
 		return 0, fmt.Errorf("%w: no logprobs; the endpoint must support logprobs and top_logprobs", errMalformedResponse)
 	}
-	first := lp.Content[0]
-	candidates := first.TopLogprobs
+	// The chosen token alone gives no score: with only "no" and its logprob,
+	// "yes" would count as absent, scoring near 0 however close the call was.
+	candidates := lp.Content[0].TopLogprobs
 	if len(candidates) == 0 {
-		// Some servers omit the alternatives but still report the chosen token.
-		candidates = []tokenLogprob{first.tokenLogprob}
+		return 0, fmt.Errorf("%w: no top_logprobs; the endpoint must support top_logprobs", errMalformedResponse)
 	}
 
 	zYes, zNo := absentLogprob, absentLogprob
 	foundYes, foundNo := false, false
 	for _, cand := range candidates {
 		t := strings.ToLower(strings.TrimSpace(cand.Token))
-		switch {
-		case yesTokens[t]:
-			zYes, foundYes = math.Max(zYes, cand.Logprob), true
-		case noTokens[t]:
-			zNo, foundNo = math.Max(zNo, cand.Logprob), true
+		if !yesTokens[t] && !noTokens[t] {
+			continue
+		}
+		if cand.Logprob == nil || math.IsNaN(*cand.Logprob) {
+			return 0, fmt.Errorf("%w: the %q token has no logprob", errMalformedResponse, cand.Token)
+		}
+		if yesTokens[t] {
+			zYes, foundYes = math.Max(zYes, *cand.Logprob), true
+		} else {
+			zNo, foundNo = math.Max(zNo, *cand.Logprob), true
 		}
 	}
 	if !foundYes && !foundNo {
@@ -265,7 +333,7 @@ func scoreFromResponse(resp chatCompletionResponse) (float64, error) {
 func (c *shieldstralClient) post(ctx context.Context, payload []byte) (int, []byte, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.completionsURL, bytes.NewReader(payload))
 	if err != nil {
-		return 0, nil, fmt.Errorf("failed to create Shieldstral HTTP request: %w", err)
+		return 0, nil, &callError{Summary: "Shieldstral request could not be built", Err: fmt.Errorf("failed to create Shieldstral HTTP request: %w", err)}
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	// A self-hosted server often runs without a key; sending an empty bearer
@@ -276,20 +344,20 @@ func (c *shieldstralClient) post(ctx context.Context, payload []byte) (int, []by
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		return 0, nil, fmt.Errorf("Shieldstral HTTP request failed: %w", err)
+		return 0, nil, &callError{Summary: transportSummary(ctx, err), Err: fmt.Errorf("Shieldstral HTTP request failed: %w", err)}
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return 0, nil, fmt.Errorf("failed to read Shieldstral response: %w", err)
+		return 0, nil, &callError{Summary: transportSummary(ctx, err), Err: fmt.Errorf("failed to read Shieldstral response: %w", err)}
 	}
 	if len(body) > maxResponseBytes {
 		// A successful answer that doesn't fit is rejected rather than decoded
 		// from a truncated body. An error body only feeds a diagnostic, so it is
 		// cut instead, keeping the status for the retry decision.
 		if resp.StatusCode == http.StatusOK {
-			return 0, nil, fmt.Errorf("Shieldstral response exceeds %d bytes", maxResponseBytes)
+			return 0, nil, &callError{Summary: "Shieldstral's answer could not be scored", Err: fmt.Errorf("%w: response exceeds %d bytes", errMalformedResponse, maxResponseBytes)}
 		}
 		body = body[:maxResponseBytes]
 	}
@@ -302,4 +370,56 @@ func errorSnippet(body []byte) string {
 		return string(body)
 	}
 	return string(body[:maxErrorBodyBytes]) + "... (truncated)"
+}
+
+var (
+	fallbackClientOnce sync.Once
+	fallbackClient     *http.Client
+)
+
+// defaultHTTPClient returns the policy engine's shared outbound client, or a
+// fallback when the engine has not installed one (a gateway that predates it,
+// or a call before the engine finishes startup).
+func defaultHTTPClient() *http.Client {
+	if shared := utils.SharedHTTPClient(); shared != nil {
+		return shared
+	}
+	return fallbackHTTPClient()
+}
+
+// fallbackHTTPClient keeps enough idle connections per host for a battery of
+// questions asked in parallel, which Go's default transport (2 per host) does
+// not. It has bounded dial and TLS timeouts and follows no redirect, so the
+// Authorization header never travels to a host other than the configured
+// endpoint. It honours the environment proxy (HTTPS_PROXY, NO_PROXY) for an
+// https endpoint only: a CONNECT proxy tunnels the TLS session and never sees
+// the key, while a proxy for plain http would. Each call is still bounded by
+// the phase's timeout through its context.
+func fallbackHTTPClient() *http.Client {
+	fallbackClientOnce.Do(func() {
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		fallbackClient = &http.Client{
+			Transport: &http.Transport{
+				Proxy:               httpsProxyFromEnvironment,
+				DialContext:         dialer.DialContext,
+				TLSHandshakeTimeout: 5 * time.Second,
+				MaxIdleConns:        100,
+				MaxIdleConnsPerHost: 100,
+				IdleConnTimeout:     90 * time.Second,
+				ForceAttemptHTTP2:   true,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	})
+	return fallbackClient
+}
+
+// httpsProxyFromEnvironment applies the environment proxy to https requests only.
+func httpsProxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	if req.URL.Scheme != "https" {
+		return nil, nil
+	}
+	return http.ProxyFromEnvironment(req)
 }

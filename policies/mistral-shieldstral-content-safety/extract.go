@@ -21,7 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -68,10 +68,8 @@ func normalizeWildcards(path string) string {
 // textFromMatches joins the text of every value a wildcard path selected, one
 // per message, in order. Each value is read like a single message's content,
 // so a null value (a tool-call-only assistant message) contributes nothing and
-// a content-part array contributes its text parts. The newest messages are kept
-// whole and the oldest dropped once the text passes maxScreenedTextBytes, so a
-// long conversation stays within Shieldstral's context window; the newest message is
-// always kept, even when it alone passes the limit.
+// a content-part array contributes its text parts. Nothing is dropped: text
+// too long for one Shieldstral call is split into chunks when it is screened.
 func textFromMatches(value interface{}) (string, error) {
 	matches, ok := value.([]interface{})
 	if !ok {
@@ -92,24 +90,7 @@ func textFromMatches(value interface{}) (string, error) {
 			texts = append(texts, text)
 		}
 	}
-
-	const separator = "\n\n"
-	start, size := len(texts), 0
-	for i := len(texts) - 1; i >= 0; i-- {
-		next := len(texts[i])
-		if i < len(texts)-1 {
-			next += len(separator)
-		}
-		if start < len(texts) && size+next > maxScreenedTextBytes {
-			break
-		}
-		start, size = i, size+next
-	}
-	if start > 0 {
-		slog.Debug("MistralShieldstralContentSafety: Screened text over the size limit, dropping the oldest messages",
-			"dropped", start, "kept", len(texts)-start, "limitBytes", maxScreenedTextBytes)
-	}
-	return strings.Join(texts[start:], separator), nil
+	return strings.Join(texts, "\n\n"), nil
 }
 
 // textFromValue converts a JSONPath result to screenable text. A null value
@@ -157,47 +138,132 @@ func textFromContentParts(parts []interface{}) (string, error) {
 	return strings.Join(texts, "\n"), nil
 }
 
-// isSSE reports whether payload looks like a server-sent event stream.
+// isSSE reports whether payload looks like a server-sent event stream. A
+// stream can open with any SSE field or with a comment line such as
+// ": keep-alive".
 func isSSE(payload []byte) bool {
 	trimmed := bytes.TrimLeft(payload, " \t\r\n")
-	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))
+	for _, prefix := range []string{"data:", "event:", "id:", "retry:", ":"} {
+		if bytes.HasPrefix(trimmed, []byte(prefix)) {
+			return true
+		}
+	}
+	return false
 }
 
-// extractSSEText concatenates the streamingJsonPath fragment of every SSE
-// data event. Events where the path doesn't resolve (role-only deltas, finish
-// events, usage events) contribute nothing, and a resolved null (the content
-// of a tool-call-only reply) counts as resolved but adds no text. If events were
-// parsed but the path resolved in none of them, the stream isn't in the shape
-// the path expects (for example a different provider's format), so it is an
-// extraction error rather than a reply with nothing to screen.
+// extractSSEText reassembles the reply from the streamingJsonPath fragment of
+// every SSE event. An event's data lines are joined, as the SSE format
+// specifies, before the event is decoded; a data event that isn't JSON (other
+// than the "[DONE]" sentinel) is an extraction error, so an unreadable stream
+// can't pass as a reply with nothing to screen.
+//
+// Events where the path doesn't resolve (role-only deltas, finish events,
+// usage events) contribute nothing, and a resolved null (the content of a
+// tool-call-only reply) counts as resolved but adds no text. A fragment is read
+// like a reply that isn't streamed, so content parts are screened too, and a
+// wildcard path's matches are concatenated. A request with "n" above 1 streams
+// several choices interleaved, so fragments are grouped by the event's
+// choices[0].index and each choice is reassembled on its own.
+//
+// A stream with no JSON events, or whose events the path resolves in none of,
+// isn't in the shape the path expects (for example a different provider's
+// format), so it is an extraction error.
 func extractSSEText(payload []byte, streamingJSONPath string) (string, error) {
-	var sb strings.Builder
-	parsed, resolved := 0, 0
-	for _, line := range strings.Split(string(payload), "\n") {
-		line = strings.TrimRight(line, "\r")
-		if !strings.HasPrefix(line, "data:") {
-			continue
+	// SSE ends a line with CRLF, LF or a lone CR.
+	normalized := strings.ReplaceAll(strings.ReplaceAll(string(payload), "\r\n", "\n"), "\r", "\n")
+	var events []string
+	var data []string
+	for _, line := range strings.Split(normalized+"\n", "\n") {
+		switch {
+		case line == "":
+			if len(data) > 0 {
+				events = append(events, strings.Join(data, "\n"))
+				data = nil
+			}
+		case line == "data" || strings.HasPrefix(line, "data:"):
+			value := strings.TrimPrefix(strings.TrimPrefix(line, "data"), ":")
+			data = append(data, strings.TrimPrefix(value, " "))
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
+	}
+	if len(data) > 0 {
+		events = append(events, strings.Join(data, "\n"))
+	}
+
+	choices := map[int]*strings.Builder{}
+	var order []int
+	parsed, resolved := 0, 0
+	for _, raw := range events {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || raw == "[DONE]" {
 			continue
 		}
 		var event map[string]interface{}
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			continue
+		if err := json.Unmarshal([]byte(raw), &event); err != nil {
+			return "", fmt.Errorf("stream event %d is not JSON: %w", parsed+1, err)
 		}
 		parsed++
 		value, err := utils.ExtractValueFromJsonpath(event, streamingJSONPath)
 		if err != nil {
 			continue
 		}
-		resolved++
-		if text, ok := value.(string); ok {
-			sb.WriteString(text)
+		text, err := fragmentText(value, strings.Contains(streamingJSONPath, "*"))
+		if err != nil {
+			return "", fmt.Errorf("stream event %d: %w", parsed, err)
 		}
+		if text == nil {
+			continue
+		}
+		resolved++
+		index := 0
+		if raw, err := utils.ExtractValueFromJsonpath(event, "$.choices[0].index"); err == nil {
+			if f, ok := raw.(float64); ok {
+				index = int(f)
+			}
+		}
+		sb, ok := choices[index]
+		if !ok {
+			sb = &strings.Builder{}
+			choices[index] = sb
+			order = append(order, index)
+		}
+		sb.WriteString(*text)
 	}
-	if parsed > 0 && resolved == 0 {
+	if parsed == 0 {
+		return "", fmt.Errorf("event stream has no JSON data events")
+	}
+	if resolved == 0 {
 		return "", fmt.Errorf("streamingJsonPath %q matched none of the %d stream events", streamingJSONPath, parsed)
 	}
-	return sb.String(), nil
+	sort.Ints(order)
+	texts := make([]string, 0, len(order))
+	for _, index := range order {
+		if text := choices[index].String(); strings.TrimSpace(text) != "" {
+			texts = append(texts, text)
+		}
+	}
+	return strings.Join(texts, "\n\n"), nil
+}
+
+// fragmentText reads one stream event's fragment. A wildcard path yields an
+// array of matches, whose text is concatenated; an empty array means the path
+// didn't resolve in this event, reported as nil.
+func fragmentText(value interface{}, wildcard bool) (*string, error) {
+	matches, ok := value.([]interface{})
+	if !wildcard || !ok {
+		text, err := textFromValue(value)
+		return &text, err
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+	var sb strings.Builder
+	for i, match := range matches {
+		text, err := textFromValue(match)
+		if err != nil {
+			return nil, fmt.Errorf("match %d: %w", i, err)
+		}
+		sb.WriteString(text)
+	}
+	text := sb.String()
+	return &text, nil
 }
