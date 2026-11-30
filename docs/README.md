@@ -63,6 +63,7 @@ All available policies, sorted alphabetically.
 | [MCP Tool Schema Validator](./mcp-tool-schema-validator/v0.10/docs/mcp-tool-schema-validator.md) | MCP, Security | Validates MCP tools/call arguments and structured results against JSON Schemas configured per tool. |
 | [Model Round Robin](./model-round-robin/v1.2/docs/model-round-robin.md) | AI | Implements round-robin load balancing for AI models. |
 | [Model Weighted Round Robin](./model-weighted-round-robin/v1.2/docs/model-weighted-round-robin.md) | AI | Implements weighted round-robin load balancing for AI models. |
+| [mTLS Enforcement](./mtls-enforcement/v1.0/docs/mtls-enforcement.md) | Security | Requires the caller to present a client certificate, and rejects the request before authentication or the backend if none is there. |
 | [Mutual TLS Auth](./mtls-auth/v0.10/docs/mtls-authentication.md) | Security | Authenticates API callers using mutual TLS. |
 | [NeMo Guard Content Safety](./nvidia-nemoguard-content-safety/v0.10/docs/nvidia-nemoguard-content-safety.md) | Guardrails, AI | Validates request and/or response content using NVIDIA NeMo Guard (llama-3.1-nemoguard-8b-content-safety). |
 | [OAuth2 Generator](./oauth2-generator/v0.10/docs/oauth2-generator.md) | Security, AI | Generates an upstream credential and injects it into a configurable request header before forwarding the request to the backend. |
