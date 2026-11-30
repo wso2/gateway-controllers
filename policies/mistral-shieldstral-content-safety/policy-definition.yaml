@@ -1,5 +1,5 @@
 name: mistral-shieldstral-content-safety
-version: v0.1.0
+version: v0.2.0
 displayName: Mistral Shieldstral Content Safety
 description: |
   Screens request and/or response content using Mistral's Shieldstral 1.0
