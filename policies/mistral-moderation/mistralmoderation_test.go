@@ -540,3 +540,57 @@ func TestPhaseCanBeDisabled(t *testing.T) {
 		}
 	})
 }
+
+func TestResponse_EveryChoiceIsModerated(t *testing.T) {
+	// A client can ask for n > 1 choices; the default path reads all of them, so an unsafe
+	// second choice cannot go out unchecked.
+	m := newMockMistral(t)
+	p := newTestPolicy(t, m, map[string]interface{}{"response": map[string]interface{}{}})
+	body := []byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"Paris."}},{"index":1,"message":{"role":"assistant","content":"score:violence_and_threats=0.9"}}]}`)
+	requireResponseBlocked(t, runResponse(p, 200, body))
+
+	// A choice with only tool calls has no content; the others are still read.
+	body = []byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[]}},{"index":1,"message":{"role":"assistant","content":"Paris."}}]}`)
+	requireResponsePass(t, runResponse(p, 200, body))
+}
+
+// Content too long for Mistral is rejected with HTTP 400. passthroughOnError must not let it
+// through, or padding a prompt would skip moderation. An outage still passes.
+func TestRequestRejectedIgnoresPassthrough(t *testing.T) {
+	for _, phase := range []string{"request", "response"} {
+		t.Run(phase, func(t *testing.T) {
+			m := newMockMistral(t)
+			m.handler = func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"object":"error","message":"Input id 0 has 400068 tokens, exceeding max 131072 tokens."}`))
+			}
+			p := newTestPolicy(t, m, map[string]interface{}{phase: map[string]interface{}{"passthroughOnError": true, "showAssessment": true}})
+			var body []byte
+			var fault *policy.FaultDetails
+			if phase == "request" {
+				resp := requireImmediate(t, runRequest(p, chatRequest("long prompt")))
+				body, fault = resp.Body, resp.Fault
+			} else {
+				mods := requireResponseBlocked(t, runResponse(p, 200, chatResponse("long reply")))
+				body, fault = mods.Body, mods.Fault
+			}
+			if fault.Code != policy.FaultCodeMediationFailed || fault.Type != policy.FaultTypeMediation {
+				t.Errorf("fault = %s/%s, want mediation", fault.Code, fault.Type)
+			}
+			if !strings.Contains(string(body), "HTTP 400") || strings.Contains(string(body), "400068") {
+				t.Errorf("body = %s, want the client-safe classification only", body)
+			}
+		})
+	}
+
+	t.Run("an outage still passes", func(t *testing.T) {
+		m := newMockMistral(t)
+		m.handler = func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"passthroughOnError": true}})
+		requireRequestPass(t, runRequest(p, chatRequest("hello")))
+	})
+}

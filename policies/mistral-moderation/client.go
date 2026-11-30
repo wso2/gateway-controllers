@@ -26,6 +26,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -53,10 +54,14 @@ const (
 	errKindRateLimited      serviceErrorKind = "rate_limited"
 	errKindServerError      serviceErrorKind = "server_error"
 	errKindUnexpectedStatus serviceErrorKind = "unexpected_status"
-	errKindTimeout          serviceErrorKind = "timeout"
-	errKindCanceled         serviceErrorKind = "canceled"
-	errKindNetwork          serviceErrorKind = "network"
-	errKindInvalidResponse  serviceErrorKind = "invalid_response"
+	// errKindRequestRejected is Mistral refusing the request (HTTP 400 or 413): content over
+	// its 131,072-token limit, or a model name it does not know. Neither is an outage, and the
+	// first is under the caller's control, so passthroughOnError does not apply to it.
+	errKindRequestRejected serviceErrorKind = "request_rejected"
+	errKindTimeout         serviceErrorKind = "timeout"
+	errKindCanceled        serviceErrorKind = "canceled"
+	errKindNetwork         serviceErrorKind = "network"
+	errKindInvalidResponse serviceErrorKind = "invalid_response"
 )
 
 // serviceError is a failed moderation call. Error() is for the debug log only; ClientMessage()
@@ -85,6 +90,8 @@ func (e *serviceError) ClientMessage() string {
 		return "Mistral moderation API rate limit exceeded (HTTP 429)"
 	case errKindServerError:
 		return fmt.Sprintf("Mistral moderation API is unavailable (HTTP %d)", e.StatusCode)
+	case errKindRequestRejected:
+		return fmt.Sprintf("Mistral moderation API rejected the request, for example because the content is too long (HTTP %d)", e.StatusCode)
 	case errKindUnexpectedStatus:
 		return fmt.Sprintf("Mistral moderation API returned an unexpected status (HTTP %d)", e.StatusCode)
 	case errKindTimeout:
@@ -236,6 +243,8 @@ func statusError(status int, body []byte) *serviceError {
 		return &serviceError{Kind: errKindUnauthorized, StatusCode: status, Err: err}
 	case status == http.StatusTooManyRequests:
 		return &serviceError{Kind: errKindRateLimited, StatusCode: status, Err: err}
+	case status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge:
+		return &serviceError{Kind: errKindRequestRejected, StatusCode: status, Err: err}
 	case status >= 500:
 		return &serviceError{Kind: errKindServerError, StatusCode: status, Err: err}
 	default:
@@ -274,15 +283,17 @@ var (
 
 // fallbackHTTPClient is used only when utils.SharedHTTPClient() has not been installed (a
 // gateway that predates it, or a call before the engine finishes startup). It has bounded
-// dial and TLS timeouts, honours no environment proxy and follows no redirect, so the
-// Authorization header never travels to a host other than the configured endpoint. Each call
-// is still bounded by the per-phase timeout through its context.
+// dial and TLS timeouts and follows no redirect, so the Authorization header never travels to
+// a host other than the configured endpoint. It honours the environment proxy (HTTPS_PROXY,
+// NO_PROXY) for an https endpoint only: a CONNECT proxy tunnels the TLS session and never sees
+// the key, while a proxy for plain http would. Each call is still bounded by the per-phase
+// timeout through its context.
 func fallbackHTTPClient() *http.Client {
 	fallbackClientOnce.Do(func() {
 		dialer := &net.Dialer{Timeout: 5 * time.Second}
 		fallbackClient = &http.Client{
 			Transport: &http.Transport{
-				Proxy:               nil,
+				Proxy:               httpsProxyFromEnvironment,
 				DialContext:         dialer.DialContext,
 				TLSHandshakeTimeout: 5 * time.Second,
 				MaxIdleConns:        100,
@@ -296,4 +307,12 @@ func fallbackHTTPClient() *http.Client {
 		}
 	})
 	return fallbackClient
+}
+
+// httpsProxyFromEnvironment applies the environment proxy to https requests only.
+func httpsProxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	if req.URL.Scheme != "https" {
+		return nil, nil
+	}
+	return http.ProxyFromEnvironment(req)
 }

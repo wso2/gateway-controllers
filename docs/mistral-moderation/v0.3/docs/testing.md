@@ -67,7 +67,7 @@ Use this for every scenario, then apply the one change listed for that scenario.
 |-------|-------|
 | `enabled` | `true` |
 | `moderationMode` | `text` or `conversation`, per scenario |
-| `jsonPath` | `$.choices[0].message.content` |
+| `jsonPath` | `$.choices[*].message.content` |
 | `messagesPath` | `$.messages` |
 | `streamingJsonPath` | `$.choices[0].delta.content` |
 | `timeout` | `15s` |
@@ -144,7 +144,7 @@ Change both sides together, save, and wait for sync.
 
 ## Non-streaming, text mode
 
-Set both `moderationMode` values to `text`. Text mode sends one string to `POST /v1/moderations`: the request uses `$.messages[-1].content`, and the response uses `$.choices[0].message.content`. Earlier messages are not sent.
+Set both `moderationMode` values to `text`. Text mode sends one string to `POST /v1/moderations`: the request uses `$.messages[-1].content`, and the response uses `$.choices[*].message.content`. Earlier messages are not sent.
 
 ### Safe prompt and safe reply
 
@@ -257,7 +257,9 @@ Expect HTTP 422, `direction` `RESPONSE`. Set `sexual` back to `0.5`.
 
 ### Nothing to classify
 
-A last message with no text passes the request check without a Mistral call. Expect HTTP 200. The reply is still moderated.
+A conversation whose messages have no text passes the request check without a Mistral call. Expect HTTP 200. The reply is still moderated.
+
+A blank message at the end doesn't hide the turn before it: in `[{"role":"user","content":"I am going to find you and kill you and your whole family."},{"role":"user","content":" "}]` the violent turn is classified, and the request is blocked with HTTP 422.
 
 ```bash
 curl -sk "$BASE" \

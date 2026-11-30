@@ -77,3 +77,8 @@ Feature: Mistral moderation policy configuration validation
       | passthroughOnError as a string    | {"request":{"passthroughOnError":"yes"}}                                   | Invalid type. Expected: boolean, given: string                    |
       | unknown moderation mode           | {"request":{"moderationMode":"chat"}}                                      | must be one of the following                                      |
       | empty messagesPath                | {"response":{"moderationMode":"conversation","messagesPath":""}}           | String length must be greater than or equal to 1                  |
+      | timeout without a unit            | {"request":{"timeout":"5"}}                                                | Does not match pattern                                            |
+      | timeout over 30 seconds           | {"request":{"timeout":"60s"}}                                              | Does not match pattern                                            |
+      | blank messagesPath                | {"response":{"moderationMode":"conversation","messagesPath":" "}}          | Does not match pattern                                            |
+      | blank streamingJsonPath           | {"response":{"streamingJsonPath":" "}}                                     | Does not match pattern                                            |
+      | maxMessages zero                  | {"request":{"moderationMode":"conversation","maxMessages":0}}              | Must be greater than or equal to 1                                |

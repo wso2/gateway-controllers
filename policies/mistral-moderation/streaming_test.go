@@ -266,3 +266,23 @@ func TestStreaming_ServiceFailure(t *testing.T) {
 	open := newTestPolicy(t, m, map[string]interface{}{"response": map[string]interface{}{"passthroughOnError": true}})
 	requireResponsePass(t, runResponse(open, 200, sseResponse("hello")))
 }
+
+// A provider can stream each delta's content as a list of content parts rather than a string.
+// The fragments must be read, not treated as an empty reply that passes unchecked.
+func TestStreaming_ContentPartFragmentsAreModerated(t *testing.T) {
+	m := newMockMistral(t)
+	p := newTestPolicy(t, m, map[string]interface{}{"response": map[string]interface{}{}})
+	stream := []byte(`data: {"choices":[{"index":0,"delta":{"role":"assistant","content":[]}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":[{"type":"text","text":"score:violence_and_threats"}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":[{"type":"text","text":"=0.9"}]}}]}
+
+data: [DONE]
+
+`)
+	requireResponseBlocked(t, runResponse(p, 200, stream))
+	if got := m.lastRequest().Input; got != "score:violence_and_threats=0.9" {
+		t.Errorf("moderated %q, want the joined fragments", got)
+	}
+}

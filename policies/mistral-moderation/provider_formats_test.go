@@ -53,9 +53,9 @@ func TestProviderFormats_Conversation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, lastHasText, err := extractConversation([]byte(tt.body), tt.path)
-			if err != nil || !lastHasText || !reflect.DeepEqual(got, want) {
-				t.Errorf("got %+v (lastHasText %v), %v; want %+v", got, lastHasText, err, want)
+			got, err := extractConversation([]byte(tt.body), tt.path)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("got %+v, %v; want %+v", got, err, want)
 			}
 		})
 	}
@@ -84,7 +84,7 @@ func TestConversation_ShapeMismatchFailsClosed(t *testing.T) {
 		"prompt objects":         `{"messages":[{"prompt":"hi"},{"prompt":"there"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, _, err := extractConversation([]byte(body), "$.messages"); err == nil {
+			if _, err := extractConversation([]byte(body), "$.messages"); err == nil {
 				t.Error("expected an error")
 			}
 		})

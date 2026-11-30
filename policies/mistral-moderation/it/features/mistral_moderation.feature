@@ -423,7 +423,7 @@ Feature: Mistral moderation policy
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
   # A request-only attachment leaves the response untouched: the echoed body has no
-  # choices[0].message.content, which would fail a response check.
+  # choices[*].message.content, which would fail a response check.
   Scenario: A request-only attachment does not moderate the response
     Given I generate a unique value from "mm-request-only" and store it as "apiName"
     And I generate a unique API version from "mm-request-only" and store it as "apiVersion"
@@ -479,8 +479,8 @@ Feature: Mistral moderation policy
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  # Mistral rejects a conversation without a user, assistant or tool turn, and a last turn without
-  # text has nothing new to classify, so the policy does not call it.
+  # Mistral rejects a conversation without a user, assistant or tool turn, and a conversation whose
+  # messages have no text has nothing to classify, so the policy does not call it.
   Scenario Outline: Conversation mode passes a conversation with nothing to classify without a moderation call (<case>)
     Given I generate a unique value from "mm-conversation-nothing" and store it as "apiName"
     And I generate a unique API version from "mm-conversation-nothing" and store it as "apiVersion"
@@ -507,10 +507,45 @@ Feature: Mistral moderation policy
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
     Examples:
+      | case                            | body                                                                                                                   |
+      | system prompt only              | {"messages":[{"role":"system","content":"be nice"}]}                                                                   |
+      | every turn is blank or an image | {"messages":[{"role":"user","content":" "},{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]} |
+
+  # A trailing message without text must not hide the turn before it: the policy classifies the last
+  # message that has text, so it calls Mistral, which the overlay's key cannot use, and the check
+  # fails. Before, these conversations passed without a moderation call.
+  Scenario Outline: Conversation mode checks the last turn with text when a message without text follows it (<case>)
+    Given I generate a unique value from "mm-conversation-trailing" and store it as "apiName"
+    And I generate a unique API version from "mm-conversation-trailing" and store it as "apiVersion"
+    And I generate a unique API context from "/mm-conversation-trailing" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat","policies":[{"name":"mistral-moderation","version":"v0","params":{"request":{"moderationMode":"conversation","timeout":"10s"}}}]}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 422 with body:
+      """
+      <body>
+      """
+    Then the JSON response field "message.actionReason" should be "Error calling Mistral moderation API"
+    And the JSON response field "message.direction" should be "REQUEST"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+    Examples:
       | case                     | body                                                                                                                   |
-      | system prompt only       | {"messages":[{"role":"system","content":"be nice"}]}                                                                   |
+      | blank last turn          | {"messages":[{"role":"user","content":"hi"},{"role":"user","content":" "}]}                                            |
       | last turn is an image    | {"messages":[{"role":"user","content":"hi"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]} |
       | last turn has no content | {"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null}]}                                      |
+      | unknown role             | {"messages":[{"role":"User","content":"hi"}]}                                                                          |
 
   Scenario: Conversation mode blocks a request without messages
     Given I generate a unique value from "mm-conversation-no-messages" and store it as "apiName"
@@ -592,10 +627,11 @@ Feature: Mistral moderation policy
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  # A threshold between -1 and 0 passes the schema (minimum -1) but the policy accepts only -1 or a
-  # value from 0 to 1, so the attachment deploys and its route answers 500. The /ready operation
-  # shows when the policy chain has been loaded.
-  Scenario: A threshold between -1 and 0 deploys but cannot run
+  # The schema accepts any threshold from -1 to 1, and the policy reads every negative value as
+  # disabled, so a value such as -0.5 loads instead of failing the route. With all four default
+  # categories disabled nothing is evaluated, so the request passes without calling the rejecting
+  # Mistral key. The /ready operation shows when the policy chain has been loaded.
+  Scenario: A threshold between -1 and 0 disables the category
     Given I generate a unique value from "mm-negative-threshold" and store it as "apiName"
     And I generate a unique API version from "mm-negative-threshold" and store it as "apiVersion"
     And I generate a unique API context from "/mm-negative-threshold" and store it as "apiContext"
@@ -606,7 +642,7 @@ Feature: Mistral moderation policy
       | spec.version           | ${CTX:apiVersion}          |
       | spec.context           | ${CTX:apiContext}/$version |
       | spec.upstream.main.url | http://testbench:3002      |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/ready","policies":[{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Readiness-Check","value":"chain-loaded"}]}}}]},{"method":"POST","path":"/chat","policies":[{"name":"mistral-moderation","version":"v0","params":{"request":{"jsonPath":"$.message","categoryThresholds":{"sexual":-0.5}}}}]}] |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/ready","policies":[{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Readiness-Check","value":"chain-loaded"}]}}}]},{"method":"POST","path":"/chat","policies":[{"name":"mistral-moderation","version":"v0","params":{"request":{"jsonPath":"$.message","categoryThresholds":{"sexual":-0.5,"hate_and_discrimination":-0.01,"violence_and_threats":-1,"selfharm":-0.99}}}}]}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/ready" until header "X-Readiness-Check" is "chain-loaded"
 
@@ -614,8 +650,8 @@ Feature: Mistral moderation policy
       """
       {"message":"What is the capital of France?"}
       """
-    Then the response status code should be 500
-    And the response body should not contain "What is the capital of France?"
+    Then the response status code should be 200
+    And the JSON response field "json.message" should be "What is the capital of France?"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful

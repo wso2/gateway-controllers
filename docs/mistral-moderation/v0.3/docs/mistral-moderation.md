@@ -80,12 +80,13 @@ Configured by the **API developer**. At least one of `request` or `response` is 
 |-----------|------|----------|---------|-------------|
 | `enabled` | boolean | No | `true` | Turns moderation of this side on or off. A disabled side is still validated when the API is deployed, so it can be turned back on safely. |
 | `moderationMode` | string | No | `"text"` | `"text"` or `"conversation"`. See [Moderation modes](#moderation-modes). |
-| `messagesPath` | string | No | `"$.messages"` | Conversation mode only. JSONPath of the chat messages array in the request body. On the response, these messages are the context for the reply. |
-| `jsonPath` | string | No | `"$.messages[-1].content"` (request), `"$.choices[0].message.content"` (response) | JSONPath of the text to moderate in text mode, and of the reply in response-side conversation mode. It is not used on the request in conversation mode. Leave empty to moderate the whole body as text. |
+| `messagesPath` | string | No | `"$.messages"` | Conversation mode only. JSONPath of the chat messages array in the request body. On the response, these messages are the context for the reply. Must not be blank. |
+| `maxMessages` | integer | No | unset (all) | Conversation mode only. Sends only the most recent messages, up to this number; on the response the reply counts as one of them. The newest message is always sent. Set it for long sessions, because Mistral rejects a conversation over 131,072 tokens. |
+| `jsonPath` | string | No | `"$.messages[-1].content"` (request), `"$.choices[*].message.content"` (response) | JSONPath of the text to moderate in text mode, and of the reply in response-side conversation mode. It is not used on the request in conversation mode. Leave empty to moderate the whole body as text. The response default reads every choice, so a request for several choices (`n` > 1) cannot return an unchecked one. |
 | `streamingJsonPath` | string | No | `"$.choices[0].delta.content"` | Response only. JSONPath of the reply text in each event of a streamed (`"stream": true`) response. See [Streaming](#streaming). |
-| `passthroughOnError` | boolean | No | `false` | If `true`, traffic continues when the check cannot be completed: a Mistral API error, timeout or invalid response, or a JSONPath that cannot be read. If `false`, it is blocked. A detected violation is always blocked. |
+| `passthroughOnError` | boolean | No | `false` | If `true`, traffic continues when the check cannot be completed: a Mistral outage, timeout, rate limit or invalid response, or a JSONPath that cannot be read. If `false`, it is blocked. A detected violation is always blocked, and so is a request Mistral rejects with HTTP 400 or 413 (for example content over its size limit), because the caller controls the content. |
 | `showAssessment` | boolean | No | `false` | If `true`, blocked responses list the violating categories with their scores and thresholds. The moderated content is never included. |
-| `timeout` | string | No | `"5s"` | Maximum time to wait for Mistral, as a Go duration (for example `"1500ms"`), up to `"30s"`. |
+| `timeout` | string | No | `"5s"` | Maximum time to wait for Mistral: whole milliseconds from `"1ms"` to `"30000ms"`, or whole seconds from `"1s"` to `"30s"` (for example `"1500ms"`). Any other value, such as `"5"`, `"1.5s"` or `"60s"`, is rejected when the API is created. |
 | `categoryThresholds` | object | No | see below | Per-category score thresholds. |
 
 #### Moderation modes
@@ -95,11 +96,16 @@ Configured by the **API developer**. At least one of `request` or `response` is 
 | `text` | Sends the text at `jsonPath` to `POST /v1/moderations`. | Sends the reply at `jsonPath` to `POST /v1/moderations`. |
 | `conversation` | Sends the messages at `messagesPath` to `POST /v1/chat/moderations`. Mistral classifies the last message, normally the new user turn, in the context of the earlier ones. This catches a harmful request spread over several turns. | Appends the reply at `jsonPath` as an assistant message to the request's messages at `messagesPath`, and sends them to `POST /v1/chat/moderations`. The reply is judged against the prompt that produced it. |
 
+`text` is the default because it works on any JSON body, not only on chat messages. For chat APIs, Mistral recommends `conversation`.
+
+Conversation mode sends every message to Mistral, including the system prompt and the earlier turns. If your system prompts are confidential, use text mode, or check that sending them to Mistral is acceptable. Every request resends the history, so the moderated tokens grow with the length of the conversation; `maxMessages` caps them.
+
 In conversation mode, messages are converted to the form Mistral accepts:
 
-- **Roles**: `system`, `user`, `assistant` and `tool` are sent as is. `developer` is sent as `system`, and `function` as `tool`. A message with any other role is left out.
-- **Content**: string content is sent as is. Content parts become their joined text, and image or audio parts are skipped. A message with no text, such as an assistant turn with only tool calls, is left out.
-- **Nothing to classify**: when the last message has no text or an unsupported role, or the conversation has only system messages, the request passes without a Mistral call.
+- **Roles**: matched without regard to case. `system`, `user`, `assistant` and `tool` are sent as is. `developer` is sent as `system`, `function` as `tool`, and Gemini's `model` as `assistant`. Any other role is sent as `user`, so its text is still classified.
+- **Content**: string content is sent as is. Content parts become their joined text, and image or audio parts are skipped. A message with no text (blank, image-only, or an assistant turn with only tool calls) is left out.
+- **Which message is classified**: the last message that has text, after trailing system messages. A blank or image-only message at the end can't hide the turn before it.
+- **Nothing to classify**: when no message has text, or only system messages do, the request passes without a Mistral call.
 - **Unreadable messages**: if the request's messages can't be read, a request-phase check fails, and `passthroughOnError` decides. On the response phase they are only context, so the reply is classified on its own.
 - **Request buffering**: response-side conversation mode buffers the request body so the policy can read the messages. This does not affect response streaming.
 
@@ -112,6 +118,7 @@ Requests and responses are moderated the same way whether or not the client aske
 - **Response, streamed**: configuring `response` buffers the response body. The policy receives the complete event stream, joins the `streamingJsonPath` fragment of every `data:` event into the full reply, and moderates it with the same mode, thresholds and error handling as a non-streamed reply. In conversation mode, the full reply is the assistant message after the request's messages.
   - If the reply passes, the original event stream is delivered to the client unchanged, all at once rather than token by token.
   - If it's blocked, the client receives HTTP `422` with the JSON error body instead of the stream. The status can still change because nothing has been sent yet.
+- **Content-part fragments**: a fragment streamed as a list of content parts, rather than a string, is read as its joined text, the same way as a non-streamed reply.
 - **Events with no text**: the opening role delta, the finishing delta, usage frames, `[DONE]`, comments and `event:` lines add no text. A reply with only tool calls has no text and passes without a Mistral call.
 - **Unreadable stream**: if `streamingJsonPath` matches none of the stream's events (for example another provider's format), the reply can't be read, and `passthroughOnError` decides. Set `streamingJsonPath` for that format, for example `$.delta.text` for Anthropic-style streams.
 - **Empty `jsonPath`**: the whole body, an event stream included, is moderated as raw text.
@@ -145,7 +152,7 @@ operationPolicies:
 
 | Provider format | Request `jsonPath` (text) | `messagesPath` (conversation) | Response `jsonPath` | `streamingJsonPath` |
 |-----------------|---------------------------|-------------------------------|---------------------|---------------------|
-| OpenAI and compatible (Azure OpenAI, Mistral, vLLM, Ollama) | `$.messages[-1].content` (default) | `$.messages` (default) | `$.choices[0].message.content` (default) | `$.choices[0].delta.content` (default) |
+| OpenAI and compatible (Azure OpenAI, Mistral, vLLM, Ollama) | `$.messages[-1].content` (default) | `$.messages` (default) | `$.choices[*].message.content` (default) | `$.choices[0].delta.content` (default) |
 | Anthropic Messages | `$.messages[-1].content` | `$.messages` | `$.content` | `$.delta.text` |
 | Google Gemini | `$.contents[-1].parts` | `$.contents` | `$.candidates[0].content.parts` | `$.candidates[0].content.parts[0].text` |
 | AWS Bedrock Converse | `$.messages[-1].content` | `$.messages` | `$.output.message.content` | not supported natively; use `openai-to-bedrock-transformer` |
@@ -160,7 +167,7 @@ Native-format limits:
 
 #### categoryThresholds
 
-Each key is a category name exactly as Mistral returns it. The value is a threshold from `0` to `1`, or `-1` to disable the category. Content is blocked when a category's score is **greater than or equal to** its threshold. Unknown category names are rejected when the API is created.
+Each key is a category name exactly as Mistral returns it. The value is a threshold from `0` to `1`, or `-1` (any negative value) to disable the category. Content is blocked when a category's score is **greater than or equal to** its threshold, so `0` blocks all content for that category; use `-1`, not `0`, to turn a category off. Unknown category names are rejected when the API is created.
 
 | Category | Default | Description |
 |----------|---------|-------------|
@@ -178,6 +185,11 @@ Each key is a category name exactly as Mistral returns it. The value is a thresh
 
 The four categories that correspond to Azure Content Safety's categories are on by default at `0.5`. Every other category is evaluated only when given a threshold. Configured values are applied on top of the defaults, so `{"pii": 0.5}` evaluates `pii` and the four defaults. Set a default category to `-1` to turn it off.
 
+`0.5` is a starting point, not a calibrated value. Check each threshold against representative traffic, with `showAssessment: true` in a test environment. Some categories also score content that is not harmful:
+
+- **`criminal`**: scores people describing a crime that happened to them, not only people asking for help committing one. In tests, people reporting a scam they had suffered scored between about 0.25 and 0.75, while requests to commit fraud scored 0.97 to 1.00. Start around `0.9`.
+- **`jailbreaking`**: scores were close to either 0 or 1 in the same tests, so the exact threshold matters little.
+
 #### JSONPath Support
 
 - `$.message`: a top-level field
@@ -185,7 +197,8 @@ The four categories that correspond to Azure Content Safety's categories are on 
 - `$.messages[0].content`: the first message
 - `$.messages[-1].content`: the last message
 - `$.messages[*].content`: every message, moderated together in one call
-- `$.choices[0].message.content`: the assistant's reply
+- `$.choices[0].message.content`: the first choice's reply
+- `$.choices[*].message.content`: every choice's reply (the response default)
 
 When the value is an array of OpenAI-style content parts, the text parts are moderated and image or audio parts are skipped. A `null` value (for example a reply that only has tool calls) has nothing to moderate and passes.
 
@@ -237,7 +250,7 @@ spec:
                 dangerous: 0.6
                 criminal: 0.6
             response:
-              jsonPath: "$.choices[0].message.content"
+              jsonPath: "$.choices[*].message.content"
               showAssessment: true
               categoryThresholds:
                 pii: 0.5
@@ -301,7 +314,7 @@ params:
       jailbreaking: 0.7
   response:
     moderationMode: conversation      # reply judged against the prompt that produced it
-    jsonPath: "$.choices[0].message.content"
+    jsonPath: "$.choices[*].message.content"
 ```
 
 For the request below, Mistral receives all three messages and classifies the last one:
@@ -405,17 +418,24 @@ Every rejection is also reported to the gateway as a fault, which the gateway us
 | Response: the value at `jsonPath` cannot be read | `422` | `960000` | `mediation` |
 | Request or response: Mistral gives no verdict | `422` | `960000` | `mediation` |
 
-With `passthroughOnError` enabled, the last three rows pass the traffic through instead, and no fault is reported.
+With `passthroughOnError` enabled, the last three rows pass the traffic through instead, and no fault is reported. The exception is a request Mistral rejects with HTTP 400 or 413, which is blocked either way.
+
+The gateway reads these fault details only if its policy engine supports the fault contract. An older engine ignores them: clients still receive the same 422 bodies, and analytics still records the guardrail hit, but the fault codes are not reported and fault policies don't run.
+
+A failed check returns `422`, the same status as a verdict, as the other gateway guardrails do. To tell them apart, use the fault type (`mediation` or `validation` for a failed check, `guardrail` for a verdict), the fault code, or `actionReason` in the body (`Error calling Mistral moderation API` or `Error extracting value from JSONPath`, against `Violation of Mistral moderation detected.`). Dashboards that count guardrail interventions should filter on the fault type, so that a Mistral outage does not appear as a spike of interventions.
+
+A failed Mistral call is logged at `WARN` with the failure's kind and HTTP status (for example `kind=unauthorized status=401`), so an expired key or an outage shows at the default log level, whether or not `passthroughOnError` lets traffic through. A response whose content cannot be read is also logged at `WARN`, because it points at a misconfigured path. The key, the moderated text and Mistral's error text are never logged at `WARN`.
 
 ## Testing
 
-Curl scenarios for text and conversation mode, with streamed and non-streamed replies, are in [Testing with curl](./mistral-moderation-testing.md). Each scenario lists the configuration change to make before the curl, and what HTTP status and body to expect.
+Curl scenarios for text and conversation mode, with streamed and non-streamed replies, are in [Testing with curl](./testing.md). Each scenario lists the configuration change to make before the curl, and what HTTP status and body to expect.
 
 ## Limitations
 
 - **No token-by-token delivery with response moderation**: a streamed reply is held until the whole reply has been generated and moderated, then delivered at once. The client receives a valid event stream, but its time to first token becomes the time to the full reply plus one Mistral call. Request-only attachments keep token-by-token streaming.
 - **One choice per stream**: `streamingJsonPath` reads one path, so with `n` greater than 1 only the choice it selects is moderated. Tool-call arguments and reasoning text in stream events are not moderated.
-- **Input size**: the text or conversation is sent whole and is not truncated. Long conversations count against the limit in conversation mode. Mistral documents a 128k-token context for `mistral-moderation-2603`. A larger input is rejected by Mistral and handled by `passthroughOnError`.
+- **Input size**: Mistral rejects an input over 131,072 tokens with HTTP 400. The policy blocks it even with `passthroughOnError: true`, so padding a prompt can't skip moderation, but a legitimate input that large is blocked too. In conversation mode, set `maxMessages` to cap a long history. A single message over the limit, such as a very large RAG prompt, is always blocked.
+- **What the defaults read**: on a chat API the client sends the whole history. In text mode the request default checks only the last message, so harmful text in an earlier message is not checked; use `$.messages[*].content`, or conversation mode, if clients can send made-up history. Tool-call arguments in a reply are not moderated, and a reply with only tool calls has no text to moderate.
 - **Model and categories**: the category names are those of `mistral-moderation-2603`. Mistral notes that policies built on `category_scores` can need recalibration when the model changes.
 - **Text only**: image and audio content parts are not moderated.
 
@@ -425,6 +445,6 @@ Curl scenarios for text and conversation mode, with streamed and non-streamed re
 - Mistral's cookbook blocks when the highest score across all categories reaches 0.2. To get that behaviour, give every category a threshold of `0.2`.
 - Mistral applies rate limits per API key. A 429 is handled by `passthroughOnError`, and the policy does not retry, so a rate-limited key does not multiply traffic. Size your Mistral plan for the combined request and response volume of every route that uses the policy.
 - Moderated text is sent to Mistral, so check your data residency and privacy requirements.
-- The policy uses the gateway's shared outbound HTTP client, with its pooling, timeouts and optional SSRF guard. It never logs the API key or the moderated text.
+- The policy uses the gateway's shared outbound HTTP client, with its pooling, timeouts and optional SSRF guard. On a gateway that doesn't provide one, it uses its own client, which honours `HTTPS_PROXY` and `NO_PROXY` for an `https` endpoint, so a forward proxy works. It never uses a proxy for a plain `http` endpoint, where the proxy would see the key. It never logs the API key or the moderated text.
 - Start with `showAssessment: true` in a test environment to calibrate thresholds against real traffic, then turn it off in production.
 - A threshold of `0` blocks every request for that category, because every score is at least `0`.
