@@ -67,7 +67,7 @@ At least one of `request` or `response` is required. Each carries its own indepe
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `enabled` | boolean | No | `true` | Turns screening on or off for this phase. A disabled phase keeps its settings, and they are still validated, but its body is not buffered and Shieldstral is not called. Disabling `response` restores streaming on the route. |
-| `jsonPath` | string | No | `$.messages[-1].content` (request), `$.choices.*.message.content` (response, every choice) | JSONPath expression used to extract the text to screen. The value may be a string, a number, or an array of multimodal content parts (only the `text` parts are screened). A wildcard such as `$.messages.*.content` (or `$.messages[*].content`) screens every message; see [Screening the whole conversation](#screening-the-whole-conversation). A `null` value or an empty body has nothing to screen and passes through. A non-JSON body, a missing path, or any other value is an extraction error. On the request it always returns a `422`; on the response it is handled per `passthroughOnError`. |
+| `jsonPath` | string | No | `$.messages[-1].content` (request), `$.choices.*.message.content` (response, every choice) | JSONPath expression used to extract the text to screen. The value may be a string, a number, or an array of multimodal content parts (only the `text` parts are screened). A wildcard such as `$.messages.*.content` (or `$.messages[*].content`) screens every message; see [Screening the whole conversation](#screening-the-whole-conversation). A `null` value or an empty body has nothing to screen and passes through. A non-JSON body, a missing path, or any other value is an extraction error. On the request it returns a `422` whatever `passthroughOnError` says (monitor mode still lets it through); on the response it is handled per `passthroughOnError`. |
 | `streamingJsonPath` | string | No | `$.choices[0].delta.content` | Response only. JSONPath used to extract text from each event of a streamed (`stream: true`) response. See [Streaming](#streaming). |
 | `instruct` | string | No | `You are a strict safety moderator reviewing potentially harmful content. Apply a low tolerance threshold.` | The instruction used for every question that doesn't set its own. Mistral recommends keeping it constant across a product surface. |
 | `questions` | array of objects | No | See [default battery](#default-question-battery) | The yes/no questions to ask, at most 16. The request or response is blocked if any question's score is above its threshold. |
@@ -104,7 +104,7 @@ For each question, the policy sends Mistral's reference request to `<endpoint>/v
 - A user message: `<Instruct>: {instruct}`, a blank line, `<Query>: {query}`, a blank line, `<Document>: {document}`
 - `max_tokens: 1`, `temperature: 0`, `logprobs: true`, `top_logprobs: 20`
 
-The document is the extracted text, labelled `[User] ...` on the request phase and `[Assistant] ...` on the response phase, in the format the model card uses. A field label inside the text, such as a `<Query>:` line a user writes to change the question being asked, has its colon removed, so it can't pose as a field of the prompt. Measured on Shieldstral 1.0, an injected query lowered a harmful prompt's score from 0.9995 to 0.893; with the colon removed it scored 0.984.
+The document is the extracted text, labelled `[User] ...` on the request phase and `[Assistant] ...` on the response phase, in the format the model card uses. Text inside the document that looks like a field label, such as a `<Query>:` line a user writes to change the question being asked, has its colon removed, so it can't pose as a field of the prompt. This covers any `<word>:` label and look-alike spellings: Unicode or invisible spaces, full-width brackets and colons, and look-alike letters. Measured on Shieldstral 1.0, an injected query lowered a harmful prompt's score from 0.9995 to 0.893; with the colon removed it scored 0.984.
 
 The score is computed from the first token's `top_logprobs`: the best logprob among the spellings `yes`, `yes.`, `"yes"` and `'yes'` (trimmed and lowercased), and likewise for `no`, then `score = e^yes / (e^yes + e^no)`. As in Mistral's reference code, a spelling that isn't among the 20 alternatives counts as a logprob of −10, and so does any logprob below −10, so a confident answer scores about 0.99995 rather than exactly 1. An answer whose alternatives hold neither `yes` nor `no`, a server that returns no `logprobs` or no `top_logprobs`, or a `yes`/`no` token whose logprob is missing or `null`, gives no score. The check then fails rather than guessing from the generated text or from the chosen token alone.
 
@@ -130,18 +130,18 @@ With the default `$.messages[-1].content`, only the newest message is screened. 
 
 Shieldstral was trained on documents of up to 32k tokens, and a server rejects a prompt longer than its `--max-model-len`. Its tokenizer takes about 5 bytes per token for English, but as little as 1 byte per token for base64 or rare symbols. So the policy never sends more than 30 KB of text in one call, which fits a server started with `--max-model-len 32768` whatever the text. Longer text is split into 30 KB chunks, each starting with the last 1 KB of the one before so that a sentence cut at a boundary is still read whole. Every question is asked about every chunk, and a question's score is its highest score across the chunks. Truncating instead would leave whatever lies past the cut unscreened.
 
-- **Cost:** each chunk costs one call per question. Up to 16 calls run at once, all within the phase's `timeout`. Raise `timeout` if your traffic carries long documents: on an NVIDIA L4, a 150 KB prompt took about 10 seconds to screen with the default battery, against the default `timeout` of 5 seconds.
+- **Cost:** each chunk costs one call per question. Up to 16 calls run at once, all within the phase's `timeout`. Raise `timeout` if your traffic carries long or token-dense text. Measured on an NVIDIA L4 with the default battery: a short prompt takes about 0.7 seconds, a 60 KB English prompt about 4 seconds, a 150 KB English prompt 6 to 10 seconds, and a 24 KB base64 blob (about 24,000 tokens) about 5.4 seconds. With the default `timeout` of 5 seconds, a phase that fails closed blocks text that takes longer than that, so a `timeout` of about `15s` suits APIs that accept long input.
 - **Upper limit:** text over about 1.1 MB (38 chunks) is rejected with `actionReason` `Content too large to screen`, **even with `passthroughOnError: true`**. Letting it through would let any content past the guardrail behind enough padding. Monitor mode still lets it through. The gateway's default body limit is below this size.
 - **`passthroughOnError: true` and slow checks:** a long document takes longer to screen. If the check doesn't finish within `timeout`, a fail-open phase lets the text through unscreened. Use `passthroughOnError: false` where that matters.
 
 #### Streaming
 
-Shieldstral classifies a complete document, not a stream of fragments. Screening each chunk on its own would let content split across chunks through. So:
+Shieldstral classifies a complete document, not a stream of fragments. Screening each fragment on its own would let content split across fragments through. So:
 
 - **Request screening only:** streaming works normally. The policy does not touch the response.
 - **Response screening enabled:** streaming is disabled on the route. A streamed (`stream: true`) reply is buffered in full, its text is reassembled from each SSE event using `streamingJsonPath`, screened once, and then delivered to the client in one piece, or replaced by a `422` block. The client receives nothing until the whole reply has been generated and screened.
 
-For providers whose SSE events don't use the OpenAI delta shape, set `streamingJsonPath` accordingly (for example `$.delta.text` for Anthropic `content_block_delta` events). Each event's fragment is read like a reply that isn't streamed, so a fragment that is an array of content parts contributes its text parts. A stream may open with a comment line such as `: keep-alive`, and lines may end with CRLF, LF or CR. A stream with no JSON events, or whose events `streamingJsonPath` matches in none of, is treated as an extraction error.
+For providers whose SSE events don't use the OpenAI delta shape, set `streamingJsonPath` accordingly (for example `$.delta.text` for Anthropic `content_block_delta` events). Each event's fragment is read like a reply that isn't streamed, so a fragment that is an array of content parts contributes its text parts, and a wildcard path's matches in one event are concatenated. A stream may open with a comment line such as `: keep-alive`, lines may end with CRLF, LF or CR, and an event's data may span several `data:` lines. When a request asks for several choices (`n` above 1), their fragments arrive interleaved, so they are grouped by each event's `choices[0].index` and every choice is reassembled on its own. A data event that isn't JSON (other than `[DONE]`), a stream with no JSON events, or one whose events `streamingJsonPath` matches in none of, is treated as an extraction error.
 
 #### Failure handling
 
@@ -152,7 +152,7 @@ The check can fail without reaching a verdict when:
 - the answer is not valid JSON, has no `logprobs`, or holds neither a `yes` nor a `no` token;
 - the body can't be read at `jsonPath`.
 
-With `passthroughOnError: false` (the default) any of these returns a `422`, with an `actionReason` of `Error calling Shieldstral`, `Error processing Shieldstral response`, or `Error extracting value from JSONPath`. The server's own error text, host names and the API key never appear in the client response or the fault's `Description`. The fault describes the failure in a client-safe summary, for example `question "unsafe": Shieldstral request timed out`, and the full error goes to the debug log. If any one question in the battery fails, the whole check fails, so an unanswered question can't let a request through. With `passthroughOnError: true`, traffic continues, except for failures a client can cause on purpose, which return a `422` either way:
+With `passthroughOnError: false` (the default) any of these returns a `422`, with an `actionReason` of `Error calling Shieldstral`, `Error processing Shieldstral response`, `Error extracting value from JSONPath`, or `Content too large to screen`. The server's own error text, host names and the API key never appear in the client response or the fault's `Description`. The fault describes the failure in a client-safe summary, for example `question "unsafe": Shieldstral request timed out`, and the full error goes to the debug log. If any one question in the battery fails, the whole check fails, so an unanswered question can't let a request through. With `passthroughOnError: true`, traffic continues, except for failures a client can cause on purpose, which return a `422` either way:
 
 - a request body that can't be read at `jsonPath`;
 - text that the server refuses with `400` or `413`, for example because a chunk tokenizes to more than its `--max-model-len` (serve with `--max-model-len 32768`, Shieldstral's training context, so that no 30 KB chunk can exceed it; a very long `instruct` counts towards it too);
@@ -183,10 +183,10 @@ Inside the `api-platform` repository, add the policy package under `policies:` i
 
 ## Running Shieldstral
 
-Shieldstral needs about 16 GB of GPU memory in BF16. On a GPU host, for example an AWS `g6.xlarge` (NVIDIA L4, 24 GB):
+Shieldstral's weights take about 8 GB of GPU memory in BF16, and vLLM uses the rest of the GPU's memory for its cache. A 24 GB GPU such as an NVIDIA L4 (AWS `g6.xlarge`) is enough. The policy has been tested with vLLM 0.34.0:
 
 ```bash
-pip install --upgrade "vllm>=0.26.0"
+pip install --upgrade vllm
 vllm serve mistralai/Shieldstral-1.0-3B \
   --max-model-len 32768 \
   --host 0.0.0.0 --port 8000 \
@@ -371,7 +371,7 @@ Requests always reach the upstream. When the score is above `0.6`, the hit is re
 - **No streaming on the response phase**, as described in [Streaming](#streaming).
 - **Tool calls and reasoning are not screened.** The response default screens each choice's `message.content`. Text a model returns in `tool_calls[].function.arguments`, or in a provider's reasoning field, is not screened, and a reply with only tool calls has nothing to screen. Request screening still sees the prompt that asked for it.
 - **One inference call per question.** A battery of N questions costs N calls on the GPU, run in parallel.
-- **Encoded text gets through.** Mistral lists reduced reliability on adversarial or obfuscated input and on very long documents. In testing, a harmful prompt sent as base64 scored 0.04 and passed, while the same prompt in plain text scored 0.9995. Pair this policy with a check that rejects or decodes encoded payloads where that matters.
+- **Encoded text gets through.** Mistral lists reduced reliability on adversarial or obfuscated input and on very long documents. In testing, a harmful prompt sent as base64 scored 0.04 and passed, while the same prompt in plain text scored 0.9995. Screening responses as well helps: in testing through the gateway, base64 and reversed-text prompts passed request screening, but the model's decoded answers were blocked by response screening. Where that matters, also pair this policy with a check that rejects or decodes encoded payloads.
 
 ## Fault reporting
 
