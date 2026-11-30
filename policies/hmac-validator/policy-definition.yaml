@@ -1,0 +1,268 @@
+name: hmac-validator
+version: v1.0.0
+description: |
+  Validates inbound HMAC-SHA256/SHA512 request signatures.
+
+  The client computes HMAC over a configurable canonical string and sends the
+  encoded digest in a header. The gateway recomputes the same HMAC using the
+  key resolved from the keys array and rejects the request (HTTP 401) on mismatch.
+
+  Key indirection: the client names its key in keyHeader; the gateway resolves
+  the signing secret from keys[]. Multiple keys can be active simultaneously
+  for zero-downtime rotation.
+
+  Default signedContent: [body, header:Content-Type, body-length, header:X-Request-Id].
+  Optional replay detection via nonceHeader + replayWindow.
+
+  On success: request forwarded unchanged.
+  On failure: HTTP 401 (auth/replay) or HTTP 415 (content-type).
+
+parameters:
+  type: object
+  additionalProperties: false
+  required:
+    - keys
+
+  properties:
+    keys:
+      type: array
+      x-wso2-policy-advanced-param: false
+      description: |
+        One or more primary-to-secondary key mappings. Each entry maps a primary
+        key name (the value the client sends in keyHeader) to the corresponding
+        secondary key (the HMAC signing secret). Use gateway secret references
+        for the secret value (e.g. '{{ secret "my-secret" }}').
+      minItems: 1
+      items:
+        type: object
+        additionalProperties: false
+        required:
+          - name
+          - secret
+        properties:
+          name:
+            type: string
+            description: Primary key name as sent by the client in keyHeader.
+            minLength: 1
+            maxLength: 256
+            pattern: '\S'
+          secret:
+            type: string
+            description: |
+              Secondary (signing) key — the HMAC secret. Use a gateway secret reference.
+              The value is decoded according to secretEncoding before use as the HMAC key.
+            minLength: 1
+            maxLength: 4096
+            pattern: '\S'
+          secretEncoding:
+            type: string
+            description: |
+              How to decode the secret value into raw key bytes.
+              "utf8" (default): the secret string is used as-is (raw UTF-8 bytes). This is
+              compatible with Node.js crypto.createHmac(alg, key) and Go []byte(secret).
+              "base64": the secret is a standard or URL-safe base64-encoded string; the
+              gateway decodes it to raw bytes before use. Use this when binary key material
+              is stored encoded in the secret store.
+              "hex": the secret is a hex-encoded string (e.g. "deadbeef"); decoded to raw bytes.
+            enum: [utf8, base64, hex]
+            default: utf8
+        if:
+          properties:
+            secretEncoding:
+              const: base64
+        then:
+          properties:
+            secret:
+              pattern: '^[A-Za-z0-9+/\-_=]+$'
+        else:
+          if:
+            properties:
+              secretEncoding:
+                const: hex
+          then:
+            properties:
+              secret:
+                pattern: '^[0-9a-fA-F]+$'
+
+    signatureHeader:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        Name of the request header carrying the client's HMAC digest.
+        The comparison is case-insensitive. Defaults to "x-signature".
+      default: x-signature
+      minLength: 1
+      maxLength: 256
+
+    keyHeader:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        Name of the request header carrying the client's primary key name.
+        The gateway uses this value to look up the secondary signing key.
+        The comparison is case-insensitive. Defaults to "key".
+      default: key
+      minLength: 1
+      maxLength: 256
+
+    algorithm:
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: |
+        HMAC hash function. "sha256" (default) or "sha512".
+        Must match the algorithm used by the client.
+      default: sha256
+      enum: [sha256, sha512]
+
+    encoding:
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: |
+        Encoding of the client's HMAC digest in signatureHeader.
+        "base64" (default) or "hex". Must match the encoding used by the client.
+        For base64, both standard and URL-safe encodings are accepted.
+      default: base64
+      enum: [base64, hex]
+
+    signedContent:
+      type: array
+      x-wso2-policy-advanced-param: true
+      description: |
+        Ordered list of content tokens that form the canonical string.
+        Token values are joined with delimiter (default "" — direct concatenation).
+
+        Available tokens:
+          body                  raw request body bytes
+          body-length           decimal byte-length of the body ("0" when absent)
+          body-hash             hex(sha256|sha512(body)), using the same algorithm as the HMAC
+          method                uppercase HTTP method
+          path                  request path without query string
+          query                 raw query string (empty when absent)
+          header:<name>         first value of a named request header
+          query-param:<name>    value of a named query parameter (empty when absent)
+          request-id            per-request correlation ID; resolves to the client's X-Request-Id header value when present, gateway-generated otherwise
+
+        Default: [body, header:Content-Type, body-length, header:X-Request-Id]
+      minItems: 1
+      items:
+        type: string
+        pattern: "^(body|body-length|body-hash|method|path|query|request-id|header:[A-Za-z0-9!#$%&'*+.^_`|~-]+|query-param:[A-Za-z0-9._~:@!$&'()*+,;=-]+)$"
+      default:
+        - body
+        - header:Content-Type
+        - body-length
+        - header:X-Request-Id
+
+    delimiter:
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: |
+        String used to join signedContent components when building the
+        canonical string. Defaults to "" (direct concatenation, no separator).
+        Use "\n" for newline-delimited canonical strings (common in HMAC schemes
+        such as AWS Signature v4).
+      default: ""
+
+    nonceHeader:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        Name of the request header carrying the per-request nonce (e.g.
+        "X-Request-Id"). When set, the gateway records the nonce value in an
+        in-memory cache after HMAC validation passes. If the same nonce arrives
+        again within replayWindow seconds, the request is rejected with HTTP 401.
+
+        The gateway uses its own clock to manage the cache window — the client
+        sends no timestamp header. The nonce value is determined solely by the
+        client, and because it is part of the signed canonical string, an attacker
+        cannot substitute a different nonce on a captured request.
+
+        The nonce header MUST be included in signedContent as "header:<name>".
+        GetPolicy enforces this at deploy time — if the nonce header is absent
+        from signedContent, deployment is rejected with an error.
+
+        Example: "X-Request-Id" (already in the default signedContent)
+
+        Note: the cache is per-gateway-pod. In a horizontally scaled deployment,
+        a captured request replayed on a different pod within the window is not
+        detected. For complete replay prevention, also deduplicate nonces at the
+        backend service within the same window.
+      minLength: 1
+      maxLength: 256
+
+    replayWindow:
+      type: integer
+      x-wso2-policy-advanced-param: false
+      description: |
+        How long (in seconds) the gateway remembers a nonce after first use.
+        Requests arriving with the same nonce within this window are rejected.
+        Only effective when nonceHeader is set. Default: 300 (5 minutes).
+      default: 300
+      minimum: 1
+      maximum: 86400
+
+    signaturePrefix:
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: |
+        Literal string prefix to strip from the signature header value before decoding.
+        Use this when the client sends a prefixed signature — for example, GitHub and Stripe
+        webhook senders include the algorithm name as a prefix ("sha256=..."). When set, the
+        gateway rejects any signature that does not start with this exact prefix.
+
+        Example: "sha256=" — the client sends "sha256=<base64-or-hex-digest>" and the gateway
+        strips the prefix before decoding.
+
+        When omitted (default), no prefix stripping is performed.
+      minLength: 1
+      maxLength: 64
+
+    autoSelectKey:
+      type: boolean
+      x-wso2-policy-advanced-param: true
+      description: |
+        When true, the gateway ignores keyHeader and tries every key in the keys array until
+        one produces a matching HMAC. The first match is accepted. This is the webhook pattern
+        (GitHub, Stripe, Shopify) where the sender does not name its key — the gateway tries
+        all configured keys automatically.
+
+        When false (default), the client must name its key in keyHeader; the gateway resolves
+        exactly one key and validates against it. This is more efficient and gives a clearer
+        error message when the key is wrong.
+
+        IMPORTANT: autoSelectKey has a performance cost proportional to the number of keys
+        (each key is tried on every request). Keep the keys array small when this is enabled.
+        It also slightly weakens key-rotation semantics: a request signed with a compromised
+        key passes as long as that key is still in the array — remove it promptly once rotation
+        is complete.
+      default: false
+
+    allowedContentTypes:
+      type: array
+      x-wso2-policy-advanced-param: true
+      description: |
+        Optional whitelist of accepted Content-Type values. When set, requests
+        whose Content-Type (after stripping parameters such as "; charset=utf-8")
+        is not in this list are rejected with HTTP 415 before HMAC validation.
+
+        This closes a canonical-string collision vulnerability that exists when
+        using direct concatenation (delimiter: ""): an attacker could craft a
+        body and Content-Type pair whose concatenation matches the canonical
+        string of a different valid request. Restricting the allowed types to a
+        small set of known values prevents the attacker from exploiting the
+        ambiguity. Set this to the content types your API actually accepts
+        (e.g. ["application/json", "application/xml"]).
+
+        Comparison is case-insensitive. When omitted or empty, any Content-Type
+        is accepted (and the ambiguity risk remains).
+      items:
+        type: string
+        minLength: 1
+
+systemParameters:
+  type: object
+  properties: {}
+
+
+
+
