@@ -48,6 +48,6 @@ blocks:
       - name: prompt-decorator-messages
         features:
           - features/prompt_decorator_messages.feature
-      - name: prompt-decorator
+      - name: prompt-decorator-errors
         features:
-          - features/prompt_decorator.feature
+          - features/prompt_decorator_errors.feature
