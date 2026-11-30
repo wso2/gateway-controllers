@@ -19,6 +19,7 @@ package mistralmoderation
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -243,6 +244,10 @@ func parseCategoryThresholds(raw interface{}) (map[string]float64, error) {
 		threshold, err := extractFloat(value)
 		if err != nil {
 			return nil, fmt.Errorf("'categoryThresholds.%s' must be a number: %w", category, err)
+		}
+		// NaN fails every comparison, so it would pass the range check and then never block.
+		if math.IsNaN(threshold) {
+			return nil, fmt.Errorf("'categoryThresholds.%s' must be a number", category)
 		}
 		if threshold < disabledThreshold || threshold > 1 {
 			return nil, fmt.Errorf("'categoryThresholds.%s' must be between 0 and 1, or -1 to disable the category", category)

@@ -216,6 +216,7 @@ func TestParsePhaseParams_Invalid(t *testing.T) {
 		"timeout too long":                 {"timeout": "31s"},
 		"thresholds not an object":         {"categoryThresholds": []interface{}{0.5}},
 		"threshold above 1":                {"categoryThresholds": map[string]interface{}{"sexual": 1.5}},
+		"threshold NaN":                    {"categoryThresholds": map[string]interface{}{"sexual": "NaN"}},
 		"maxMessages zero":                 {"maxMessages": 0},
 		"maxMessages fractional":           {"maxMessages": 2.5},
 		"maxMessages not a number":         {"maxMessages": "all"},

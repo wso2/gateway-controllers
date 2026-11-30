@@ -27,6 +27,9 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -230,8 +233,7 @@ func (p *MistralModerationPolicy) moderate(ctx context.Context, payload, request
 // there is no message to classify.
 //
 // On the request, the conversation is the request's messages, and Mistral classifies the last
-// one with text (normally the new user turn) in the context of the earlier ones. Trailing
-// system messages are dropped, so the classified message is a turn, not a system prompt.
+// one with text (normally the new user turn) in the context of the earlier ones.
 //
 // On the response, the reply at jsonPath is appended as an assistant message to the request's
 // messages, so the reply is judged against the prompt that produced it. The request's
@@ -243,11 +245,14 @@ func buildConversation(payload, requestPayload []byte, params phaseParams, isRes
 		if err != nil {
 			return nil, false, err
 		}
-		for len(messages) > 0 && messages[len(messages)-1].Role == "system" {
-			messages = messages[:len(messages)-1]
+		// Trailing system messages are the client's newest text, so they are classified rather
+		// than dropped, and sent as user turns because Mistral classifies a turn, not a system
+		// prompt (and rejects a conversation of system messages alone).
+		for i := len(messages) - 1; i >= 0 && messages[i].Role == "system"; i-- {
+			messages[i].Role = "user"
 		}
 		messages = lastMessages(messages, params.MaxMessages)
-		return messages, hasClassifiableTurn(messages), nil
+		return messages, len(messages) > 0, nil
 	}
 
 	reply, err := extractReply(payload, params)
@@ -298,42 +303,47 @@ func handleExtractionFailure(err error, params phaseParams, isResponse bool) int
 // handleCheckFailure applies passthroughOnError to a check that produced no verdict. It never
 // sees a violation, so passthroughOnError cannot let violating content through.
 func (p *MistralModerationPolicy) handleCheckFailure(err error, params phaseParams, isResponse bool) interface{} {
-	clientMessage := (&serviceError{Kind: errKindInvalidResponse}).ClientMessage()
-	var svcErr *serviceError
-	if errors.As(err, &svcErr) {
-		clientMessage = svcErr.ClientMessage()
+	svcErr := &serviceError{Kind: errKindInvalidResponse, Err: err}
+	var asSvcErr *serviceError
+	if errors.As(err, &asSvcErr) {
+		svcErr = asSvcErr
 	}
-	// An outage or a revoked key must be visible at the default log level. The warning carries
-	// the failure's kind and status only: err can hold Mistral's error text, so it stays at Debug.
-	slog.Warn("MistralModeration: Mistral moderation check failed", "kind", failureKind(err), "status", failureStatus(err),
-		"passthroughOnError", params.PassthroughOnError, "isResponse", isResponse)
-	slog.Debug("MistralModeration: Mistral moderation check error", "error", err, "isResponse", isResponse)
+	clientMessage := svcErr.ClientMessage()
+	logCheckFailure(svcErr, params.PassthroughOnError, isResponse)
 	// A request Mistral refuses is blocked even with passthroughOnError. It is not an outage:
 	// either the content is too long to classify, which the caller controls, so letting it
 	// through would let anyone skip moderation by padding a prompt, or the administrator's
 	// model setting is wrong.
-	if params.PassthroughOnError && failureKind(err) != errKindRequestRejected {
+	if params.PassthroughOnError && svcErr.Kind != errKindRequestRejected {
 		return passThrough(isResponse)
 	}
 	body := errorBody(apiErrorReason, isResponse, assessmentsForError(params.ShowAssessment, clientMessage))
 	return errorAction(body, isResponse, checkFailureFault(clientMessage, isResponse))
 }
 
-// failureKind and failureStatus describe a failed check for logs without its error text.
-func failureKind(err error) serviceErrorKind {
-	var svcErr *serviceError
-	if errors.As(err, &svcErr) {
-		return svcErr.Kind
-	}
-	return errKindInvalidResponse
-}
+// warnInterval spaces out the warnings for one kind of failure, so an outage under load
+// shows in the log without writing a line for every request.
+const warnInterval = 30 * time.Second
 
-func failureStatus(err error) int {
-	var svcErr *serviceError
-	if errors.As(err, &svcErr) {
-		return svcErr.StatusCode
+var lastWarned sync.Map // serviceErrorKind -> *atomic.Int64 (unix nanoseconds)
+
+// logCheckFailure makes an outage or a revoked key visible at the default log level. The
+// warning carries the failure's kind and status only: the error can hold Mistral's error text,
+// so it stays at Debug. A client that went away is not a service problem and stays at Debug.
+func logCheckFailure(svcErr *serviceError, passthrough, isResponse bool) {
+	slog.Debug("MistralModeration: Mistral moderation check error", "error", svcErr.Err, "isResponse", isResponse)
+	if svcErr.Kind == errKindCanceled {
+		return
 	}
-	return 0
+	now := time.Now().UnixNano()
+	v, _ := lastWarned.LoadOrStore(svcErr.Kind, new(atomic.Int64))
+	last := v.(*atomic.Int64)
+	prev := last.Load()
+	if prev != 0 && time.Duration(now-prev) < warnInterval || !last.CompareAndSwap(prev, now) {
+		return
+	}
+	slog.Warn("MistralModeration: Mistral moderation check failed", "kind", svcErr.Kind, "status", svcErr.StatusCode,
+		"passthroughOnError", passthrough, "isResponse", isResponse)
 }
 
 func passThrough(isResponse bool) interface{} {

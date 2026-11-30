@@ -18,9 +18,11 @@
 package mistralmoderation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -593,4 +595,25 @@ func TestRequestRejectedIgnoresPassthrough(t *testing.T) {
 		p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"passthroughOnError": true}})
 		requireRequestPass(t, runRequest(p, chatRequest("hello")))
 	})
+}
+
+func TestLogCheckFailure_ThrottledAndCanceledAtDebug(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	lastWarned.Delete(errKindServerError)
+	lastWarned.Delete(errKindCanceled)
+
+	for i := 0; i < 5; i++ {
+		logCheckFailure(&serviceError{Kind: errKindServerError, StatusCode: 503}, false, false)
+	}
+	logCheckFailure(&serviceError{Kind: errKindCanceled}, false, false)
+
+	if got := strings.Count(buf.String(), "level=WARN"); got != 1 {
+		t.Errorf("WARN lines = %d, want 1 for repeated failures of one kind and none for a cancel:\n%s", got, buf.String())
+	}
+	if !strings.Contains(buf.String(), "kind=server_error status=503") {
+		t.Errorf("warning lacks kind and status: %s", buf.String())
+	}
 }

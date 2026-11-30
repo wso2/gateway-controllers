@@ -65,3 +65,47 @@ func TestExtractText(t *testing.T) {
 		})
 	}
 }
+
+func TestTextFromContentParts_NestedAndNull(t *testing.T) {
+	// An Anthropic tool_result nests its content; it is read, not rejected as a message.
+	got, err := textFromValue([]interface{}{
+		map[string]interface{}{"type": "tool_result", "tool_use_id": "t1", "content": "42"},
+		map[string]interface{}{"type": "tool_result", "tool_use_id": "t2", "content": []interface{}{map[string]interface{}{"type": "text", "text": "done"}}},
+		nil,
+	})
+	if err != nil || got != "42\ndone" {
+		t.Errorf("got %q, %v; want the nested text", got, err)
+	}
+	// An element with a role is still a message.
+	if _, err := textFromValue([]interface{}{map[string]interface{}{"role": "user", "content": "x"}}); err == nil {
+		t.Error("expected an error for a messages array")
+	}
+}
+
+func TestExtractSSEText_WildcardPath(t *testing.T) {
+	stream := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":null,\"tool_calls\":[]}}]}\n\n" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\n" +
+		"data: {\"choices\":[],\"usage\":{\"total_tokens\":3}}\n\n" +
+		"data: [DONE]\n\n")
+	got, err := extractSSEText(stream, normalizeWildcards("$.choices[*].delta.content"))
+	if err != nil || got != "Hello" {
+		t.Errorf("got %q, %v; want Hello", got, err)
+	}
+}
+
+func TestExtractReply_SSEFieldsAndMultilineData(t *testing.T) {
+	params := phaseParams{JSONPath: responseDefaultJSONPath, StreamingJSONPath: defaultStreamingJSONPath}
+
+	// A stream may open with id: or retry: before its first data field.
+	stream := []byte("retry: 1000\nid: 1\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: [DONE]\n\n")
+	if got, err := extractReply(stream, params); err != nil || got != "Hello" {
+		t.Errorf("preamble: got %q, %v; want Hello", got, err)
+	}
+
+	// One event's JSON split over several data lines is decoded whole.
+	stream = []byte("data: {\"choices\":[{\"delta\":\ndata: {\"content\":\"Hel\"}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]")
+	if got, err := extractReply(stream, params); err != nil || got != "Hello" {
+		t.Errorf("multiline: got %q, %v; want Hello", got, err)
+	}
+}

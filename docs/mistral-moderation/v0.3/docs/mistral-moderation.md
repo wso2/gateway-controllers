@@ -103,9 +103,9 @@ Conversation mode sends every message to Mistral, including the system prompt an
 In conversation mode, messages are converted to the form Mistral accepts:
 
 - **Roles**: matched without regard to case. `system`, `user`, `assistant` and `tool` are sent as is. `developer` is sent as `system`, `function` as `tool`, and Gemini's `model` as `assistant`. Any other role is sent as `user`, so its text is still classified.
-- **Content**: string content is sent as is. Content parts become their joined text, and image or audio parts are skipped. A message with no text (blank, image-only, or an assistant turn with only tool calls) is left out.
-- **Which message is classified**: the last message that has text, after trailing system messages. A blank or image-only message at the end can't hide the turn before it.
-- **Nothing to classify**: when no message has text, or only system messages do, the request passes without a Mistral call.
+- **Content**: string content is sent as is. Content parts become their joined text, and image or audio parts are skipped. A part that nests its own content, such as an Anthropic `tool_result`, is read through it. A message with no text (blank, image-only, or an assistant turn with only tool calls) is left out.
+- **Which message is classified**: the last message that has text. A blank or image-only message at the end can't hide the turn before it. If that message is a system or developer message, it is the client's newest text, so it is classified too, sent as a `user` turn because Mistral classifies turns rather than system prompts. A system prompt earlier in the conversation keeps its role and is context only.
+- **Nothing to classify**: when no message has text, the request passes without a Mistral call.
 - **Unreadable messages**: if the request's messages can't be read, a request-phase check fails, and `passthroughOnError` decides. On the response phase they are only context, so the reply is classified on its own.
 - **Request buffering**: response-side conversation mode buffers the request body so the policy can read the messages. This does not affect response streaming.
 
@@ -118,6 +118,7 @@ Requests and responses are moderated the same way whether or not the client aske
 - **Response, streamed**: configuring `response` buffers the response body. The policy receives the complete event stream, joins the `streamingJsonPath` fragment of every `data:` event into the full reply, and moderates it with the same mode, thresholds and error handling as a non-streamed reply. In conversation mode, the full reply is the assistant message after the request's messages.
   - If the reply passes, the original event stream is delivered to the client unchanged, all at once rather than token by token.
   - If it's blocked, the client receives HTTP `422` with the JSON error body instead of the stream. The status can still change because nothing has been sent yet.
+- **Event format**: events are parsed as server-sent events. A stream may start with `id:`, `retry:`, `event:` or comment lines, and an event whose JSON is split over several `data:` lines is joined before it is read.
 - **Content-part fragments**: a fragment streamed as a list of content parts, rather than a string, is read as its joined text, the same way as a non-streamed reply.
 - **Events with no text**: the opening role delta, the finishing delta, usage frames, `[DONE]`, comments and `event:` lines add no text. A reply with only tool calls has no text and passes without a Mistral call.
 - **Unreadable stream**: if `streamingJsonPath` matches none of the stream's events (for example another provider's format), the reply can't be read, and `passthroughOnError` decides. Set `streamingJsonPath` for that format, for example `$.delta.text` for Anthropic-style streams.
@@ -424,7 +425,7 @@ The gateway reads these fault details only if its policy engine supports the fau
 
 A failed check returns `422`, the same status as a verdict, as the other gateway guardrails do. To tell them apart, use the fault type (`mediation` or `validation` for a failed check, `guardrail` for a verdict), the fault code, or `actionReason` in the body (`Error calling Mistral moderation API` or `Error extracting value from JSONPath`, against `Violation of Mistral moderation detected.`). Dashboards that count guardrail interventions should filter on the fault type, so that a Mistral outage does not appear as a spike of interventions.
 
-A failed Mistral call is logged at `WARN` with the failure's kind and HTTP status (for example `kind=unauthorized status=401`), so an expired key or an outage shows at the default log level, whether or not `passthroughOnError` lets traffic through. A response whose content cannot be read is also logged at `WARN`, because it points at a misconfigured path. The key, the moderated text and Mistral's error text are never logged at `WARN`.
+A failed Mistral call is logged at `WARN` with the failure's kind and HTTP status (for example `kind=unauthorized status=401`), so an expired key or an outage shows at the default log level, whether or not `passthroughOnError` lets traffic through. Each kind of failure is logged at most once every 30 seconds, so an outage under load doesn't write a line per request; a client that disconnects is logged at `DEBUG` only. A response whose content cannot be read is also logged at `WARN`, because it points at a misconfigured path. The key, the moderated text and Mistral's error text are never logged at `WARN`.
 
 ## Testing
 
@@ -433,7 +434,7 @@ Curl scenarios for text and conversation mode, with streamed and non-streamed re
 ## Limitations
 
 - **No token-by-token delivery with response moderation**: a streamed reply is held until the whole reply has been generated and moderated, then delivered at once. The client receives a valid event stream, but its time to first token becomes the time to the full reply plus one Mistral call. Request-only attachments keep token-by-token streaming.
-- **One choice per stream**: `streamingJsonPath` reads one path, so with `n` greater than 1 only the choice it selects is moderated. Tool-call arguments and reasoning text in stream events are not moderated.
+- **Several choices in one stream**: with `n` greater than 1, a streamed response carries the choices' fragments interleaved, one choice per event, and the policy joins them in arrival order. The joined text mixes the replies, which can lower their scores. Moderate every choice by not streaming, or keep `n` at 1 on streamed routes. Tool-call arguments and reasoning text in stream events are not moderated.
 - **Input size**: Mistral rejects an input over 131,072 tokens with HTTP 400. The policy blocks it even with `passthroughOnError: true`, so padding a prompt can't skip moderation, but a legitimate input that large is blocked too. In conversation mode, set `maxMessages` to cap a long history. A single message over the limit, such as a very large RAG prompt, is always blocked.
 - **What the defaults read**: on a chat API the client sends the whole history. In text mode the request default checks only the last message, so harmful text in an earlier message is not checked; use `$.messages[*].content`, or conversation mode, if clients can send made-up history. Tool-call arguments in a reply are not moderated, and a reply with only tool calls has no text to moderate.
 - **Model and categories**: the category names are those of `mistral-moderation-2603`. Mistral notes that policies built on `category_scores` can need recalibration when the model changes.
