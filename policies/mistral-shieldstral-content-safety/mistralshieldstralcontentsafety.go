@@ -64,22 +64,22 @@ const (
 	defaultThreshold = 0.5
 
 	// maxChunkBytes is the most text sent in one Shieldstral call. Shieldstral
-	// was trained on sequences up to 32k tokens; at a dense 2 bytes per token,
-	// 48 KB stays inside that with room for the instruction and query. This is
-	// an estimate, not a measurement against Shieldstral's tokenizer. Longer
-	// text is split into chunks, and every chunk is asked every question:
-	// truncating would leave unscreened whatever lies past the cut, and a server
-	// that rejects an over-long prompt would let it through under
-	// passthroughOnError.
-	maxChunkBytes = 48 << 10
+	// was trained on sequences up to 32k tokens, and its tokenizer falls back
+	// to one token per byte at worst: measured on Shieldstral 1.0, English
+	// takes about 5 bytes per token, base64 1.3 and rare symbols 1.0. 30 KB
+	// therefore fits a server started with --max-model-len 32768 whatever the
+	// text, with room for the instruction and query. Longer text is split into
+	// chunks, and every chunk is asked every question: truncating would leave
+	// unscreened whatever lies past the cut.
+	maxChunkBytes = 30 << 10
 	// chunkOverlapBytes is repeated at the start of each chunk after the first,
 	// so a sentence cut by a chunk boundary is still read whole in one chunk.
 	chunkOverlapBytes = 1 << 10
-	// maxChunks bounds the calls one body can cause. 24 chunks is about 1.1 MB,
+	// maxChunks bounds the calls one body can cause. 38 chunks is about 1.1 MB,
 	// above the gateway's default body limit. Longer text is rejected whatever
 	// passthroughOnError says, since letting it through would let any content
 	// past the guardrail behind enough padding.
-	maxChunks = 24
+	maxChunks = 38
 	// maxConcurrentCalls bounds the Shieldstral calls one phase has in flight.
 	maxConcurrentCalls = 16
 	// maxQuestions bounds a phase's battery, and with maxChunks the calls one
