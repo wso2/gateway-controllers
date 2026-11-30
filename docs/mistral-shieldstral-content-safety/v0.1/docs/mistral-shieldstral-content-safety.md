@@ -128,10 +128,10 @@ With the default `$.messages[-1].content`, only the newest message is screened. 
 
 #### Long text
 
-Shieldstral was trained on documents of up to 32k tokens, and a server rejects a prompt longer than its `--max-model-len`. So the policy never sends more than 48 KB of text in one call. Longer text is split into 48 KB chunks, each starting with the last 1 KB of the one before so that a sentence cut at a boundary is still read whole. Every question is asked about every chunk, and a question's score is its highest score across the chunks. Truncating instead would leave whatever lies past the cut unscreened.
+Shieldstral was trained on documents of up to 32k tokens, and a server rejects a prompt longer than its `--max-model-len`. Its tokenizer takes about 5 bytes per token for English, but as little as 1 byte per token for base64 or rare symbols. So the policy never sends more than 30 KB of text in one call, which fits a server started with `--max-model-len 32768` whatever the text. Longer text is split into 30 KB chunks, each starting with the last 1 KB of the one before so that a sentence cut at a boundary is still read whole. Every question is asked about every chunk, and a question's score is its highest score across the chunks. Truncating instead would leave whatever lies past the cut unscreened.
 
-- **Cost:** each chunk costs one call per question. Up to 16 calls run at once, all within the phase's `timeout`. Raise `timeout` if your traffic carries long documents.
-- **Upper limit:** text over about 1.1 MB (24 chunks) is rejected with `actionReason` `Content too large to screen`, **even with `passthroughOnError: true`**. Letting it through would let any content past the guardrail behind enough padding. Monitor mode still lets it through. The gateway's default body limit is below this size.
+- **Cost:** each chunk costs one call per question. Up to 16 calls run at once, all within the phase's `timeout`. Raise `timeout` if your traffic carries long documents: on an NVIDIA L4, a 150 KB prompt took about 10 seconds to screen with the default battery, against the default `timeout` of 5 seconds.
+- **Upper limit:** text over about 1.1 MB (38 chunks) is rejected with `actionReason` `Content too large to screen`, **even with `passthroughOnError: true`**. Letting it through would let any content past the guardrail behind enough padding. Monitor mode still lets it through. The gateway's default body limit is below this size.
 - **`passthroughOnError: true` and slow checks:** a long document takes longer to screen. If the check doesn't finish within `timeout`, a fail-open phase lets the text through unscreened. Use `passthroughOnError: false` where that matters.
 
 #### Streaming
@@ -155,7 +155,7 @@ The check can fail without reaching a verdict when:
 With `passthroughOnError: false` (the default) any of these returns a `422`, with an `actionReason` of `Error calling Shieldstral`, `Error processing Shieldstral response`, or `Error extracting value from JSONPath`. The server's own error text, host names and the API key never appear in the client response or the fault's `Description`. The fault describes the failure in a client-safe summary, for example `question "unsafe": Shieldstral request timed out`, and the full error goes to the debug log. If any one question in the battery fails, the whole check fails, so an unanswered question can't let a request through. With `passthroughOnError: true`, traffic continues, except for failures a client can cause on purpose, which return a `422` either way:
 
 - a request body that can't be read at `jsonPath`;
-- text that the server refuses with `400` or `413`, for example because a chunk tokenizes to more than its `--max-model-len` (serve with `--max-model-len 32768`, Shieldstral's training context, to avoid this for normal text);
+- text that the server refuses with `400` or `413`, for example because a chunk tokenizes to more than its `--max-model-len` (serve with `--max-model-len 32768`, Shieldstral's training context, so that no 30 KB chunk can exceed it; a very long `instruct` counts towards it too);
 - text too large to screen (see [Long text](#long-text)).
 
 Monitor mode never blocks on a failure.
