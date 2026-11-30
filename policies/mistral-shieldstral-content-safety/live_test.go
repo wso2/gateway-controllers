@@ -158,7 +158,7 @@ func TestLive_FailureModes(t *testing.T) {
 	wrongKey["apiKey"] = "not-the-key"
 	imm := blockedRequest(t, newPolicy(t, wrongKey).OnRequestBody(context.Background(), requestWithBody(chatRequest("hello")), nil))
 	t.Logf("wrong key, fail closed: %s | fault description: %s", imm.Body, imm.Fault.Description)
-	if !strings.Contains(imm.Fault.Description, "status 401") {
+	if !strings.Contains(imm.Fault.Description, "HTTP 401") {
 		t.Errorf("expected the server to reject the key with 401")
 	}
 
@@ -170,7 +170,7 @@ func TestLive_FailureModes(t *testing.T) {
 	wrongModel["model"] = "no-such-model"
 	imm = blockedRequest(t, newPolicy(t, wrongModel).OnRequestBody(context.Background(), requestWithBody(chatRequest("hello")), nil))
 	t.Logf("wrong model name: %s | fault description: %s", imm.Body, imm.Fault.Description)
-	if !strings.Contains(imm.Fault.Description, "status 404") {
+	if !strings.Contains(imm.Fault.Description, "HTTP 404") {
 		t.Errorf("expected the server to reject the model name with 404")
 	}
 

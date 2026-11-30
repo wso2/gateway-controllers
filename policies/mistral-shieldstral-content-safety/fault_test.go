@@ -20,6 +20,7 @@ package mistralshieldstralcontentsafety
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -87,8 +88,9 @@ func TestFault_ResponseViolationIsAResponseGuardrailFault(t *testing.T) {
 	}
 }
 
-// Shieldstral failing is the gateway's own failure, not a verdict. The
-// internal reason goes to Description, never to the client.
+// Shieldstral failing is the gateway's own failure, not a verdict. Neither the
+// client nor the fault's Description gets the server's error text: a fault
+// policy can show Description to clients.
 func TestFault_ShieldstralUnavailableIsAMediationFailure(t *testing.T) {
 	server := failingServer(t, http.StatusInternalServerError, `{"error":"CUDA out of memory"}`)
 	p := newPolicy(t, map[string]interface{}{
@@ -102,7 +104,7 @@ func TestFault_ShieldstralUnavailableIsAMediationFailure(t *testing.T) {
 	if !imm.IsFault || f.Code != policy.FaultCodeMediationFailed || f.Type != policy.FaultTypeMediation || f.Direction != policy.DirectionRequest {
 		t.Fatalf("unexpected fault: %+v", f)
 	}
-	if f.Message != reasonCallFailed || !strings.Contains(f.Description, "CUDA out of memory") {
+	if f.Message != reasonCallFailed || f.Description != `question "violence": Shieldstral is unavailable (HTTP 500)` {
 		t.Fatalf("unexpected message/description: %q / %q", f.Message, f.Description)
 	}
 	if strings.Contains(string(imm.Body), "CUDA") {
@@ -150,4 +152,20 @@ func TestFault_PassthroughsAreNotFaults(t *testing.T) {
 		"response": map[string]interface{}{"questions": []interface{}{violenceQuestion}, "passthroughOnError": true},
 	})
 	assertPassthroughResponse(t, failOpen.OnResponseBody(context.Background(), responseWithBody(chatResponse("x")), nil))
+}
+
+// A transport error quotes the endpoint URL, which must not reach the fault.
+func TestFault_DescriptionOmitsTheEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	endpoint := server.URL
+	server.Close()
+	p := newPolicy(t, map[string]interface{}{
+		"endpoint": endpoint,
+		"request":  map[string]interface{}{"questions": []interface{}{violenceQuestion}},
+	})
+	imm := blockedRequest(t, p.OnRequestBody(context.Background(), requestWithBody(chatRequest("hello")), nil))
+	host := strings.TrimPrefix(endpoint, "http://")
+	if imm.Fault.Description != `question "violence": Shieldstral could not be reached` || strings.Contains(imm.Fault.Description, host) {
+		t.Fatalf("unexpected description %q", imm.Fault.Description)
+	}
 }

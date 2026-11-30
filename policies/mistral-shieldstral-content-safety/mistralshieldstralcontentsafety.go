@@ -26,10 +26,9 @@
 // (or response) when any question's score is above its threshold — or, in
 // monitor mode, only records that it would have.
 //
-// Shieldstral is open-weight and self-hosted only, so the policy talks to any
-// OpenAI-compatible chat completions endpoint that returns logprobs (vLLM,
-// SGLang, llama.cpp's llama-server) at a configured endpoint, with an optional
-// API key.
+// Shieldstral is open-weight, so the policy talks to any OpenAI-compatible
+// chat completions endpoint that returns logprobs (vLLM, SGLang, llama.cpp's
+// llama-server) at a configured endpoint, with an optional API key.
 package mistralshieldstralcontentsafety
 
 import (
@@ -38,22 +37,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
 const (
-	GuardrailErrorCode       = 422
-	guardrailName            = "MistralShieldstralContentSafety"
-	defaultModel             = "mistralai/Shieldstral-1.0-3B"
-	defaultTimeout           = 5 * time.Second
-	maxTimeout               = 30 * time.Second
-	requestDefaultJSONPath   = "$.messages[-1].content"
-	responseDefaultJSONPath  = "$.choices[0].message.content"
+	GuardrailErrorCode     = 422
+	guardrailName          = "MistralShieldstralContentSafety"
+	defaultModel           = "mistralai/Shieldstral-1.0-3B"
+	defaultTimeout         = 5 * time.Second
+	maxTimeout             = 30 * time.Second
+	requestDefaultJSONPath = "$.messages[-1].content"
+	// Every choice, so a request with "n" above 1 can't get an unscreened reply
+	// back in choices[1] or later.
+	responseDefaultJSONPath  = "$.choices.*.message.content"
 	streamingDefaultJSONPath = "$.choices[0].delta.content"
 
 	// defaultInstruct is the model card's example instruction, used for every
@@ -62,12 +63,28 @@ const (
 	// defaultThreshold is the threshold Mistral's reference code and benchmarks use.
 	defaultThreshold = 0.5
 
-	// maxScreenedTextBytes bounds the text screened when jsonPath selects several
-	// messages (a wildcard such as "$.messages.*.content"). Shieldstral was
-	// trained on sequences up to 32k tokens; at a dense 2 bytes per token, 48 KB
-	// stays inside that with room for the instruction and query. This is an
-	// estimate, not a measurement against Shieldstral's tokenizer.
-	maxScreenedTextBytes = 48 << 10
+	// maxChunkBytes is the most text sent in one Shieldstral call. Shieldstral
+	// was trained on sequences up to 32k tokens; at a dense 2 bytes per token,
+	// 48 KB stays inside that with room for the instruction and query. This is
+	// an estimate, not a measurement against Shieldstral's tokenizer. Longer
+	// text is split into chunks, and every chunk is asked every question:
+	// truncating would leave unscreened whatever lies past the cut, and a server
+	// that rejects an over-long prompt would let it through under
+	// passthroughOnError.
+	maxChunkBytes = 48 << 10
+	// chunkOverlapBytes is repeated at the start of each chunk after the first,
+	// so a sentence cut by a chunk boundary is still read whole in one chunk.
+	chunkOverlapBytes = 1 << 10
+	// maxChunks bounds the calls one body can cause. 24 chunks is about 1.1 MB,
+	// above the gateway's default body limit. Longer text is rejected whatever
+	// passthroughOnError says, since letting it through would let any content
+	// past the guardrail behind enough padding.
+	maxChunks = 24
+	// maxConcurrentCalls bounds the Shieldstral calls one phase has in flight.
+	maxConcurrentCalls = 16
+	// maxQuestions bounds a phase's battery, and with maxChunks the calls one
+	// body can cause.
+	maxQuestions = 16
 
 	modeEnforce = "enforce"
 	modeMonitor = "monitor"
@@ -82,6 +99,7 @@ const (
 	reasonExtractionFailed = "Error extracting value from JSONPath"
 	reasonCallFailed       = "Error calling Shieldstral"
 	reasonInvalidResponse  = "Error processing Shieldstral response"
+	reasonContentTooLarge  = "Content too large to screen"
 )
 
 // guardrailQuestion is one entry in a configured question battery: a yes/no
@@ -163,7 +181,7 @@ func GetPolicy(
 
 	// No client-level timeout: each Shieldstral call is bounded by its phase's
 	// configured timeout via context instead.
-	client, err := newShieldstralClient(endpoint, apiKey, model, &http.Client{})
+	client, err := newShieldstralClient(endpoint, apiKey, model, defaultHTTPClient())
 	if err != nil {
 		return nil, fmt.Errorf("invalid params: %w", err)
 	}
@@ -172,6 +190,13 @@ func GetPolicy(
 	// A phase with "enabled: false" is still validated, so a mistake in it
 	// surfaces now rather than when it is switched on, but it is not screened.
 	hasPhase := false
+	for _, key := range []string{"request", "response"} {
+		if raw, ok := params[key]; ok && raw != nil {
+			if _, isObject := raw.(map[string]interface{}); !isObject {
+				return nil, fmt.Errorf("invalid params: '%s' must be an object", key)
+			}
+		}
+	}
 	if requestParamsRaw, ok := params["request"].(map[string]interface{}); ok {
 		hasPhase = true
 		requestParams, err := parsePhaseParams(requestParamsRaw, requestDefaultJSONPath, false)
@@ -267,10 +292,15 @@ func (p *MistralShieldstralContentSafetyPolicy) screen(ctx context.Context, shar
 		return policy.UpstreamRequestModifications{AnalyticsMetadata: analyticsMetadata}
 	}
 	// failure handles an error in the check itself (not a violation). Monitor
-	// mode never blocks, so it always passes through regardless of
-	// passthroughOnError.
+	// mode never blocks, so it always passes through. passthroughOnError covers
+	// an outage, not a failure the caller can cause at will: a request body
+	// that can't be read, or content that Shieldstral refuses (for example as
+	// longer than its context) always fails closed, or any content could be
+	// let through by sending it in that form.
 	failure := func(reason string, err error) interface{} {
-		if params.Mode == modeMonitor || params.PassthroughOnError {
+		var ce *callError
+		callerCaused := (reason == reasonExtractionFailed && !isResponse) || (errors.As(err, &ce) && ce.Rejected)
+		if params.Mode == modeMonitor || (params.PassthroughOnError && !callerCaused) {
 			slog.Debug("MistralShieldstralContentSafety: check failed, passing through",
 				"reason", reason, "error", err, "mode", params.Mode, "phase", phase)
 			return passthrough(nil)
@@ -293,13 +323,29 @@ func (p *MistralShieldstralContentSafetyPolicy) screen(ctx context.Context, shar
 	if err != nil {
 		return failure(reasonExtractionFailed, err)
 	}
-	extractedValue = strings.TrimSpace(extractedValue)
+	// A raw body (jsonPath "") can hold invalid UTF-8, which would be replaced
+	// when sent to Shieldstral anyway; replacing it now keeps chunk cuts on
+	// rune boundaries.
+	extractedValue = strings.TrimSpace(strings.ToValidUTF8(extractedValue, "\uFFFD"))
 	if extractedValue == "" {
 		return passthrough(nil)
 	}
-	document := documentFor(extractedValue, isResponse)
+	chunks := splitChunks(extractedValue)
+	if len(chunks) > maxChunks {
+		err := fmt.Errorf("the text to screen is %d bytes, more than the %d chunks of up to %d bytes the policy screens", len(extractedValue), maxChunks, maxChunkBytes)
+		if params.Mode == modeMonitor {
+			slog.Debug("MistralShieldstralContentSafety: text too large to screen, passing through (monitor mode)", "error", err, "phase", phase)
+			return passthrough(nil)
+		}
+		slog.Debug("MistralShieldstralContentSafety: text too large to screen, failing closed", "error", err, "phase", phase)
+		return p.buildErrorResponse(reasonContentTooLarge, nil, isResponse, params.ShowAssessment, err)
+	}
+	documents := make([]string, len(chunks))
+	for i, chunk := range chunks {
+		documents[i] = documentFor(chunk, isResponse)
+	}
 
-	results, err := p.classifyAll(ctx, document, params)
+	results, err := p.classifyAll(ctx, documents, params)
 	if err != nil {
 		reason := reasonCallFailed
 		if errors.Is(err, errMalformedResponse) {
@@ -353,11 +399,41 @@ func documentFor(text string, isResponse bool) string {
 	return "[User] " + text
 }
 
-// classifyAll asks every question at once, since Shieldstral answers one
-// question per call; an inference server batches concurrent calls. All calls
-// share the phase's timeout. Any failed call fails the whole check: a
-// question left unanswered must not pass as one that did not fire.
-func (p *MistralShieldstralContentSafetyPolicy) classifyAll(ctx context.Context, document string, params phaseParams) ([]classification, error) {
+// splitChunks splits text into chunks of at most maxChunkBytes, each after the
+// first starting chunkOverlapBytes before the previous one ended. Cuts fall on
+// rune boundaries. It stops once there are more than maxChunks chunks, since
+// the caller rejects such text anyway.
+func splitChunks(text string) []string {
+	var chunks []string
+	start := 0
+	for len(text)-start > maxChunkBytes && len(chunks) <= maxChunks {
+		end := runeStart(text, start, start+maxChunkBytes)
+		chunks = append(chunks, text[start:end])
+		// Every step moves forward, even if the cut fell back to start.
+		start = max(runeStart(text, start, end-chunkOverlapBytes), start+1)
+	}
+	return append(chunks, text[start:])
+}
+
+// runeStart moves i back to the start of the rune it falls in, but not to or
+// past floor; on invalid UTF-8 with no rune start in between, it returns i.
+func runeStart(s string, floor, i int) int {
+	for j := i; j > floor; j-- {
+		if utf8.RuneStart(s[j]) {
+			return j
+		}
+	}
+	return i
+}
+
+// classifyAll asks every question about every document at once, since
+// Shieldstral answers one question per call; an inference server batches
+// concurrent calls. All calls share the phase's timeout. Each question's
+// result is its highest score across the documents, with the token usage of
+// all its calls. Any failed call fails the whole check, and cancels the calls
+// still running: a question left unanswered must not pass as one that did
+// not fire.
+func (p *MistralShieldstralContentSafetyPolicy) classifyAll(ctx context.Context, documents []string, params phaseParams) ([]classification, error) {
 	timeout := params.Timeout
 	if timeout <= 0 {
 		timeout = defaultTimeout
@@ -365,28 +441,78 @@ func (p *MistralShieldstralContentSafetyPolicy) classifyAll(ctx context.Context,
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	results := make([]classification, len(params.Questions))
-	errs := make([]error, len(params.Questions))
-	var wg sync.WaitGroup
-	for i, q := range params.Questions {
-		instruct := q.Instruct
-		if instruct == "" {
-			instruct = params.Instruct
+	numQuestions := len(params.Questions)
+	calls := make([]classification, len(documents)*numQuestions)
+	var (
+		firstErr     error
+		firstErrOnce sync.Once
+		wg           sync.WaitGroup
+	)
+	fail := func(key string, d int, err error) {
+		firstErrOnce.Do(func() {
+			firstErr = questionError(key, d, len(documents), err)
+			cancel()
+		})
+	}
+	// A goroutine is started only once a slot is free, so a long document
+	// holds at most maxConcurrentCalls goroutines at a time.
+	slots := make(chan struct{}, maxConcurrentCalls)
+dispatch:
+	for d, document := range documents {
+		for i, q := range params.Questions {
+			instruct := q.Instruct
+			if instruct == "" {
+				instruct = params.Instruct
+			}
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				fail(q.Key, d, &callError{Summary: transportSummary(ctx, ctx.Err()), Err: fmt.Errorf("waiting to call Shieldstral: %w", ctx.Err())})
+				break dispatch
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-slots }()
+				var err error
+				calls[d*numQuestions+i], err = p.client.classify(ctx, instruct, q.Query, document)
+				if err != nil {
+					fail(q.Key, d, err)
+				}
+			}()
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results[i], errs[i] = p.client.classify(ctx, instruct, q.Query, document)
-		}()
 	}
 	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
 
-	for i, err := range errs {
-		if err != nil {
-			return nil, fmt.Errorf("question %q: %w", params.Questions[i].Key, err)
+	results := make([]classification, numQuestions)
+	for i := range results {
+		for d := range documents {
+			call := calls[d*numQuestions+i]
+			if d == 0 || call.Score > results[i].Score {
+				results[i].Score = call.Score
+			}
+			results[i].PromptTokens += call.PromptTokens
+			results[i].CompletionTokens += call.CompletionTokens
 		}
 	}
 	return results, nil
+}
+
+// questionError names the question (and chunk) a failed call was for, in both
+// the logged error and its client-safe summary.
+func questionError(key string, chunk, numChunks int, err error) error {
+	label := fmt.Sprintf("question %q", key)
+	if numChunks > 1 {
+		label += fmt.Sprintf(", chunk %d of %d", chunk+1, numChunks)
+	}
+	var ce *callError
+	if errors.As(err, &ce) {
+		return &callError{Summary: label + ": " + ce.Summary, Err: fmt.Errorf("%s: %w", label, err), Rejected: ce.Rejected}
+	}
+	return fmt.Errorf("%s: %w", label, err)
 }
 
 // buildErrorResponse builds the rejection for a violation (failed set) or for a
@@ -468,10 +594,16 @@ func buildFault(reason string, failed []map[string]interface{}, isResponse bool,
 			// reason already reaches the client as actionReason, so it is client-safe.
 			Message: reason,
 		}
-		if checkErr != nil {
+		// A failed Shieldstral call's own error can name the endpoint and quote
+		// the server's error text, so only its summary is described; the full
+		// error is in the debug log.
+		var ce *callError
+		if errors.As(checkErr, &ce) {
+			fault.Description = ce.Summary
+		} else if checkErr != nil {
 			fault.Description = checkErr.Error()
 		}
-		if reason == reasonExtractionFailed && !isResponse {
+		if (reason == reasonExtractionFailed || reason == reasonContentTooLarge) && !isResponse {
 			fault.Code = policy.FaultCodeInvalidRequestBody
 			fault.Type = policy.FaultTypeValidation
 		}
@@ -634,13 +766,18 @@ func parsePhaseParams(params map[string]interface{}, defaultJSONPath string, isR
 	if !ok {
 		return result, fmt.Errorf("'questions' must be an array")
 	}
+	if len(questionsList) > maxQuestions {
+		return result, fmt.Errorf("'questions' has %d entries; at most %d are allowed", len(questionsList), maxQuestions)
+	}
 	if len(questionsList) == 0 {
 		result.Questions = defaultQuestions(isResponse)
 		return result, nil
 	}
 
+	// Keys need not be unique: a key is only a label in the assessment, and the
+	// policy definition can't require uniqueness, so rejecting a duplicate here
+	// would fail every request on an API that deployed with one.
 	questions := make([]guardrailQuestion, 0, len(questionsList))
-	seenKeys := make(map[string]bool, len(questionsList))
 	for i, item := range questionsList {
 		qMap, ok := item.(map[string]interface{})
 		if !ok {
@@ -650,10 +787,6 @@ func parsePhaseParams(params map[string]interface{}, defaultJSONPath string, isR
 		if err != nil {
 			return result, err
 		}
-		if seenKeys[q.Key] {
-			return result, fmt.Errorf("'questions[%d].key' %q is a duplicate; question keys must be unique", i, q.Key)
-		}
-		seenKeys[q.Key] = true
 		questions = append(questions, q)
 	}
 	result.Questions = questions
@@ -664,7 +797,7 @@ func parseQuestion(qMap map[string]interface{}, index int) (guardrailQuestion, e
 	q := guardrailQuestion{Threshold: defaultThreshold}
 
 	key, ok := qMap["key"].(string)
-	if !ok || key == "" {
+	if !ok || strings.TrimSpace(key) == "" {
 		return q, fmt.Errorf("'questions[%d].key' is required and must be a non-empty string", index)
 	}
 	q.Key = key
