@@ -1,7 +1,7 @@
 {
   "name": "mistral-moderation",
   "displayName": "Mistral Moderation",
-  "version": "0.1",
+  "version": "0.3",
   "provider": "Choreo Labs",
   "categories": [
     "Guardrails",

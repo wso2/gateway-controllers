@@ -94,9 +94,13 @@ func extractSSEText(payload []byte, streamingJSONPath string) (string, error) {
 			continue
 		}
 		resolved++
-		if text, ok := value.(string); ok {
-			sb.WriteString(text)
+		// A fragment is read the same way as a non-streamed reply, so a provider that streams
+		// content parts instead of a string is still moderated.
+		text, err := textFromValue(value)
+		if err != nil {
+			return "", fmt.Errorf("stream event %d: %w", parsed, err)
 		}
+		sb.WriteString(text)
 	}
 	if parsed == 0 {
 		return "", fmt.Errorf("event stream has no JSON data events")
@@ -184,33 +188,33 @@ func textFromContentParts(parts []interface{}) (string, error) {
 }
 
 // extractConversation reads the chat messages at messagesPath and converts them to the
-// messages /v1/chat/moderations accepts: a supported role and plain-text content. Content
-// parts become their joined text. A message whose role Mistral does not accept, or whose
-// content has no text (an assistant turn with only tool calls), is left out. lastHasText
-// reports whether the conversation's final message, the one Mistral classifies, is kept: when
-// it is not, an earlier message would be classified in its place.
-func extractConversation(payload []byte, messagesPath string) (messages []chatMessage, lastHasText bool, err error) {
+// messages /v1/chat/moderations accepts: a role Mistral knows and plain-text content. Content
+// parts become their joined text. A message with no text (blank, image-only, or an assistant
+// turn with only tool calls) is left out, so Mistral classifies the last message that has
+// text: a trailing empty message cannot hide the turn before it.
+func extractConversation(payload []byte, messagesPath string) ([]chatMessage, error) {
 	var jsonData map[string]interface{}
 	if err := json.Unmarshal(payload, &jsonData); err != nil {
-		return nil, false, fmt.Errorf("body is not a JSON object: %w", err)
+		return nil, fmt.Errorf("body is not a JSON object: %w", err)
 	}
 	value, err := utils.ExtractValueFromJsonpath(jsonData, messagesPath)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	raw, ok := value.([]interface{})
 	if !ok {
-		return nil, false, fmt.Errorf("value at messagesPath is not an array of messages")
+		return nil, fmt.Errorf("value at messagesPath is not an array of messages")
 	}
 	if len(raw) == 0 {
-		return nil, false, fmt.Errorf("messages array at messagesPath is empty")
+		return nil, fmt.Errorf("messages array at messagesPath is empty")
 	}
 
+	var messages []chatMessage
 	sawContent := false
 	for i, item := range raw {
 		msg, ok := item.(map[string]interface{})
 		if !ok {
-			return nil, false, fmt.Errorf("message %d at messagesPath is not an object", i)
+			return nil, fmt.Errorf("message %d at messagesPath is not an object", i)
 		}
 		roleRaw, _ := msg["role"].(string)
 		// OpenAI, Anthropic, Bedrock Converse and Mistral carry a message's text in content;
@@ -222,41 +226,39 @@ func extractConversation(payload []byte, messagesPath string) (messages []chatMe
 		sawContent = sawContent || hasContent
 		text, err := textFromValue(content)
 		if err != nil {
-			return nil, false, fmt.Errorf("message %d: %w", i, err)
+			return nil, fmt.Errorf("message %d: %w", i, err)
 		}
-		hasText := strings.TrimSpace(text) != ""
-		role, supported := chatRole(roleRaw)
-		if i == len(raw)-1 {
-			lastHasText = hasText && supported
-		}
-		if !supported || !hasText {
+		// A message without text (blank, image-only or tool calls only) has nothing to classify.
+		if strings.TrimSpace(text) == "" {
 			continue
 		}
-		messages = append(messages, chatMessage{Role: role, Content: text})
+		messages = append(messages, chatMessage{Role: chatRole(roleRaw), Content: text})
 	}
 	// No message with a content (or parts) member means messagesPath points at an array of
 	// some other shape. That must fail the check rather than pass as nothing to classify.
 	if !sawContent {
-		return nil, false, fmt.Errorf("no message at messagesPath has a content or parts member")
+		return nil, fmt.Errorf("no message at messagesPath has a content or parts member")
 	}
-	return messages, lastHasText, nil
+	return messages, nil
 }
 
 // chatRole maps a provider's role onto one Mistral's chat moderation accepts. developer is
 // OpenAI's newer name for system, function its older name for tool, and model Gemini's name
 // for assistant.
-func chatRole(role string) (string, bool) {
-	switch role {
+func chatRole(role string) string {
+	switch r := strings.ToLower(strings.TrimSpace(role)); r {
 	case "system", "user", "assistant", "tool":
-		return role, true
+		return r
 	case "developer":
-		return "system", true
+		return "system"
 	case "function":
-		return "tool", true
+		return "tool"
 	case "model":
-		return "assistant", true
+		return "assistant"
 	default:
-		return "", false
+		// The caller chose the role, so text under a role Mistral does not know is still
+		// classified, as the user's, rather than dropped.
+		return "user"
 	}
 }
 

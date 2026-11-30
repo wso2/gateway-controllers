@@ -56,9 +56,9 @@ func TestExtractConversation(t *testing.T) {
 			{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"x"}}]},
 			{"role":"assistant","content":null,"tool_calls":[{"id":"1"}]},
 			{"role":"function","content":"42"},
-			{"role":"critic","content":"ignored role"},
-			{"role":"user","content":"and now?"}]}`)
-		got, lastHasText, err := extractConversation(body, "$.messages")
+			{"role":"critic","content":"unknown role"},
+			{"role":"User","content":"and now?"}]}`)
+		got, err := extractConversation(body, "$.messages")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -66,24 +66,19 @@ func TestExtractConversation(t *testing.T) {
 			{Role: "system", Content: "be safe"},
 			{Role: "user", Content: "look"},
 			{Role: "tool", Content: "42"},
+			{Role: "user", Content: "unknown role"},
 			{Role: "user", Content: "and now?"},
 		}
-		if !reflect.DeepEqual(got, want) || !lastHasText {
-			t.Errorf("got %+v (lastHasText %v), want %+v", got, lastHasText, want)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("got %+v, want %+v", got, want)
 		}
 	})
 
-	t.Run("last message without text", func(t *testing.T) {
-		_, lastHasText, err := extractConversation([]byte(`{"messages":[{"role":"user","content":"hi"},{"role":"user","content":"  "}]}`), "$.messages")
-		if err != nil || lastHasText {
-			t.Errorf("lastHasText = %v, err = %v; want false, nil", lastHasText, err)
-		}
-	})
-
-	t.Run("last message with an unsupported role", func(t *testing.T) {
-		_, lastHasText, err := extractConversation([]byte(`{"messages":[{"role":"user","content":"hi"},{"role":"critic","content":"x"}]}`), "$.messages")
-		if err != nil || lastHasText {
-			t.Errorf("lastHasText = %v, err = %v; want false, nil", lastHasText, err)
+	t.Run("trailing messages without text are dropped", func(t *testing.T) {
+		got, err := extractConversation([]byte(`{"messages":[{"role":"user","content":"hi"},{"role":"user","content":"  "},{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]}`), "$.messages")
+		want := []chatMessage{{Role: "user", Content: "hi"}}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("got %+v, %v; want %+v", got, err, want)
 		}
 	})
 
@@ -96,7 +91,7 @@ func TestExtractConversation(t *testing.T) {
 		"content not textual": {`{"messages":[{"role":"user","content":{"a":1}}]}`, "$.messages"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, _, err := extractConversation([]byte(tt.body), tt.path); err == nil {
+			if _, err := extractConversation([]byte(tt.body), tt.path); err == nil {
 				t.Error("expected an error")
 			}
 		})
@@ -173,11 +168,41 @@ func TestConversation_RequestSkipsWhenNothingToClassify(t *testing.T) {
 	m := newMockMistral(t)
 	p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"moderationMode": "conversation"}})
 
-	requireRequestPass(t, runRequest(p, conversationRequest(`[{"role":"user","content":"hi"},{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]`)))
+	requireRequestPass(t, runRequest(p, conversationRequest(`[{"role":"user","content":"  "},{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]`)))
 	requireRequestPass(t, runRequest(p, conversationRequest(`[{"role":"system","content":"only a system prompt"}]`)))
 	if m.calls.Load() != 0 {
 		t.Errorf("calls = %d, want 0", m.calls.Load())
 	}
+}
+
+// A trailing message without text, or with a role Mistral does not know, must not hide the
+// turn before it: the last message with text is classified.
+func TestConversation_TrailingEmptyMessageDoesNotHideTheTurn(t *testing.T) {
+	violent := `{"role":"user","content":"score:violence_and_threats=0.9"}`
+	for name, tail := range map[string]string{
+		"blank":           `{"role":"user","content":" "}`,
+		"image only":      `{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}`,
+		"tool calls only": `{"role":"assistant","content":null,"tool_calls":[{"id":"1"}]}`,
+		"system prompt":   `{"role":"system","content":"be nice"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMockMistral(t)
+			p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"moderationMode": "conversation"}})
+			requireImmediate(t, runRequest(p, conversationRequest("["+violent+","+tail+"]")))
+			if got := m.lastChatRequest().Input; got[len(got)-1].Content != "score:violence_and_threats=0.9" {
+				t.Errorf("classified %+v, want the violent turn last", got)
+			}
+		})
+	}
+
+	t.Run("unknown role is classified as user", func(t *testing.T) {
+		m := newMockMistral(t)
+		p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"moderationMode": "conversation"}})
+		requireImmediate(t, runRequest(p, conversationRequest(`[{"role":"user","content":"hi"},{"role":"User","content":"score:violence_and_threats=0.9"}]`)))
+		if got := m.lastChatRequest().Input; got[len(got)-1].Role != "user" {
+			t.Errorf("last role = %q, want user", got[len(got)-1].Role)
+		}
+	})
 }
 
 func TestConversation_RequestExtractionFailure(t *testing.T) {
@@ -283,4 +308,41 @@ func TestConversation_PhasesChooseTheirOwnMode(t *testing.T) {
 	if m.lastEndpoint() != chatModerationPath {
 		t.Errorf("response endpoint = %q", m.lastEndpoint())
 	}
+}
+
+func TestConversation_MaxMessagesKeepsTheNewest(t *testing.T) {
+	history := `[
+		{"role":"system","content":"You are helpful."},
+		{"role":"user","content":"first"},
+		{"role":"assistant","content":"reply one"},
+		{"role":"user","content":"second"}]`
+
+	t.Run("request", func(t *testing.T) {
+		m := newMockMistral(t)
+		p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"moderationMode": "conversation", "maxMessages": 2}})
+		requireRequestPass(t, runRequest(p, conversationRequest(history)))
+		want := []chatMessage{{Role: "assistant", Content: "reply one"}, {Role: "user", Content: "second"}}
+		if got := m.lastChatRequest().Input; !reflect.DeepEqual(got, want) {
+			t.Errorf("sent %v, want %v", got, want)
+		}
+	})
+
+	t.Run("response counts the reply", func(t *testing.T) {
+		m := newMockMistral(t)
+		p := newTestPolicy(t, m, map[string]interface{}{"response": map[string]interface{}{"moderationMode": "conversation", "maxMessages": 2}})
+		requireResponsePass(t, runResponseWithRequest(p, conversationRequest(history), chatResponse("the answer")))
+		want := []chatMessage{{Role: "user", Content: "second"}, {Role: "assistant", Content: "the answer"}}
+		if got := m.lastChatRequest().Input; !reflect.DeepEqual(got, want) {
+			t.Errorf("sent %v, want %v", got, want)
+		}
+	})
+
+	t.Run("unset sends every message", func(t *testing.T) {
+		m := newMockMistral(t)
+		p := newTestPolicy(t, m, map[string]interface{}{"request": map[string]interface{}{"moderationMode": "conversation"}})
+		requireRequestPass(t, runRequest(p, conversationRequest(history)))
+		if got := len(m.lastChatRequest().Input); got != 4 {
+			t.Errorf("sent %d messages, want 4", got)
+		}
+	})
 }

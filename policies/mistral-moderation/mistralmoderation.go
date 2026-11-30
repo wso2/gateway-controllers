@@ -40,7 +40,7 @@ const (
 	errorResponseType       = "MISTRAL_MODERATION"
 	analyticsGuardrailName  = "MistralModeration"
 	requestDefaultJSONPath  = "$.messages[-1].content"
-	responseDefaultJSONPath = "$.choices[0].message.content"
+	responseDefaultJSONPath = "$.choices[*].message.content"
 
 	violationReason  = "Violation of Mistral moderation detected."
 	extractionReason = "Error extracting value from JSONPath"
@@ -230,7 +230,8 @@ func (p *MistralModerationPolicy) moderate(ctx context.Context, payload, request
 // there is no message to classify.
 //
 // On the request, the conversation is the request's messages, and Mistral classifies the last
-// one (normally the new user turn) in the context of the earlier ones.
+// one with text (normally the new user turn) in the context of the earlier ones. Trailing
+// system messages are dropped, so the classified message is a turn, not a system prompt.
 //
 // On the response, the reply at jsonPath is appended as an assistant message to the request's
 // messages, so the reply is judged against the prompt that produced it. The request's
@@ -238,11 +239,15 @@ func (p *MistralModerationPolicy) moderate(ctx context.Context, payload, request
 // rather than failing a check whose subject, the reply, was read.
 func buildConversation(payload, requestPayload []byte, params phaseParams, isResponse bool) (messages []chatMessage, ok bool, err error) {
 	if !isResponse {
-		messages, lastHasText, err := extractConversation(payload, params.MessagesPath)
+		messages, err := extractConversation(payload, params.MessagesPath)
 		if err != nil {
 			return nil, false, err
 		}
-		return messages, lastHasText && hasClassifiableTurn(messages), nil
+		for len(messages) > 0 && messages[len(messages)-1].Role == "system" {
+			messages = messages[:len(messages)-1]
+		}
+		messages = lastMessages(messages, params.MaxMessages)
+		return messages, hasClassifiableTurn(messages), nil
 	}
 
 	reply, err := extractReply(payload, params)
@@ -253,23 +258,39 @@ func buildConversation(payload, requestPayload []byte, params phaseParams, isRes
 		return nil, false, nil
 	}
 	if len(requestPayload) > 0 {
-		history, _, ctxErr := extractConversation(requestPayload, params.MessagesPath)
+		history, ctxErr := extractConversation(requestPayload, params.MessagesPath)
 		if ctxErr != nil {
 			slog.Debug("MistralModeration: Request messages unreadable, classifying the reply without context", "messagesPath", params.MessagesPath, "error", ctxErr)
 		} else {
 			messages = history
 		}
 	}
-	return append(messages, chatMessage{Role: "assistant", Content: reply}), true, nil
+	messages = append(messages, chatMessage{Role: "assistant", Content: reply})
+	return lastMessages(messages, params.MaxMessages), true, nil
+}
+
+// lastMessages keeps the most recent max messages. Mistral rejects a conversation over its
+// input limit (131,072 tokens), so a cap keeps a long session from failing the check. The
+// newest message, the one Mistral classifies, is always kept.
+func lastMessages(messages []chatMessage, max int) []chatMessage {
+	if max <= 0 || len(messages) <= max {
+		return messages
+	}
+	return messages[len(messages)-max:]
 }
 
 // handleExtractionFailure applies passthroughOnError to content that could not be read.
 func handleExtractionFailure(err error, params phaseParams, isResponse bool) interface{} {
+	// A response that cannot be read points at a misconfigured path, so it is a warning. A request
+	// that cannot be read is the client's own body and stays at Debug.
+	if isResponse {
+		slog.Warn("MistralModeration: Response content could not be read", "error", err, "passthroughOnError", params.PassthroughOnError)
+	} else {
+		slog.Debug("MistralModeration: Request content could not be read", "error", err, "passthroughOnError", params.PassthroughOnError)
+	}
 	if params.PassthroughOnError {
-		slog.Debug("MistralModeration: Content extraction error, passthrough enabled", "error", err, "isResponse", isResponse)
 		return passThrough(isResponse)
 	}
-	slog.Debug("MistralModeration: Error extracting content", "error", err, "isResponse", isResponse)
 	body := errorBody(extractionReason, isResponse, assessmentsForError(params.ShowAssessment, "The content to moderate could not be read from the payload"))
 	return errorAction(body, isResponse, extractionFault(err, isResponse))
 }
@@ -282,13 +303,37 @@ func (p *MistralModerationPolicy) handleCheckFailure(err error, params phasePara
 	if errors.As(err, &svcErr) {
 		clientMessage = svcErr.ClientMessage()
 	}
-	if params.PassthroughOnError {
-		slog.Debug("MistralModeration: API call error, passthrough enabled", "error", err, "isResponse", isResponse)
+	// An outage or a revoked key must be visible at the default log level. The warning carries
+	// the failure's kind and status only: err can hold Mistral's error text, so it stays at Debug.
+	slog.Warn("MistralModeration: Mistral moderation check failed", "kind", failureKind(err), "status", failureStatus(err),
+		"passthroughOnError", params.PassthroughOnError, "isResponse", isResponse)
+	slog.Debug("MistralModeration: Mistral moderation check error", "error", err, "isResponse", isResponse)
+	// A request Mistral refuses is blocked even with passthroughOnError. It is not an outage:
+	// either the content is too long to classify, which the caller controls, so letting it
+	// through would let anyone skip moderation by padding a prompt, or the administrator's
+	// model setting is wrong.
+	if params.PassthroughOnError && failureKind(err) != errKindRequestRejected {
 		return passThrough(isResponse)
 	}
-	slog.Debug("MistralModeration: Error calling Mistral moderation API", "error", err, "isResponse", isResponse)
 	body := errorBody(apiErrorReason, isResponse, assessmentsForError(params.ShowAssessment, clientMessage))
 	return errorAction(body, isResponse, checkFailureFault(clientMessage, isResponse))
+}
+
+// failureKind and failureStatus describe a failed check for logs without its error text.
+func failureKind(err error) serviceErrorKind {
+	var svcErr *serviceError
+	if errors.As(err, &svcErr) {
+		return svcErr.Kind
+	}
+	return errKindInvalidResponse
+}
+
+func failureStatus(err error) int {
+	var svcErr *serviceError
+	if errors.As(err, &svcErr) {
+		return svcErr.StatusCode
+	}
+	return 0
 }
 
 func passThrough(isResponse bool) interface{} {

@@ -101,7 +101,10 @@ func TestClient_StatusErrors(t *testing.T) {
 		{"rate limited", http.StatusTooManyRequests, `{"message":"Requests rate limit exceeded"}`, errKindRateLimited},
 		{"server error", http.StatusInternalServerError, `internal-detail-500`, errKindServerError},
 		{"service unavailable", http.StatusServiceUnavailable, `internal-detail-503`, errKindServerError},
-		{"bad request", http.StatusBadRequest, `{"object":"error","message":"Invalid model: nope"}`, errKindUnexpectedStatus},
+		{"bad request", http.StatusBadRequest, `{"object":"error","message":"Invalid model: nope"}`, errKindRequestRejected},
+		{"input too long", http.StatusBadRequest, `{"object":"error","message":"Input id 0 has 400068 tokens, exceeding max 131072 tokens."}`, errKindRequestRejected},
+		{"payload too large", http.StatusRequestEntityTooLarge, `too large`, errKindRequestRejected},
+		{"unprocessable", http.StatusUnprocessableEntity, `{"detail":"bad"}`, errKindUnexpectedStatus},
 		{"redirect not followed", http.StatusFound, ``, errKindUnexpectedStatus},
 	}
 	for _, tt := range tests {
@@ -223,5 +226,18 @@ func TestServiceError_ClientMessageNeverHoldsKeyOrBody(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "sk-secret") {
 		t.Fatalf("debug error should keep the body snippet, got %q", err.Error())
+	}
+}
+
+func TestFallbackClient_ProxyOnlyForHTTPS(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:3128")
+	t.Setenv("HTTP_PROXY", "http://proxy.example:3128")
+	t.Setenv("NO_PROXY", "")
+	// http.ProxyFromEnvironment reads the environment once per process, so this checks the
+	// scheme gate rather than the proxy value: a plain-http endpoint must never be proxied,
+	// since the proxy would see the key.
+	plain, _ := http.NewRequest(http.MethodPost, "http://mistral.internal/v1/moderations", nil)
+	if u, err := httpsProxyFromEnvironment(plain); err != nil || u != nil {
+		t.Errorf("http request proxied via %v (%v), want direct", u, err)
 	}
 }

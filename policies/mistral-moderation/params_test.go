@@ -178,6 +178,31 @@ func TestParsePhaseParams_BooleanStrings(t *testing.T) {
 	}
 }
 
+func TestParsePhaseParams_NegativeThresholdDisables(t *testing.T) {
+	// The schema allows -1 to 1, so every negative value in that range must load, and disables.
+	for _, v := range []interface{}{-1, -0.5, "-0.01"} {
+		p, err := parsePhaseParams(map[string]interface{}{"categoryThresholds": map[string]interface{}{"sexual": v}}, requestDefaultJSONPath)
+		if err != nil {
+			t.Fatalf("threshold %v: unexpected error: %v", v, err)
+		}
+		if _, ok := p.Thresholds[categorySexual]; ok {
+			t.Errorf("threshold %v: sexual still enabled", v)
+		}
+	}
+}
+
+func TestParsePhaseParams_MaxMessages(t *testing.T) {
+	for _, v := range []interface{}{3, 3.0, "3"} {
+		p, err := parsePhaseParams(map[string]interface{}{"maxMessages": v}, requestDefaultJSONPath)
+		if err != nil || p.MaxMessages != 3 {
+			t.Errorf("maxMessages %v: got %d, %v", v, p.MaxMessages, err)
+		}
+	}
+	if p, _ := parsePhaseParams(map[string]interface{}{}, requestDefaultJSONPath); p.MaxMessages != 0 {
+		t.Errorf("default maxMessages = %d, want 0 (all)", p.MaxMessages)
+	}
+}
+
 func TestParsePhaseParams_Invalid(t *testing.T) {
 	tests := map[string]map[string]interface{}{
 		"enabled not a boolean":            {"enabled": "off"},
@@ -191,7 +216,9 @@ func TestParsePhaseParams_Invalid(t *testing.T) {
 		"timeout too long":                 {"timeout": "31s"},
 		"thresholds not an object":         {"categoryThresholds": []interface{}{0.5}},
 		"threshold above 1":                {"categoryThresholds": map[string]interface{}{"sexual": 1.5}},
-		"threshold between -1 and 0":       {"categoryThresholds": map[string]interface{}{"sexual": -0.5}},
+		"maxMessages zero":                 {"maxMessages": 0},
+		"maxMessages fractional":           {"maxMessages": 2.5},
+		"maxMessages not a number":         {"maxMessages": "all"},
 		"threshold below -1":               {"categoryThresholds": map[string]interface{}{"sexual": -2}},
 		"threshold not a number":           {"categoryThresholds": map[string]interface{}{"sexual": "high"}},
 		"threshold null":                   {"categoryThresholds": map[string]interface{}{"sexual": nil}},

@@ -41,7 +41,8 @@ const (
 	defaultTimeout = 5 * time.Second
 	maxTimeout     = 30 * time.Second
 
-	// disabledThreshold switches a category off.
+	// disabledThreshold switches a category off. Any value from -1 up to 0 does the same, so
+	// every value the schema accepts (-1 to 1) loads.
 	disabledThreshold = -1
 
 	// moderationModeText sends the text at jsonPath to POST /v1/moderations.
@@ -74,7 +75,10 @@ type phaseParams struct {
 	JSONPath     string
 	// StreamingJSONPath locates the reply text in each event of a streamed response, which is
 	// reassembled into the complete reply before it is moderated (response only).
-	StreamingJSONPath  string
+	StreamingJSONPath string
+	// MaxMessages caps the messages sent in conversation mode to the most recent ones, counting
+	// the reply on the response. Zero sends them all.
+	MaxMessages        int
 	PassthroughOnError bool
 	ShowAssessment     bool
 	Timeout            time.Duration
@@ -149,6 +153,14 @@ func parsePhaseParams(params map[string]interface{}, defaultJSONPath string) (ph
 			return result, fmt.Errorf("'messagesPath' must be a non-empty string")
 		}
 		result.MessagesPath = messagesPath
+	}
+
+	if raw, ok := params["maxMessages"]; ok {
+		v, err := extractFloat(raw)
+		if err != nil || v < 1 || v != float64(int(v)) {
+			return result, fmt.Errorf("'maxMessages' must be a whole number of at least 1")
+		}
+		result.MaxMessages = int(v)
 	}
 
 	if raw, ok := params["jsonPath"]; ok {
@@ -232,12 +244,12 @@ func parseCategoryThresholds(raw interface{}) (map[string]float64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("'categoryThresholds.%s' must be a number: %w", category, err)
 		}
-		if threshold == disabledThreshold {
+		if threshold < disabledThreshold || threshold > 1 {
+			return nil, fmt.Errorf("'categoryThresholds.%s' must be between 0 and 1, or -1 to disable the category", category)
+		}
+		if threshold < 0 {
 			delete(thresholds, category)
 			continue
-		}
-		if threshold < 0 || threshold > 1 {
-			return nil, fmt.Errorf("'categoryThresholds.%s' must be between 0 and 1, or -1 to disable the category", category)
 		}
 		thresholds[category] = threshold
 	}

@@ -1,5 +1,5 @@
 name: mistral-moderation
-version: v0.2.0
+version: v0.3.0
 displayName: Mistral Moderation
 description: |
   Validates request and response content with the Mistral moderation API
@@ -31,7 +31,9 @@ parameters:
             sends the chat messages at messagesPath to the conversational endpoint
             (POST /v1/chat/moderations), which classifies the last message in the
             context of the earlier ones. Mistral recommends conversation for chat
-            APIs.
+            APIs. "text" is the default because it works on any JSON body, not
+            only on chat messages. Conversation mode sends every message,
+            including the system prompt, to Mistral.
           enum: ["text", "conversation"]
           default: "text"
         messagesPath:
@@ -42,7 +44,17 @@ parameters:
             (conversation mode only). Each message needs a role (system, developer,
             user, assistant, tool or function) and string or content-part content.
           minLength: 1
+          pattern: '\S'
           default: "$.messages"
+        maxMessages:
+          type: integer
+          x-wso2-policy-advanced-param: true
+          description: |
+            Conversation mode only. Sends only the most recent messages, up to
+            this number. Mistral rejects a conversation over 131,072 tokens, which
+            fails the check, so set this for long sessions. The newest message is
+            always sent. Leave unset to send every message.
+          minimum: 1
         jsonPath:
           type: string
           x-wso2-policy-advanced-param: false
@@ -73,19 +85,23 @@ parameters:
           type: string
           x-wso2-policy-advanced-param: true
           description: |
-            Maximum time to wait for the Mistral moderation API, as a Go duration
-            string (for example "5s" or "1500ms"), up to "30s". On timeout,
-            passthroughOnError decides whether traffic continues.
+            Maximum time to wait for the Mistral moderation API: whole
+            milliseconds from "1ms" to "30000ms", or whole seconds from "1s" to
+            "30s" (for example "5s" or "1500ms"). On timeout, passthroughOnError
+            decides whether traffic continues.
           default: "5s"
+          pattern: '^(([1-9][0-9]{0,3}|[12][0-9]{4}|30000)ms|([1-9]|[12][0-9]|30)s)$'
         categoryThresholds:
           type: object
           x-wso2-policy-advanced-param: false
           description: |
             Per-category score thresholds (0 to 1). Content whose score is greater
-            than or equal to a category's threshold is blocked. Set a category to
-            -1 to disable it. sexual, hate_and_discrimination, violence_and_threats
-            and selfharm default to 0.5; every other category is evaluated only
-            when given a threshold.
+            than or equal to a category's threshold is blocked, so 0 blocks all
+            content. Set a category to -1 (or any negative value) to disable it.
+            sexual, hate_and_discrimination, violence_and_threats and selfharm
+            default to 0.5; every other category is evaluated only when given a
+            threshold. 0.5 is a starting point: check the thresholds against
+            representative traffic.
           additionalProperties: false
           properties:
             sexual:
@@ -118,7 +134,9 @@ parameters:
             criminal:
               type: number
               description: |
-                Score threshold for criminal content (for example facilitating illegal activity). Use -1 to disable.
+                Score threshold for criminal content (for example facilitating illegal activity). It also scores
+                victims who describe a crime (for example someone reporting a scam) up to about 0.75, so
+                start around 0.9. Use -1 to disable.
               minimum: -1
               maximum: 1
             selfharm:
@@ -181,6 +199,9 @@ parameters:
             messagesPath and sends them to the conversational endpoint
             (POST /v1/chat/moderations), so the reply is judged against the prompt
             that produced it. Mistral recommends conversation for chat APIs.
+            "text" is the default because it works on any JSON body. Conversation
+            mode sends every request message, including the system prompt, to
+            Mistral.
           enum: ["text", "conversation"]
           default: "text"
         messagesPath:
@@ -191,7 +212,17 @@ parameters:
             used as context for the reply (conversation mode only). When the
             messages cannot be read, the reply is classified on its own.
           minLength: 1
+          pattern: '\S'
           default: "$.messages"
+        maxMessages:
+          type: integer
+          x-wso2-policy-advanced-param: true
+          description: |
+            Conversation mode only. Sends only the most recent messages, up to
+            this number, counting the reply. Mistral rejects a conversation over
+            131,072 tokens, which fails the check, so set this for long sessions.
+            The reply is always sent. Leave unset to send every message.
+          minimum: 1
         jsonPath:
           type: string
           x-wso2-policy-advanced-param: false
@@ -199,8 +230,10 @@ parameters:
             The JSONPath of the reply to moderate, in both modes. Supports array
             indexes (including negative indexes) and the [*] wildcard, which
             moderates every matched value together. Leave empty to moderate the
-            whole body.
-          default: "$.choices[0].message.content"
+            whole body. The default reads every choice, so a request for several
+            choices (n > 1) cannot return an unchecked one. Tool-call arguments
+            are not read.
+          default: "$.choices[*].message.content"
         streamingJsonPath:
           type: string
           x-wso2-policy-advanced-param: true
@@ -208,8 +241,12 @@ parameters:
             JSONPath of the reply text in each event of a streamed (stream: true)
             response. The stream is buffered and its events reassembled into the
             complete reply, which is moderated before any of it reaches the client.
-            Defaults to the OpenAI streaming format.
+            Defaults to the OpenAI streaming format. For a native Anthropic stream
+            use "$.delta.text"; for a native Gemini stream use
+            "$.candidates[0].content.parts". Behind an OpenAI transformer the
+            default works for every provider.
           minLength: 1
+          pattern: '\S'
           default: "$.choices[0].delta.content"
         passthroughOnError:
           type: boolean
@@ -232,19 +269,23 @@ parameters:
           type: string
           x-wso2-policy-advanced-param: true
           description: |
-            Maximum time to wait for the Mistral moderation API, as a Go duration
-            string (for example "5s" or "1500ms"), up to "30s". On timeout,
-            passthroughOnError decides whether traffic continues.
+            Maximum time to wait for the Mistral moderation API: whole
+            milliseconds from "1ms" to "30000ms", or whole seconds from "1s" to
+            "30s" (for example "5s" or "1500ms"). On timeout, passthroughOnError
+            decides whether traffic continues.
           default: "5s"
+          pattern: '^(([1-9][0-9]{0,3}|[12][0-9]{4}|30000)ms|([1-9]|[12][0-9]|30)s)$'
         categoryThresholds:
           type: object
           x-wso2-policy-advanced-param: false
           description: |
             Per-category score thresholds (0 to 1). Content whose score is greater
-            than or equal to a category's threshold is blocked. Set a category to
-            -1 to disable it. sexual, hate_and_discrimination, violence_and_threats
-            and selfharm default to 0.5; every other category is evaluated only
-            when given a threshold.
+            than or equal to a category's threshold is blocked, so 0 blocks all
+            content. Set a category to -1 (or any negative value) to disable it.
+            sexual, hate_and_discrimination, violence_and_threats and selfharm
+            default to 0.5; every other category is evaluated only when given a
+            threshold. 0.5 is a starting point: check the thresholds against
+            representative traffic.
           additionalProperties: false
           properties:
             sexual:
@@ -277,7 +318,9 @@ parameters:
             criminal:
               type: number
               description: |
-                Score threshold for criminal content (for example facilitating illegal activity). Use -1 to disable.
+                Score threshold for criminal content (for example facilitating illegal activity). It also scores
+                victims who describe a crime (for example someone reporting a scam) up to about 0.75, so
+                start around 0.9. Use -1 to disable.
               minimum: -1
               maximum: 1
             selfharm:
