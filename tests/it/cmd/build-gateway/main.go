@@ -37,6 +37,7 @@ import (
 func main() {
 	policiesDir := flag.String("policies-dir", "", "the folder that holds the policy folders")
 	policies := flag.String("policies", "", "comma-separated policies to build in (default: every policy)")
+	exclude := flag.String("exclude", "", "comma-separated policies to leave out of the build")
 	version := flag.String("version", "", "the released gateway version to build on, or latest")
 	host := flag.String("host", "", "the image repository prefix of the gateway's base images")
 	coverage := flag.Bool("coverage", false, "instrument the policies' code for coverage; needs -version latest")
@@ -51,6 +52,7 @@ func main() {
 	images, err := gateway.Build(context.Background(), gateway.BuildOptions{
 		PoliciesDir: *policiesDir,
 		Policies:    splitList(*policies),
+		Exclude:     splitList(*exclude),
 		Version:     *version,
 		Host:        *host,
 		Coverage:    *coverage,

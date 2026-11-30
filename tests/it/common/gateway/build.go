@@ -83,6 +83,9 @@ type BuildOptions struct {
 	// Policies names the policies to build into the gateway. Empty means every policy of PoliciesDir.
 	Policies []string
 
+	// Exclude names policies to leave out of the build, for a gateway whose builder cannot build them.
+	Exclude []string
+
 	// Version is the released gateway the policies are built on, or latest. Required.
 	Version string
 
@@ -113,16 +116,9 @@ func Build(ctx context.Context, opts BuildOptions) (Images, error) {
 	if opts.Coverage && version != "latest" {
 		return Images{}, fmt.Errorf("coverage needs gateway version latest: the gateway-builder of %s cannot instrument the policy engine", version)
 	}
-	names := uniqueSorted(opts.Policies)
-	if len(opts.Policies) == 0 {
-		all, err := PolicyNames(opts.PoliciesDir)
-		if err != nil {
-			return Images{}, err
-		}
-		names = all
-	}
-	if len(names) == 0 {
-		return Images{}, errNoPolicies
+	names, err := buildPolicyNames(opts)
+	if err != nil {
+		return Images{}, err
 	}
 	runner := opts.Runner
 	if runner == nil {
@@ -159,6 +155,24 @@ func Build(ctx context.Context, opts BuildOptions) (Images, error) {
 		}
 	}
 	return images, nil
+}
+
+// buildPolicyNames returns the policies a build carries: the named ones, or every policy of the
+// folder, without the excluded ones.
+func buildPolicyNames(opts BuildOptions) ([]string, error) {
+	names := uniqueSorted(opts.Policies)
+	if len(opts.Policies) == 0 {
+		all, err := PolicyNames(opts.PoliciesDir)
+		if err != nil {
+			return nil, err
+		}
+		names = all
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(opts.Exclude, name) })
+	if len(names) == 0 {
+		return nil, errNoPolicies
+	}
+	return names, nil
 }
 
 // normalizeVersion trims a gateway version and spells latest the way the framework does.

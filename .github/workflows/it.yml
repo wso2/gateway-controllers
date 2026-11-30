@@ -37,11 +37,35 @@ jobs:
     outputs:
       policies: ${{ steps.select.outputs.policies }}
       has_tests: ${{ steps.select.outputs.has_tests }}
+      legs: ${{ steps.legs.outputs.legs }}
     steps:
       - name: Checkout gateway-controllers
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+
+      # Legs: latest, the GA 1.2.0 and 1.1.0, and the latest U2 of each release. Fork PRs get no
+      # secrets, so they skip the U2 legs.
+      - name: Select the integration legs
+        id: legs
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          legs='{"leg":"1.2.0","gateway_version":"1.2.0"}'
+          legs="$legs,{\"leg\":\"1.1.0\",\"gateway_version\":\"1.1.0\",\"gateway_host\":\"docker.io/isurangaws\"}"
+          legs="$legs,{\"leg\":\"latest\",\"gateway_version\":\"latest\",\"coverage\":true}"
+          if [ "$EVENT_NAME" != "pull_request" ] || [ "$HEAD_REPO" = "$THIS_REPO" ]; then
+            for release in 1.2.0 1.1.0; do
+              exclude=""
+              # The 1.1.0 builder's bundled common module lacks a package websub-hmac-auth imports.
+              if [ "$release" = "1.1.0" ]; then exclude="websub-hmac-auth"; fi
+              legs="$legs,{\"leg\":\"$release-u2\",\"release\":\"$release\",\"gateway_host\":\"registry.wso2.com/wso2-api-platform\",\"exclude_policies\":\"$exclude\"}"
+            done
+          fi
+          echo "legs={\"include\":[$legs]}" >> "$GITHUB_OUTPUT"
+          echo "Integration legs: $legs"
 
       - name: Select the policies to test
         id: select
@@ -91,7 +115,7 @@ jobs:
         run: make it-standards POLICIES="$POLICIES"
 
   integration-test:
-    name: Gateway Integration (${{ matrix.gateway_version }})
+    name: Gateway Integration (${{ matrix.leg }})
     needs: detect
     if: needs.detect.outputs.has_tests == 'true'
     runs-on: ubuntu-24.04
@@ -102,16 +126,9 @@ jobs:
       packages: read
     strategy:
       fail-fast: false
-      max-parallel: 3
-      matrix:
-        include:
-          - gateway_version: "1.2.0"
-          - gateway_version: "1.1.0"
-            gateway_host: docker.io/isurangaws
-          # The latest gateway is the one whose policy engine can be built with coverage, so this leg
-          # also reports the coverage of the policies (see "Policy code coverage" in tests/it/CLAUDE.md).
-          - gateway_version: "latest"
-            coverage: true
+      max-parallel: 5
+      # Set by "Select the integration legs".
+      matrix: ${{ fromJSON(needs.detect.outputs.legs) }}
 
     steps:
       - name: Checkout gateway-controllers
@@ -147,6 +164,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # The action logs out when the job ends.
+      - name: Log in to the WSO2 registry
+        if: matrix.release != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: registry.wso2.com
+          username: ${{ secrets.HARBOR_REGISTRY_USERNAME }}
+          password: ${{ secrets.HARBOR_REGISTRY_PASSWORD }}
+
+      # Newest <release>.N tag on all Gateway images. No moving tag works: <release>.0 is GA, and
+      # latest follows the newest release line.
+      - name: Resolve the latest U2 tag
+        id: u2
+        if: matrix.release != ''
+        working-directory: gateway-controllers
+        env:
+          RELEASE: ${{ matrix.release }}
+          HARBOR_REGISTRY_USERNAME: ${{ secrets.HARBOR_REGISTRY_USERNAME }}
+          HARBOR_REGISTRY_PASSWORD: ${{ secrets.HARBOR_REGISTRY_PASSWORD }}
+        run: |
+          tag="$(bash scripts/it/latest-u2-tag.sh "$RELEASE")"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Gateway $RELEASE resolved to the latest U2 tag $tag"
+
       # One run per gateway version builds the gateway once, from every policy of the repository on
       # the base images of that version, then executes the suite of every selected policy in turn
       # against that build and fails if any of them fails.
@@ -173,18 +214,20 @@ jobs:
         working-directory: gateway-controllers
         shell: bash
         env:
-          GATEWAY_VERSION: ${{ matrix.gateway_version }}
+          LEG: ${{ matrix.leg }}
+          GATEWAY_VERSION: ${{ steps.u2.outputs.tag || matrix.gateway_version }}
           GATEWAY_HOST: ${{ matrix.gateway_host }}
+          GATEWAY_EXCLUDE_POLICIES: ${{ matrix.exclude_policies }}
           POLICIES: ${{ needs.detect.outputs.policies }}
           BLOCK_PARALLEL: ${{ inputs.block_parallel || vars.IT_BLOCK_PARALLEL }}
-          IT_TIMELINE: ${{ github.workspace }}/it-timeline-${{ matrix.gateway_version }}.json
+          IT_TIMELINE: ${{ github.workspace }}/it-timeline-${{ matrix.leg }}.json
           # Set on the coverage leg only: builds the gateway with every policy instrumented and
           # collects the counters of the runs there.
           IT_COVERAGE_DIR: ${{ matrix.coverage && 'coverage/raw' || '' }}
         run: |
           set -euo pipefail
           # Record the runner's memory and load while the suites run, to choose BLOCK_PARALLEL from.
-          usage="$GITHUB_WORKSPACE/resource-usage-$GATEWAY_VERSION.log"
+          usage="$GITHUB_WORKSPACE/resource-usage-$LEG.log"
           (while true; do
             echo "$(date -u +%H:%M:%S) $(free -m | awk '/^Mem:/ {print "used_mb=" $3 " available_mb=" $7}') load=$(cut -d' ' -f1-3 /proc/loadavg) containers=$(docker ps -q | wc -l)"
             sleep 10
@@ -192,9 +235,30 @@ jobs:
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
           make it POLICIES="$POLICIES" GATEWAY_VERSION="$GATEWAY_VERSION" GATEWAY_HOST="$GATEWAY_HOST" \
+            GATEWAY_EXCLUDE_POLICIES="$GATEWAY_EXCLUDE_POLICIES" \
             ${BLOCK_PARALLEL:+BLOCK_PARALLEL="$BLOCK_PARALLEL"} IT_TIMELINE="$IT_TIMELINE" \
             ${IT_COVERAGE_DIR:+IT_COVERAGE_DIR="$IT_COVERAGE_DIR"} \
-            2>&1 | tee "$GITHUB_WORKSPACE/policy-it-$GATEWAY_VERSION.log"
+            2>&1 | tee "$GITHUB_WORKSPACE/policy-it-$LEG.log"
+
+      # Records the tag and image digests the leg ran against, even if the suites failed.
+      - name: Report the Gateway images under test
+        if: always() && matrix.release != '' && steps.u2.outputs.tag != ''
+        env:
+          RELEASE: ${{ matrix.release }}
+          TAG: ${{ steps.u2.outputs.tag }}
+        run: |
+          registry=registry.wso2.com/wso2-api-platform
+          {
+            echo "### Gateway $RELEASE under test: update level \`$TAG\`"
+            echo
+            echo "| Image | Digest |"
+            echo "|---|---|"
+            for image in gateway-controller gateway-runtime; do
+              digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$registry/$image:$TAG" 2>/dev/null | sed 's/.*@//' || true)"
+              echo "| \`$image:$TAG\` | \`${digest:-not pulled}\` |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Gateway $RELEASE U2::The suites ran against Gateway image tag $TAG"
 
       # The time each policy suite took on this gateway version, in the run summary. It is best
       # effort and never fails the job.
@@ -203,10 +267,10 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
-          GATEWAY_VERSION: ${{ matrix.gateway_version }}
+          LEG: ${{ matrix.leg }}
         run: |
           python3 gateway-controllers/scripts/it/render-timeline.py \
-            --input "$GITHUB_WORKSPACE/it-timeline-$GATEWAY_VERSION.json" >> "$GITHUB_STEP_SUMMARY"
+            --input "$GITHUB_WORKSPACE/it-timeline-$LEG.json" >> "$GITHUB_STEP_SUMMARY"
 
       # The coverage of the policies on this leg, taken from the counters the suites collected. The
       # steps below only report: they never fail the job, which the suites and their collection above
@@ -277,11 +341,11 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: gateway-controller-policy-test-output-${{ matrix.gateway_version }}
+          name: gateway-controller-policy-test-output-${{ matrix.leg }}
           path: |
-            policy-it-${{ matrix.gateway_version }}.log
-            resource-usage-${{ matrix.gateway_version }}.log
-            it-timeline-${{ matrix.gateway_version }}.json
+            policy-it-${{ matrix.leg }}.log
+            resource-usage-${{ matrix.leg }}.log
+            it-timeline-${{ matrix.leg }}.json
             gateway-controllers/coverage/coverage.txt
           if-no-files-found: ignore
           retention-days: 7
@@ -290,10 +354,10 @@ jobs:
         if: failure()
         shell: bash
         env:
-          GATEWAY_VERSION: ${{ matrix.gateway_version }}
+          LEG: ${{ matrix.leg }}
         run: |
           set +e
-          diagnostics_dir="$GITHUB_WORKSPACE/docker-diagnostics-$GATEWAY_VERSION"
+          diagnostics_dir="$GITHUB_WORKSPACE/docker-diagnostics-$LEG"
           mkdir -p "$diagnostics_dir"
 
           echo "=== Docker Containers ==="
@@ -313,8 +377,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: gateway-controller-policy-docker-diagnostics-${{ matrix.gateway_version }}
-          path: docker-diagnostics-${{ matrix.gateway_version }}
+          name: gateway-controller-policy-docker-diagnostics-${{ matrix.leg }}
+          path: docker-diagnostics-${{ matrix.leg }}
           if-no-files-found: ignore
           retention-days: 7
 

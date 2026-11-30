@@ -190,6 +190,26 @@ func TestBuildBuildsOneImageSetAndTagsItWithTheVersion(t *testing.T) {
 	require.Contains(t, tagged, "local/apip-it-gateway-runtime:1.1.0")
 }
 
+func TestBuildPolicyNamesLeavesOutTheExcludedPolicies(t *testing.T) {
+	policies := t.TempDir()
+	for _, name := range []string{"a-policy", "b-policy", "c-policy"} {
+		writePolicy(t, policies, name)
+	}
+
+	names, err := buildPolicyNames(BuildOptions{PoliciesDir: policies, Exclude: []string{"b-policy", "unknown"}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"a-policy", "c-policy"}, names, "every policy but the excluded one; an unknown name is ignored")
+
+	names, err = buildPolicyNames(BuildOptions{
+		PoliciesDir: policies, Policies: []string{"c-policy", "a-policy", "b-policy"}, Exclude: []string{"a-policy"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"b-policy", "c-policy"}, names, "the named policies, without the excluded one")
+
+	_, err = buildPolicyNames(BuildOptions{PoliciesDir: policies, Exclude: []string{"a-policy", "b-policy", "c-policy"}})
+	require.ErrorIs(t, err, errNoPolicies)
+}
+
 func TestBuildRequiresAVersionAndPolicies(t *testing.T) {
 	policies := t.TempDir()
 	_, err := Build(context.Background(), BuildOptions{PoliciesDir: policies, Runner: &recordingRunner{}})
