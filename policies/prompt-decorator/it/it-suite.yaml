@@ -54,3 +54,6 @@ blocks:
       - name: prompt-decorator-validation
         features:
           - features/prompt_decorator_validation.feature
+      - name: prompt-decorator-scope
+        features:
+          - features/prompt_decorator_scope.feature
