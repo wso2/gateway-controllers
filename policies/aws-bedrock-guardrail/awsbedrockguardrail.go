@@ -3529,23 +3529,34 @@ func (p *AWSBedrockGuardrailPolicy) restoreAcrossFlushes(
 	if !ok {
 		return combinedText, combinedHeld
 	}
-	// A trailing incomplete line is held back from this pass. flushText has
-	// already run and kept those bytes in metaKeyPartialLine to rejoin next
-	// flush, while their text is in neither combinedText nor the assessment --
-	// but rewriteAcrossFrames would read the line as a frame if its JSON happens
-	// to be complete, rewrite it, and leave the retained copy as it was. The
-	// text would then be rebuilt from the stale bytes and assessed with the
+	// A line flushText is still holding back is held back from this pass too.
+	//
+	// Such a line's bytes sit in combinedHeld while its text is in neither
+	// combinedText nor the assessment, and its JSON can be complete before its
+	// newline arrives -- so rewriteAcrossFrames would read it as a frame,
+	// rewrite it, and leave the copy in metaKeyPartialLine as it was. The next
+	// flush would rebuild the text from those stale bytes and assess the
 	// placeholder while the frames carried the value, which is the very split
 	// this function exists to close.
 	//
-	// restoreFlushFrames does not need this: it runs before flushText, so a line
-	// it rewrites is retained in its rewritten form.
-	complete, partial := splitTrailingPartialLine(combinedHeld)
+	// The test is what flushText actually kept, not whether a trailing line
+	// looks incomplete. At end of stream, and on the unassessable paths,
+	// flushText consumes the line instead of retaining it: its text is in
+	// combinedText, so its frame has to be restored with the rest or the two
+	// disagree in the other direction.
+	//
+	// restoreFlushFrames needs none of this, since it runs before flushText and
+	// a line it rewrites is retained in its rewritten form.
+	complete, retained := combinedHeld, ""
+	if held, ok := respCtx.Metadata[p.stateKey(metaKeyPartialLine)].(string); ok && held != "" &&
+		strings.HasSuffix(combinedHeld, held) {
+		complete, retained = combinedHeld[:len(combinedHeld)-len(held)], held
+	}
 	restoredComplete := p.restorePlaceholderFrames(complete, respCtx, rp)
 	if restoredComplete == complete {
 		return combinedText, combinedHeld
 	}
-	return p.restorePIIInResponse(combinedText, maskedPII), restoredComplete + partial
+	return p.restorePIIInResponse(combinedText, maskedPII), restoredComplete + retained
 }
 
 // holdTrailingPlaceholder moves a trailing partial placeholder out of batch and
