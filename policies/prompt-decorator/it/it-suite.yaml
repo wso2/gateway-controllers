@@ -51,3 +51,6 @@ blocks:
       - name: prompt-decorator-errors
         features:
           - features/prompt_decorator_errors.feature
+      - name: prompt-decorator-validation
+        features:
+          - features/prompt_decorator_validation.feature
