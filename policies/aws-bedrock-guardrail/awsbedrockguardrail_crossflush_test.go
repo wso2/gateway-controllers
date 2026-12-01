@@ -441,3 +441,55 @@ func TestTrailingPlaceholderPrefixLen(t *testing.T) {
 		}
 	}
 }
+
+// An event stream assessed whole rather than incrementally restores one event
+// at a time, so a placeholder the model split across two events is left as it
+// stands. Reached when another policy on the route buffers the body, or when
+// jsonPath is "". This pins the documented limitation: the v1.7 page says the
+// joining restore belongs to the incremental path only, and if that ever stops
+// being true this test is what says so.
+func TestCrossFlush_WholeEventStreamDoesNotJoinEventsToRestore(t *testing.T) {
+	mappings := map[string]string{crossFlushOriginal: crossFlushPlaceholder}
+
+	t.Run("split across two events is not restored", func(t *testing.T) {
+		client := &countingBedrockClient{output: makeNoInterventionOutput()}
+		p := streamingPolicy(client, nil)
+		metadata := map[string]interface{}{MetadataKeyPIIEntities: mappings}
+
+		whole := sseEvent("your email is EMAIL") + sseEvent("_0000 thanks. ") + "data: [DONE]\n\n"
+		result := p.validatePayloadAs([]byte(whole), p.responseParams, true, metadata, "text/event-stream")
+
+		mods, ok := result.(policy.DownstreamResponseModifications)
+		if !ok {
+			t.Fatalf("the stream must pass, got %T", result)
+		}
+		delivered := whole
+		if len(mods.Body) > 0 {
+			delivered = string(mods.Body)
+		}
+		if strings.Contains(deliveredText(delivered), crossFlushOriginal) {
+			t.Errorf("the whole-stream path is documented as not joining events to restore; "+
+				"it now does, so the v1.7 page needs updating: %q", deliveredText(delivered))
+		}
+	})
+
+	t.Run("whole in one event is restored", func(t *testing.T) {
+		client := &countingBedrockClient{output: makeNoInterventionOutput()}
+		p := streamingPolicy(client, nil)
+		metadata := map[string]interface{}{MetadataKeyPIIEntities: mappings}
+
+		whole := sseEvent("your email is EMAIL_0000 thanks. ") + "data: [DONE]\n\n"
+		result := p.validatePayloadAs([]byte(whole), p.responseParams, true, metadata, "text/event-stream")
+
+		mods, ok := result.(policy.DownstreamResponseModifications)
+		if !ok {
+			t.Fatalf("the stream must pass, got %T", result)
+		}
+		if !strings.Contains(deliveredText(string(mods.Body)), crossFlushOriginal) {
+			t.Errorf("a placeholder whole in one event must be restored, got %q", mods.Body)
+		}
+		if strings.Contains(assessedText(client), crossFlushPlaceholder) {
+			t.Errorf("the guardrail must assess the restored value, got %q", client.texts)
+		}
+	})
+}
