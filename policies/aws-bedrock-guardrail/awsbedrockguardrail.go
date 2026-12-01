@@ -2868,6 +2868,15 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 	pending, _ := respCtx.Metadata[p.stateKey(metaKeyPendingText)].(string)
 	held, _ := respCtx.Metadata[p.stateKey(metaKeyHeldBytes)].(string)
 	newText, unassessable := p.flushText(chunkStr, chunk.EndOfStream, respCtx, rp)
+
+	// A placeholder the upstream began in an earlier flush and finished in this
+	// one was whole in neither, so the restore above found nothing in either.
+	// Joined with what was withheld it is whole here, and this is the first
+	// point it exists to be put back. It has to happen before the assessment
+	// below or Bedrock scores "EMAIL_0000" -- or, where the batch boundary once
+	// fell inside it, a bare "EMAIL" -- instead of the address it stands for.
+	combinedText, combinedHeld := p.restoreAcrossFlushes(pending+newText, held+chunkStr, respCtx, rp)
+
 	if unassessable {
 		// A single data line too large to retain: its text can never be read, so
 		// delivering its bytes would release content no assessment has seen.
@@ -2884,24 +2893,23 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 			// released, as passthroughOnError promises: only the oversized line goes
 			// out unread. assessAndRelease resets that state and releases the
 			// oversized fragment with the batch.
-			return p.assessAndRelease(pending+newText, held+chunkStr, respCtx, rp, chunk)
+			return p.assessAndRelease(combinedText, combinedHeld, respCtx, rp, chunk)
 		}
 		return p.unassessableEnd(true)
 	}
 	unit := p.effectiveTextUnit()
 
 	// Assess and release everything once the stream ends; there is no later
-	// batch to carry into, and nothing may be left undelivered.
+	// batch to carry into, and nothing may be left undelivered. A placeholder
+	// prefix still held at this point goes out with it rather than being
+	// dropped: there is no next flush to complete it.
 	if chunk.EndOfStream {
-		return p.assessAndRelease(pending+newText, held+chunkStr, respCtx, rp, chunk)
+		return p.assessAndRelease(combinedText, combinedHeld, respCtx, rp, chunk)
 	}
 
 	// The withheld buffer has grown as far as it may. Reached by a stream whose
 	// events carry little or no assessable text, which never trips the character
 	// boundary below.
-	combinedText := pending + newText
-	combinedHeld := held + chunkStr
-
 	if len(combinedHeld) > maxHeldFlushBytes {
 		slog.Warn("AWSBedrockGuardrail: withheld response bytes reached the limit; assessing and releasing early",
 			"held_bytes", len(held), "limit", maxHeldFlushBytes, "pending_chars", len([]rune(pending)))
@@ -2912,7 +2920,9 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 		// frames carrying the trailing word stay withheld; when there is no
 		// boundary to cut at, or the frames after it are too large to keep,
 		// everything is released as before.
-		if batch, carry := splitAtWordBoundary(combinedText); batch != "" {
+		batch, carry := splitAtWordBoundary(combinedText)
+		batch, carry = p.holdTrailingPlaceholder(batch, carry, respCtx, rp)
+		if batch != "" {
 			assessedInHeld, _ := respCtx.Metadata[p.stateKey(metaKeyAssessedInHeld)].(int)
 			boundary := assessedInHeld + len([]rune(batch))
 			if release, retain, covered := splitHeldAtTextBoundary(combinedHeld, rp.StreamingJsonPath, boundary); release != "" && len(retain) <= maxCapRetainBytes {
@@ -2930,7 +2940,20 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 	// the frames whose text is wholly inside the batch and the straddling frame
 	// is retained. Withholding assessed text is harmless; releasing unassessed
 	// text is not.
-	if batch, carry := splitAtTextUnit(combinedText, unit, false); batch != "" {
+	batch, carry := splitAtTextUnit(combinedText, unit, false)
+	// Never end a batch part-way through a placeholder. "EMAIL" of "EMAIL_0000"
+	// is a fragment of a value this gateway minted, not text the model wrote,
+	// and assessing it alone is what sent Bedrock half a placeholder. Cutting at
+	// a word end already covers an ordinary stream, since a placeholder carries
+	// no whitespace; this closes the fallback where no boundary was found within
+	// the search distance and the cut lands at an arbitrary character.
+	//
+	// It is also what keeps metaKeyAssessedInHeld valid across the restore
+	// above: with no batch ever ending inside a placeholder, a placeholder that
+	// spans the junction lies wholly in the unassessed text, so restoring it
+	// cannot change the length of the assessed prefix the count refers to.
+	batch, carry = p.holdTrailingPlaceholder(batch, carry, respCtx, rp)
+	if batch != "" {
 		// Assessed characters already sitting in withheld frames count toward the
 		// boundary: they are not in the batch, but the frames carrying them are
 		// in held, so the walk has to account for them to reach the same point.
@@ -3204,7 +3227,7 @@ func (p *AWSBedrockGuardrailPolicy) restorePlaceholderFrames(
 	}
 	restored := chunkStr
 	if rewritten, changed := rewriteAcrossFrames(restored, rp.StreamingJsonPath,
-		placeholderRestores(maskedPII), false); changed {
+		p.placeholderRestores(maskedPII), false); changed {
 		restored = rewritten
 	}
 	if rewritten, changed := p.restoreOtherChoiceFrames(restored, rp.StreamingJsonPath, maskedPII); changed {
@@ -3285,13 +3308,24 @@ func (p *AWSBedrockGuardrailPolicy) restoreOtherChoiceFrames(
 // placeholder, and this turns each placeholder back into its original. Stating
 // it as a []piiReplacement is what lets a restore go through the same
 // across-frames rewriter the redaction path uses.
-func placeholderRestores(maskedPIIEntities map[string]string) []piiReplacement {
+//
+// Under response.restorePII false each placeholder maps to its type in braces
+// instead of the value it stands for, the same substitution restorePIIInResponse
+// makes on every other path. The across-frames rewriter is how a placeholder the
+// model split over several events is found at all, so without this the client's
+// own value would be written back into the frames on the one path that can see
+// it whole.
+func (p *AWSBedrockGuardrailPolicy) placeholderRestores(maskedPIIEntities map[string]string) []piiReplacement {
 	restores := make([]piiReplacement, 0, len(maskedPIIEntities))
 	for original, placeholder := range maskedPIIEntities {
 		if placeholder == "" {
 			continue
 		}
-		restores = append(restores, piiReplacement{match: placeholder, replacement: original})
+		replacement := original
+		if p.responseParams.DisablePIIRestore {
+			replacement = "{" + placeholderEntityType(placeholder) + "}"
+		}
+		restores = append(restores, piiReplacement{match: placeholder, replacement: replacement})
 	}
 	// Longest first, then by placeholder, so the order does not depend on map
 	// iteration and two runs rewrite a buffer identically.
@@ -3532,6 +3566,111 @@ func (p *AWSBedrockGuardrailPolicy) restoreFlushFrames(
 	rp AWSBedrockGuardrailPolicyParams,
 ) string {
 	return p.restorePlaceholderFrames(chunkStr, respCtx, rp)
+}
+
+// restoreAcrossFlushes restores placeholders that become whole only once this
+// flush is joined to what was withheld before it.
+//
+// restoreFlushFrames sees one flush, so a placeholder the upstream split across
+// two of them is whole in neither and is restored in neither. The withheld
+// buffer holds both halves, so this is the first point the whole placeholder
+// exists -- and it runs before the assessment rather than only at delivery, so
+// the text Bedrock scores is the value the client sent, never "EMAIL_0000" or a
+// fragment of one.
+//
+// Text and frames are restored together, with the same replacements, because
+// the release boundary is a character count walked over both (see
+// splitHeldAtTextBoundary) and a placeholder is a different length from the
+// value it stands for. Restoring one without the other puts the release point
+// in the wrong place.
+//
+// Re-running over bytes already restored is a no-op: a restored frame holds no
+// placeholder left to match.
+func (p *AWSBedrockGuardrailPolicy) restoreAcrossFlushes(
+	combinedText, combinedHeld string,
+	respCtx *policy.ResponseStreamContext,
+	rp AWSBedrockGuardrailPolicyParams,
+) (string, string) {
+	maskedPII, ok := placeholderMappings(respCtx, rp)
+	if !ok {
+		return combinedText, combinedHeld
+	}
+	restoredHeld := p.restorePlaceholderFrames(combinedHeld, respCtx, rp)
+	if restoredHeld == combinedHeld {
+		return combinedText, combinedHeld
+	}
+	return p.restorePIIInResponse(combinedText, maskedPII), restoredHeld
+}
+
+// holdTrailingPlaceholder moves a trailing partial placeholder out of batch and
+// into carry, so no assessment reads a fragment of a value this gateway minted.
+//
+// Only a proper prefix of a placeholder actually in the request's mappings is
+// held, and at most one placeholder's worth of characters, so ordinary text is
+// never buffered on a guess -- "EMAIL" is held when EMAIL_0000 was minted and
+// not otherwise. A batch that is nothing but such a prefix becomes empty, and
+// the caller then withholds the flush and waits for the rest, which end of
+// stream and the withheld-bytes limit both override.
+func (p *AWSBedrockGuardrailPolicy) holdTrailingPlaceholder(
+	batch, carry string,
+	respCtx *policy.ResponseStreamContext,
+	rp AWSBedrockGuardrailPolicyParams,
+) (string, string) {
+	if batch == "" {
+		return batch, carry
+	}
+	maskedPII, ok := placeholderMappings(respCtx, rp)
+	if !ok {
+		return batch, carry
+	}
+	held := trailingPlaceholderPrefixLen(batch, maskedPII)
+	if held == 0 {
+		return batch, carry
+	}
+	runes := []rune(batch)
+	return string(runes[:len(runes)-held]), string(runes[len(runes)-held:]) + carry
+}
+
+// placeholderMappings returns the request phase's original-to-placeholder map,
+// and false when there is none to act on. redactPII mints no placeholder, so
+// there is nothing to restore or to hold a prefix of.
+func placeholderMappings(
+	respCtx *policy.ResponseStreamContext,
+	rp AWSBedrockGuardrailPolicyParams,
+) (map[string]string, bool) {
+	if rp.RedactPII {
+		return nil, false
+	}
+	maskedPII, ok := respCtx.Metadata[MetadataKeyPIIEntities].(map[string]string)
+	if !ok || len(maskedPII) == 0 {
+		return nil, false
+	}
+	return maskedPII, true
+}
+
+// trailingPlaceholderPrefixLen returns, in runes, the longest suffix of text
+// that is a proper prefix of one of the placeholders -- 5 for "...is EMAIL"
+// when EMAIL_0000 was minted. Zero when text does not end part-way through one.
+//
+// A whole placeholder is not a partial one: it is complete, restorable now, and
+// must not be held back.
+func trailingPlaceholderPrefixLen(text string, maskedPII map[string]string) int {
+	textRunes := []rune(text)
+	longest := 0
+	for _, placeholder := range maskedPII {
+		phRunes := []rune(placeholder)
+		limit := len(phRunes) - 1
+		if limit > len(textRunes) {
+			limit = len(textRunes)
+		}
+		for n := limit; n > longest; n-- {
+			if string(textRunes[len(textRunes)-n:]) == string(phRunes[:n]) {
+				longest = n
+				break
+			}
+		}
+	}
+	return longest
 }
 
 // effectiveTextUnit returns the batch size to assess at.
