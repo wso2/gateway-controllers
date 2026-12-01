@@ -3595,11 +3595,23 @@ func (p *AWSBedrockGuardrailPolicy) restoreAcrossFlushes(
 	if !ok {
 		return combinedText, combinedHeld
 	}
-	restoredHeld := p.restorePlaceholderFrames(combinedHeld, respCtx, rp)
-	if restoredHeld == combinedHeld {
+	// A trailing incomplete line is held back from this pass. flushText has
+	// already run and kept those bytes in metaKeyPartialLine to rejoin next
+	// flush, while their text is in neither combinedText nor the assessment --
+	// but rewriteAcrossFrames would read the line as a frame if its JSON happens
+	// to be complete, rewrite it, and leave the retained copy as it was. The
+	// text would then be rebuilt from the stale bytes and assessed with the
+	// placeholder while the frames carried the value, which is the very split
+	// this function exists to close.
+	//
+	// restoreFlushFrames does not need this: it runs before flushText, so a line
+	// it rewrites is retained in its rewritten form.
+	complete, partial := splitTrailingPartialLine(combinedHeld)
+	restoredComplete := p.restorePlaceholderFrames(complete, respCtx, rp)
+	if restoredComplete == complete {
 		return combinedText, combinedHeld
 	}
-	return p.restorePIIInResponse(combinedText, maskedPII), restoredHeld
+	return p.restorePIIInResponse(combinedText, maskedPII), restoredComplete + partial
 }
 
 // holdTrailingPlaceholder moves a trailing partial placeholder out of batch and
