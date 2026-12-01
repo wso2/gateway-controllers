@@ -51,3 +51,8 @@ blocks:
       - name: mcp-ratelimit
         features:
           - features/mcp_ratelimit_error_compatibility.feature
+      # No gateway tag: the deploy-time checks and the duration forms give the same answers on
+      # gateways 1.1.0, 1.2.0 and latest.
+      - name: mcp-ratelimit-validation
+        features:
+          - features/mcp_ratelimit_validation.feature
