@@ -1,10 +1,9 @@
 module github.com/wso2/gateway-controllers/policies/mcp-ratelimit/it
 
-go 1.26.10
+go 1.26.5
 
 require (
 	github.com/cucumber/godog v0.16.0
-	github.com/wso2/api-platform/tests/framework v0.4.4
 	github.com/wso2/gateway-controllers/tests/it v0.0.0
 )
 
