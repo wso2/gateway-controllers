@@ -22,6 +22,10 @@ Feature: Redirect responses
   I want gateway routing behavior to follow the configured rules
   So that requests reach the intended endpoint and response
 
+  # Redirect statuses, request methods and targets. The scenarios that check that the backend is not
+  # called forward to a capture service that records each request under its path. A lookup returns
+  # 204 when no request reached that path, and 200 for /plain, which has no redirect.
+
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
@@ -45,24 +49,48 @@ Feature: Redirect responses
     Then the response status code should be 302
     And the response header "Location" should match pattern "^http://example\.org:[0-9]+${CTX:apiContext1}/v1\.0\.0/go$"
 
-
-  Scenario: Explicit status code produces a permanent 301 redirect
-    Given I generate a unique value from "redirect-2" and store it as "apiName2"
-    And I generate a unique API context from "/redirect-2" and store it as "apiContext2"
-
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion                 | ${CTX:gatewaySpecVersion}        |
-      | name                       | ${CTX:apiName2}                  |
-      | spec.displayName            | Redirect-Permanent-Test           |
-      | spec.version                | v1.0.0                            |
-      | spec.context                | ${CTX:apiContext2}/$version       |
-      | spec.upstream.main.url      | http://testbench:3000             |
-      | spec.operations             | [{"method":"GET","path":"/probe"},{"method":"GET","path":"/go","policies":[{"name":"redirect","version":"v0","params":{"statusCode":301,"hostname":"example.org"}}]}] |
+    When I delete the API "${CTX:apiName1}"
     Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext2}/v1.0.0/probe" until status 200
-    When I send a "GET" request to "${CTX:apiContext2}/v1.0.0/go"
-    Then the response status code should be 301
-    And the response header "Location" should match pattern "^http://example\.org:[0-9]+${CTX:apiContext2}/v1\.0\.0/go$"
+    And I send a "GET" request to "${CTX:apiContext1}/v1.0.0/probe" until status 404
+
+
+  Scenario Outline: Configure a permanent redirect such as 301 or 308 (<status>)
+    Given I generate a unique value from "redirect-2" and store it as "apiName"
+    And I generate a unique API version from "redirect-2" and store it as "apiVersion"
+    And I generate a unique API context from "/redirect-2" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | [{"method":"GET","path":"/go","policies":[{"name":"redirect","version":"v0","params":{"statusCode":<status>,"scheme":"https","hostname":"moved.example.org"}}]},{"method":"GET","path":"/plain"}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/plain" until status 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/go"
+    Then the response status code should be <status>
+    And the response header "Location" should be "https://moved.example.org${CTX:apiContext}/${CTX:apiVersion}/go"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/go"
+    Then the response status code should be 204
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/plain"
+    Then the response status code should be 200
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/plain"
+    Then the response status code should be 200
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/plain" until status 404
+
+    Examples:
+      | status |
+      | 301    |
+      | 308    |
 
 
   Scenario: Scheme upgrade to https drops the default port and preserves host and path
@@ -81,7 +109,11 @@ Feature: Redirect responses
     And I send a "GET" request to "${CTX:apiContext3}/v1.0.0/probe" until status 200
     When I send a "GET" request to "${CTX:apiContext3}/v1.0.0/go"
     Then the response status code should be 302
-    And the response header "Location" should match pattern "^https://[^/]+${CTX:apiContext3}/v1\.0\.0/go$"
+    And the response header "Location" should match pattern "^https://[^/:]+${CTX:apiContext3}/v1\.0\.0/go$"
+
+    When I delete the API "${CTX:apiName3}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext3}/v1.0.0/probe" until status 404
 
 
   Scenario: Full path replacement rewrites the entire path
@@ -102,24 +134,43 @@ Feature: Redirect responses
     Then the response status code should be 302
     And the response header "Location" should match pattern "^http://example\.org:[0-9]+/v2/target$"
 
-
-  Scenario: Overriding every component builds a fully rewritten Location with a 308 status
-    Given I generate a unique value from "redirect-5" and store it as "apiName5"
-    And I generate a unique API context from "/redirect-5" and store it as "apiContext5"
-
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion                 | ${CTX:gatewaySpecVersion}        |
-      | name                       | ${CTX:apiName5}                  |
-      | spec.displayName            | Redirect-Full-Override-Test       |
-      | spec.version                | v1.0.0                            |
-      | spec.context                | ${CTX:apiContext5}/$version       |
-      | spec.upstream.main.url      | http://testbench:3000             |
-      | spec.operations             | [{"method":"GET","path":"/probe"},{"method":"GET","path":"/go","policies":[{"name":"redirect","version":"v0","params":{"statusCode":308,"scheme":"https","hostname":"newhost.example.com","port":8443,"path":{"mode":"full","value":"/moved"}}}]}] |
+    When I delete the API "${CTX:apiName4}"
     Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext5}/v1.0.0/probe" until status 200
-    When I send a "GET" request to "${CTX:apiContext5}/v1.0.0/go"
+    And I send a "GET" request to "${CTX:apiContext4}/v1.0.0/probe" until status 404
+
+
+  Scenario: Configure a valid redirect URL and supported redirect status code, then invoke the API
+    Given I generate a unique value from "redirect-5" and store it as "apiName"
+    And I generate a unique API version from "redirect-5" and store it as "apiVersion"
+    And I generate a unique API context from "/redirect-5" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | [{"method":"GET","path":"/go","policies":[{"name":"redirect","version":"v0","params":{"statusCode":308,"scheme":"https","hostname":"newhost.example.com","port":8443,"path":{"mode":"full","value":"/moved"}}}]},{"method":"GET","path":"/plain"}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/plain" until status 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/go"
     Then the response status code should be 308
     And the response header "Location" should be "https://newhost.example.com:8443/moved"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/go"
+    Then the response status code should be 204
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/plain"
+    Then the response status code should be 200
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/plain"
+    Then the response status code should be 200
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/plain" until status 404
 
   # The response must match the expected error response recorded from the policy before a
   # change (resources/expected-error-responses), so a change a client could observe fails.
@@ -141,3 +192,7 @@ Feature: Redirect responses
     When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/old"
     Then the response status code should be 301
     And the response should match the expected error response "redirect-configured-301"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
