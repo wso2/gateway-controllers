@@ -493,3 +493,39 @@ func TestCrossFlush_WholeEventStreamDoesNotJoinEventsToRestore(t *testing.T) {
 		}
 	})
 }
+
+// A placeholder whose second half arrives in a trailing incomplete line.
+//
+// flushText keeps such a line in metaKeyPartialLine to rejoin next flush, and
+// its text is in neither the batch nor the assessment. But its JSON can be
+// complete even though its newline has not arrived, so rewriteAcrossFrames
+// reads it as a frame. If the cross-flush restore rewrote it there, the
+// retained copy would keep the placeholder, the next flush would rebuild the
+// text from the stale bytes, and the guardrail would assess "EMAIL_0000" while
+// the client received the address -- the very split this fix exists to close,
+// arriving by another route.
+func TestCrossFlush_TrailingPartialLineStaysInStepWithTheHeldBytes(t *testing.T) {
+	client := &countingBedrockClient{output: makeNoInterventionOutput()}
+	p := streamingPolicy(client, func(params *AWSBedrockGuardrailPolicyParams) {
+		params.StreamingTextUnitChars = 20
+	})
+	respCtx := crossFlushCtx(map[string]string{crossFlushOriginal: crossFlushPlaceholder})
+
+	delivered := feedFlushes(t, p, respCtx, []string{
+		sseEvent("your email is EMAIL"),
+		// Complete JSON, but the newline that ends the event has not arrived.
+		`data: {"choices":[{"delta":{"content":"_0000 and more words. "}}]}`,
+		"\n\n" + sseEvent("a second sentence to push past the unit. "),
+	})
+
+	if got := deliveredText(delivered); !strings.Contains(got, crossFlushOriginal) {
+		t.Errorf("client must receive the restored value, got %q", got)
+	}
+	if got := assessedText(client); strings.Contains(got, crossFlushPlaceholder) {
+		t.Errorf("the guardrail must not be assessed with the placeholder while the client gets the value, got %q", got)
+	}
+	if got := assessedText(client); !strings.Contains(got, crossFlushOriginal) {
+		t.Errorf("the guardrail must assess the restored value, got %q", got)
+	}
+	assertNoPlaceholderFragmentAssessed(t, client, crossFlushPlaceholder)
+}
