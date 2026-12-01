@@ -326,10 +326,10 @@ func effectiveConditions(entry *policyenginev1.SubscriptionEntry) []policyengine
 	if entry.ThrottleLimitCount <= 0 || entry.ThrottleLimitUnit == "" {
 		return nil
 	}
+	// An unknown unit leaves the plan unlimited. It isn't logged: this runs on every request, and v1
+	// dropped its warning for the same reason.
 	unit := legacyTimeUnit(entry.ThrottleLimitUnit)
 	if unit == "" {
-		slog.Warn("subscriptionValidation: unknown throttle limit unit; plan treated as unlimited",
-			"unit", entry.ThrottleLimitUnit)
 		return nil
 	}
 	onExceed := "allow"

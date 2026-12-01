@@ -663,6 +663,8 @@ func TestOnRequestHeaders_ConvertsLegacyThrottleLimit(t *testing.T) {
 		wantOnExceed   string
 	}{
 		{"Min", "MINUTE", true, "reject"},
+		{"MINUTE", "MINUTE", true, "reject"},
+		{" minute ", "MINUTE", false, "allow"},
 		{"Hour", "HOUR", false, "allow"},
 		{"Day", "DAY", true, "reject"},
 		{"Month", "MONTH", true, "reject"},
