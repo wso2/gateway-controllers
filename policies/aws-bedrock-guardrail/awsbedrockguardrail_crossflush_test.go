@@ -587,3 +587,36 @@ func TestCrossFlush_TrailingPartialLineStaysInStepWithTheHeldBytes(t *testing.T)
 	}
 	assertNoPlaceholderFragmentAssessed(t, client, crossFlushPlaceholder)
 }
+
+// The stream ends on a line whose newline never arrives.
+//
+// Mid-stream flushText retains such a line for the next flush, and the restore
+// leaves it alone to stay in step with it. At end of stream there is no next
+// flush: flushText consumes the line, so its text is in the batch and its frame
+// has to be restored with the rest. Holding it back there would assess the
+// placeholder while delivering the value, the same disagreement as
+// TestCrossFlush_TrailingPartialLineStaysInStepWithTheHeldBytes, in reverse.
+func TestCrossFlush_FinalUnterminatedLineIsRestoredBeforeAssessment(t *testing.T) {
+	client := &countingBedrockClient{output: makeNoInterventionOutput()}
+	p := streamingPolicy(client, func(params *AWSBedrockGuardrailPolicyParams) {
+		params.StreamingTextUnitChars = 20
+	})
+	respCtx := crossFlushCtx(map[string]string{crossFlushOriginal: crossFlushPlaceholder})
+
+	delivered := feedFlushes(t, p, respCtx, []string{
+		sseEvent("your email is EMAIL"),
+		// The stream stops here, with no terminating newline.
+		`data: {"choices":[{"delta":{"content":"_0000 and that is the end. "}}]}`,
+	})
+
+	if got := assessedText(client); strings.Contains(got, crossFlushPlaceholder) {
+		t.Errorf("the final line must be restored before the assessment reads it, got %q", got)
+	}
+	if got := assessedText(client); !strings.Contains(got, crossFlushOriginal) {
+		t.Errorf("the guardrail must assess the restored value, got %q", got)
+	}
+	if got := deliveredText(delivered); !strings.Contains(got, crossFlushOriginal) {
+		t.Errorf("client must receive the restored value, got %q", got)
+	}
+	assertNoPlaceholderFragmentAssessed(t, client, crossFlushPlaceholder)
+}
