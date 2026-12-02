@@ -707,10 +707,9 @@ Feature: Azure Authentication policy
     Then the response should be successful
     And I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 404
 
-  # The controller does not validate the parameters of a policy it injects for upstream.auth, so a
-  # provider with an unusable clientId deploys. Its routes then fail closed with 500, and nothing
-  # else is affected. The API deployed after it shows the provider's routes have reached the gateway.
-  Scenario: An LLM provider whose injected policy cannot be built fails closed without affecting other APIs
+  # The controller passes upstream.auth policyParams through unchecked, so a provider the policy
+  # can't build deploys; its routes fail closed with 500 while other APIs keep working.
+  Scenario Outline: An LLM provider whose injected policy cannot be built fails closed without affecting other APIs (<case>)
     Given the gateway version satisfies ">1.2.0"
     And I generate a unique resource name from "az" and store it as "tenant"
     And I generate a unique resource name from "az-llm-broken" and store it as "providerName"
@@ -728,7 +727,7 @@ Feature: Azure Authentication policy
       | template           | azureai-foundry |
       | spec.context       | ${CTX:providerContext} |
       | spec.upstream.url  | http://testbench:3028/${CTX:tenant}/foundry |
-      | spec.upstream.auth | {"type":"other","policyName":"azure-authentication","policyVersion":"v0","policyParams":{"authenticationType":"workload-identity","tenantId":"${CTX:tenant}","clientId":"not-a-guid"}} |
+      | spec.upstream.auth | {"type":"other","policyName":"azure-authentication","policyVersion":"v0","policyParams":{<params>}} |
       | accessControl.mode | allow_all |
     Then the response status code should be 201
     When I create API from "resources/templates/rest-api.yaml" with values:
@@ -749,10 +748,10 @@ Feature: Azure Authentication policy
       """
     Then the response status code should be 500
     And the JSON response field "error" should be "Internal Server Error"
-    And the response body should not contain "clientId"
+    And the response body should not contain "<param>"
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat/completions"
     Then the response status code should be 200
-    And the "gateway-runtime" service logs should contain "must be an application (client) ID in GUID form"
+    And the "gateway-runtime" service logs should contain "invalid params: <error>"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
@@ -760,3 +759,12 @@ Feature: Azure Authentication policy
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat/completions" until status 404
+
+    Examples:
+      | case                            | params                                                                                                                                                         | param              | error                                                                                                                                                                |
+      | client ID that is not a GUID    | "authenticationType":"workload-identity","tenantId":"${CTX:tenant}","clientId":"not-a-guid"                                                                    | clientId           | 'clientId' must be an application (client) ID in GUID form                                                                                                           |
+      | misspelled client ID            | "authenticationType":"workload-identity","tenantId":"${CTX:tenant}","clientID":"11111111-2222-4333-8444-555555555555"                                          | clientID           | 'clientID' is not a parameter of the azure-authentication policy; its parameters are authenticationType, scope, clientId, tenantId and tokenRequestTimeout           |
+      | two unknown parameters          | "authenticationType":"workload-identity","tenantId":"${CTX:tenant}","clientID":"11111111-2222-4333-8444-555555555555","scopes":"https://ai.azure.com/.default" | scopes             | 'clientID', 'scopes' are not parameters of the azure-authentication policy; its parameters are authenticationType, scope, clientId, tenantId and tokenRequestTimeout |
+      | unsupported authentication type | "authenticationType":"client-secret"                                                                                                                           | authenticationType | 'authenticationType' must be                                                                                                                                         |
+      | scope as an array               | "authenticationType":"workload-identity","tenantId":"${CTX:tenant}","scope":["https://ai.azure.com/.default"]                                                  | scope              | 'scope' must be a string                                                                                                                                             |
+      | missing authentication type     | "tenantId":"${CTX:tenant}"                                                                                                                                     | authenticationType | 'authenticationType' is required                                                                                                                                     |
