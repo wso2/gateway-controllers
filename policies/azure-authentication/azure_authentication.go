@@ -38,9 +38,8 @@ import (
 )
 
 const (
-	// hostDefaultCredentialID is the AuthContext.CredentialID of a managed identity without a
-	// clientId. The host then uses its system-assigned identity or, if it has none, its only
-	// user-assigned identity, so the policy does not know which one it is.
+	// hostDefaultCredentialID names, in logs, a managed identity without a clientId: the host's
+	// system-assigned identity or else its only user-assigned one, which the policy can't tell.
 	hostDefaultCredentialID = "host-default"
 
 	defaultScope               = "https://ai.azure.com/.default"
@@ -96,7 +95,7 @@ func GetPolicy(metadata policy.PolicyMetadata, rawParams map[string]interface{})
 	if p.kind.usesTenant {
 		// The credential would fall back to the AZURE_* variables itself. Resolving them first
 		// gives a route that leaves them out and a route that names the same identity one
-		// credential, and gives the AuthContext and the log the identity in use.
+		// credential, and gives the log the identity in use.
 		if p.clientID, err = fromEnvironment(p.clientID, "AZURE_CLIENT_ID", "clientId", guidPattern,
 			"an application (client) ID in GUID form"); err != nil {
 			return nil, err
@@ -301,13 +300,12 @@ func (p *Policy) Mode() policy.ProcessingMode {
 	}
 }
 
-// OnRequestHeaders sets the access token as "Authorization: Bearer <token>", the only form in
-// which Azure AI Foundry and Azure OpenAI accept an Entra ID token.
+// OnRequestHeaders sends the token as "Authorization: Bearer <token>", the form Azure AI Foundry and
+// Azure OpenAI accept. It is the gateway's credential, so the caller's AuthContext stays as it is.
 func (p *Policy) OnRequestHeaders(ctx context.Context, reqCtx *policy.RequestHeaderContext, _ map[string]interface{}) policy.RequestHeaderAction {
 	token, err := p.tokens.Token(ctx, p.scope, p.timeout)
 	switch {
 	case err == nil:
-		p.recordAuth(reqCtx, true)
 		return policy.UpstreamRequestHeaderModifications{
 			HeadersToSet: map[string]string{"Authorization": "Bearer " + token},
 		}
@@ -338,14 +336,11 @@ func (p *Policy) authFailure(reqCtx *policy.RequestHeaderContext, err error) pol
 		attrs = append(attrs, "requestId", reqCtx.RequestID, "apiName", reqCtx.APIName)
 	}
 	slog.Log(context.Background(), level, "AzureAuthentication: "+failure, attrs...)
-
-	p.recordAuth(reqCtx, false)
 	return failureResponse(reason)
 }
 
 // requestEnded answers a request whose own context ended while it waited for a token, such as a
-// client that disconnected. It is not an Entra ID or IMDS failure, so it is logged at Debug and
-// leaves the AuthContext as it was.
+// client that disconnected. It is not an Entra ID or IMDS failure, so it is logged at Debug.
 func (p *Policy) requestEnded(reqCtx *policy.RequestHeaderContext) policy.RequestHeaderAction {
 	const reason = "the request ended before an access token was available"
 	attrs := append([]any{"reason", reason}, p.identityAttrs()...)
@@ -372,27 +367,5 @@ func failureResponse(reason string) policy.ImmediateResponse {
 			Message:     failureMessage,
 			Description: reason,
 		},
-	}
-}
-
-// recordAuth records the outcome in the shared AuthContext, keeping any earlier context (such
-// as the inbound api-key-auth result) as Previous.
-func (p *Policy) recordAuth(reqCtx *policy.RequestHeaderContext, ok bool) {
-	if reqCtx == nil || reqCtx.SharedContext == nil {
-		return
-	}
-	props := map[string]string{
-		"authenticationType": p.kind.name,
-		"scope":              p.scope,
-	}
-	if p.kind.usesTenant {
-		props["tenantId"] = p.tenantID
-	}
-	reqCtx.AuthContext = &policy.AuthContext{
-		Authenticated: ok,
-		AuthType:      p.kind.authType,
-		CredentialID:  p.credentialID(),
-		Properties:    props,
-		Previous:      reqCtx.AuthContext,
 	}
 }

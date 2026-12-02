@@ -383,18 +383,14 @@ func TestTokenRequestTimeoutFormats(t *testing.T) {
 	}
 }
 
-// Every authentication type sdk/ai offers needs an AuthContext.AuthType here.
-func TestEveryAuthenticationTypeHasAnAuthType(t *testing.T) {
-	var names, authTypes []string
+// Every authentication type sdk/ai offers needs an entry here.
+func TestEveryAuthenticationTypeIsSupported(t *testing.T) {
+	var names []string
 	for _, k := range authenticationKinds {
 		names = append(names, k.name)
-		authTypes = append(authTypes, k.authType)
 	}
 	if !reflect.DeepEqual(names, sdkauth.Types()) {
 		t.Fatalf("authentication types = %v, sdk/ai has %v", names, sdkauth.Types())
-	}
-	if want := []string{"azure-workload-identity", "azure-managed-identity", "azure-container-apps"}; !reflect.DeepEqual(authTypes, want) {
-		t.Fatalf("AuthTypes = %v, want %v", authTypes, want)
 	}
 	if k := kindOf(AuthenticationTypeWorkloadIdentity); k == nil || !k.usesTenant {
 		t.Fatal("workload-identity must take a tenant")
@@ -558,29 +554,25 @@ func TestTokenRequestTimeoutParamBoundsTheFetch(t *testing.T) {
 	}
 }
 
-func TestOnRequestHeadersRecordsAuthContext(t *testing.T) {
+// The token is the gateway's upstream credential, not the caller's identity. Policies that key on
+// the caller, such as semantic-cache's per-caller partitions, read the caller's AuthContext.
+func TestOnRequestHeadersLeavesTheCallersAuthContext(t *testing.T) {
 	setWorkloadIdentityEnv(t, testClientID)
 	useFakeTokens(t, &fakeTokens{token: "tok-1"})
-	inbound := &policy.AuthContext{Authenticated: true, AuthType: "apikey", CredentialID: "app-1"}
-	shared := &policy.SharedContext{RequestID: "req-1", AuthContext: inbound}
-
 	p := mustGetPolicy(t, map[string]interface{}{"authenticationType": "workload-identity"})
-	requireHeaderMods(t, p.OnRequestHeaders(context.Background(), newRequestHeaderContext(shared), nil))
 
-	got := shared.AuthContext
-	if got == nil || !got.Authenticated || got.AuthType != "azure-workload-identity" || got.CredentialID != testClientID {
-		t.Fatalf("AuthContext = %+v", got)
+	inbound := &policy.AuthContext{Authenticated: true, AuthType: "apikey", TokenId: "key-hash-1"}
+	want := *inbound
+	shared := &policy.SharedContext{RequestID: "req-1", AuthContext: inbound}
+	requireHeaderMods(t, p.OnRequestHeaders(context.Background(), newRequestHeaderContext(shared), nil))
+	if shared.AuthContext != inbound || !reflect.DeepEqual(*inbound, want) {
+		t.Fatalf("AuthContext = %+v, want the caller's %+v untouched", shared.AuthContext, want)
 	}
-	wantProps := map[string]string{
-		"authenticationType": "workload-identity",
-		"scope":              "https://ai.azure.com/.default",
-		"tenantId":           testTenantID,
-	}
-	if !reflect.DeepEqual(got.Properties, wantProps) {
-		t.Fatalf("Properties = %v, want %v", got.Properties, wantProps)
-	}
-	if got.Previous != inbound {
-		t.Fatal("the inbound AuthContext was not kept as Previous")
+
+	anonymous := &policy.SharedContext{RequestID: "req-2"}
+	requireHeaderMods(t, p.OnRequestHeaders(context.Background(), newRequestHeaderContext(anonymous), nil))
+	if anonymous.AuthContext != nil {
+		t.Fatalf("AuthContext = %+v, want none for a request without one", anonymous.AuthContext)
 	}
 }
 
@@ -616,8 +608,8 @@ func TestOnRequestHeadersFailureReturnsDeclaredFault(t *testing.T) {
 	if f.Description != reason {
 		t.Errorf("fault description = %q, want %q", f.Description, reason)
 	}
-	if shared.AuthContext == nil || shared.AuthContext.Authenticated || shared.AuthContext.Previous != inbound {
-		t.Errorf("AuthContext = %+v, want unauthenticated with the inbound context as Previous", shared.AuthContext)
+	if shared.AuthContext != inbound {
+		t.Errorf("AuthContext = %+v, want the inbound one untouched", shared.AuthContext)
 	}
 }
 
@@ -643,7 +635,7 @@ func TestAnErrorThatIsNotATokenErrorStillFails(t *testing.T) {
 }
 
 // A caller that leaves before the token arrives is not an Entra ID or IMDS failure, so it is logged
-// at Debug with its own reason and does not mark the request unauthenticated.
+// at Debug with its own reason.
 func TestARequestThatEndsFirstIsNotAnIdentityFailure(t *testing.T) {
 	setWorkloadIdentityEnv(t, testClientID)
 	logs := captureLogs(t)
@@ -809,17 +801,16 @@ func TestAFailureLogNamesTheTokenService(t *testing.T) {
 	}
 }
 
-func TestOnRequestHeadersRecordsManagedIdentityAuthContext(t *testing.T) {
+func TestOnRequestHeadersWithManagedIdentity(t *testing.T) {
 	tests := []struct {
-		name             string
-		params           map[string]interface{}
-		wantCredentialID string
-		clientID         string
+		name     string
+		params   map[string]interface{}
+		clientID string
 	}{
-		{"user-assigned", map[string]interface{}{"authenticationType": "managed-identity", "clientId": testClientID}, testClientID, testClientID},
+		{"user-assigned", map[string]interface{}{"authenticationType": "managed-identity", "clientId": testClientID}, testClientID},
 		// Without clientId, IMDS picks the host's system-assigned identity, or its only
 		// user-assigned identity, so the policy cannot tell which one it got.
-		{"host's default identity", map[string]interface{}{"authenticationType": "managed-identity"}, "host-default", ""},
+		{"host's default identity", map[string]interface{}{"authenticationType": "managed-identity"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -832,18 +823,12 @@ func TestOnRequestHeadersRecordsManagedIdentityAuthContext(t *testing.T) {
 			if want := []sdkauth.Identity{{Type: "managed-identity", ClientID: tt.clientID}}; !reflect.DeepEqual(*asked, want) {
 				t.Fatalf("identities = %+v, want %+v", *asked, want)
 			}
-			requireHeaderMods(t, p.OnRequestHeaders(context.Background(), newRequestHeaderContext(shared), nil))
-
-			got := shared.AuthContext
-			if got == nil || !got.Authenticated || got.AuthType != "azure-managed-identity" || got.CredentialID != tt.wantCredentialID {
-				t.Fatalf("AuthContext = %+v", got)
+			mods := requireHeaderMods(t, p.OnRequestHeaders(context.Background(), newRequestHeaderContext(shared), nil))
+			if got := mods.HeadersToSet["Authorization"]; got != "Bearer tok-1" {
+				t.Fatalf("Authorization = %q, want Bearer tok-1", got)
 			}
-			wantProps := map[string]string{"authenticationType": "managed-identity", "scope": "https://cognitiveservices.azure.com/.default"}
-			if !reflect.DeepEqual(got.Properties, wantProps) {
-				t.Fatalf("Properties = %v, want %v", got.Properties, wantProps)
-			}
-			if got.Previous != inbound {
-				t.Fatal("the inbound AuthContext was not kept as Previous")
+			if shared.AuthContext != inbound {
+				t.Fatalf("AuthContext = %+v, want the inbound one untouched", shared.AuthContext)
 			}
 		})
 	}
@@ -889,15 +874,14 @@ func TestContainerAppsNeedsItsEndpoint(t *testing.T) {
 	}
 }
 
-func TestOnRequestHeadersRecordsContainerAppsAuthContext(t *testing.T) {
+func TestOnRequestHeadersWithContainerApps(t *testing.T) {
 	tests := []struct {
-		name             string
-		params           map[string]interface{}
-		wantCredentialID string
-		clientID         string
+		name     string
+		params   map[string]interface{}
+		clientID string
 	}{
-		{"user-assigned", map[string]interface{}{"authenticationType": "container-apps", "clientId": testClientID}, testClientID, testClientID},
-		{"system-assigned", map[string]interface{}{"authenticationType": "container-apps"}, "host-default", ""},
+		{"user-assigned", map[string]interface{}{"authenticationType": "container-apps", "clientId": testClientID}, testClientID},
+		{"system-assigned", map[string]interface{}{"authenticationType": "container-apps"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -914,17 +898,8 @@ func TestOnRequestHeadersRecordsContainerAppsAuthContext(t *testing.T) {
 			if got := mods.HeadersToSet["Authorization"]; got != "Bearer tok-1" {
 				t.Fatalf("Authorization = %q, want Bearer tok-1", got)
 			}
-
-			got := shared.AuthContext
-			if got == nil || !got.Authenticated || got.AuthType != "azure-container-apps" || got.CredentialID != tt.wantCredentialID {
-				t.Fatalf("AuthContext = %+v", got)
-			}
-			wantProps := map[string]string{"authenticationType": "container-apps", "scope": "https://cognitiveservices.azure.com/.default"}
-			if !reflect.DeepEqual(got.Properties, wantProps) {
-				t.Fatalf("Properties = %v, want %v", got.Properties, wantProps)
-			}
-			if got.Previous != inbound {
-				t.Fatal("the inbound AuthContext was not kept as Previous")
+			if shared.AuthContext != inbound {
+				t.Fatalf("AuthContext = %+v, want the inbound one untouched", shared.AuthContext)
 			}
 		})
 	}
