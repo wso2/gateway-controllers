@@ -164,10 +164,12 @@ func (p *SemanticToolFilteringPolicy) processToolEmbeddingsWithCache(
 	for _, req := range uncachedRequests {
 		embedding, err := p.embeddingProvider.GetEmbedding(req.Description)
 		if err != nil {
-			if !logIdentityFailure(ctx, err, p.auth, "Error generating tool embedding, skipping") {
-				slog.Warn("SemanticToolFiltering: Error generating tool embedding, skipping",
-					"error", err, "toolName", req.Name)
+			// Every tool's embedding uses the same token, so the rest would fail the same way.
+			if logIdentityFailure(ctx, err, p.auth, "Error generating tool embedding, skipping the remaining tools") {
+				break
 			}
+			slog.Warn("SemanticToolFiltering: Error generating tool embedding, skipping",
+				"error", err, "toolName", req.Name)
 			continue
 		}
 

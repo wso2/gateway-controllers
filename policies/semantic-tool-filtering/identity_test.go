@@ -431,3 +431,38 @@ func TestToolEmbeddingRefusedTokenSkipsTheToolQuietly(t *testing.T) {
 		t.Fatalf("expected an ERROR %q with status 403, got %v", refusedMsg, errs)
 	}
 }
+
+// toolEmbeddingCalls runs the JSON request with the query embedding and every tool embedding
+// failing with toolErr, and returns how many tool embeddings were requested.
+func toolEmbeddingCalls(t *testing.T, toolErr error) int {
+	t.Helper()
+	calls := 0
+	embed := func(input string) ([]float32, error) {
+		if input == queryText {
+			return []float32{1, 0}, nil
+		}
+		calls++
+		return nil, toolErr
+	}
+	action, _ := runRequest(t, requestFormats[0], containerAppsAuth, embed)
+	assertPassesThrough(t, action)
+	return calls
+}
+
+func TestToolEmbeddingIdentityFailureStopsAtTheFirstTool(t *testing.T) {
+	refused := &embeddingproviders.StatusError{StatusCode: 403, Body: "forbidden"}
+	for name, err := range map[string]error{"token failure": tokenErr(false), "refused token": refused} {
+		t.Run(name, func(t *testing.T) {
+			if calls := toolEmbeddingCalls(t, err); calls != 1 {
+				t.Fatalf("tool embeddings requested = %d, want 1: every tool uses the same token", calls)
+			}
+		})
+	}
+}
+
+func TestToolEmbeddingOtherFailuresStillTryEveryTool(t *testing.T) {
+	serverError := &embeddingproviders.StatusError{StatusCode: 500, Body: "server-error"}
+	if calls := toolEmbeddingCalls(t, serverError); calls != 2 {
+		t.Fatalf("tool embeddings requested = %d, want 2, one per tool", calls)
+	}
+}
