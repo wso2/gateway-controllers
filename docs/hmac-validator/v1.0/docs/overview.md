@@ -11,7 +11,7 @@ A two-level key indirection pattern separates what the client sends from the act
 
 After successful validation:
 - The request is forwarded to the upstream unchanged.
-- The auth context is **not** populated and no `x-wso2-application-id` metadata is set — `hmac-validator` is a pure request-integrity check, not an identity policy. Place `subscription-validation` after a separate auth policy (e.g. `client-secret-basic`) if subscription enforcement is also required.
+- The auth context is **not** populated and no `x-wso2-application-id` metadata is set — `hmac-validator` is a pure request-integrity check, not an identity policy. Place `subscription-validation` after a separate auth policy (e.g. `jwt-auth`) if subscription enforcement is also required.
 - Both the `key` header and the `x-signature` header remain on the upstream request. Add `remove-headers` or `header-transform` downstream if the backend must not receive them.
 
 **Policy ordering constraints:**

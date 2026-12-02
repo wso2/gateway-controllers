@@ -2,7 +2,7 @@
 
 ## Can I use `hmac-validator` together with `subscription-validation`?
 
-Yes, but `hmac-validator` does not set an application identity in the auth context. To enforce subscription plans you need a separate identity policy (e.g. `client-secret-basic`, `jwt-auth`) placed **before** `subscription-validation`. `hmac-validator` can run before or after the identity policy.
+Yes, but `hmac-validator` does not set an application identity in the auth context. To enforce subscription plans you need a separate identity policy (e.g. `jwt-auth`) placed **before** `subscription-validation`. `hmac-validator` can run before or after the identity policy.
 
 ```yaml
 policies:
