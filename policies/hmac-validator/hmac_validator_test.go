@@ -379,8 +379,12 @@ func TestOnRequestBody_CustomDelimiter(t *testing.T) {
 func TestOnRequestBody_NilContext(t *testing.T) {
 	p := defaultPolicy()
 	action := p.OnRequestBody(context.Background(), nil, nil)
-	if _, ok := isImmediate(action); ok {
-		t.Fatal("expected pass-through for nil context, got 401")
+	resp, ok := isImmediate(action)
+	if !ok {
+		t.Fatal("expected deny response for nil context, got pass-through")
+	}
+	if resp.StatusCode != 500 {
+		t.Fatalf("expected 500 for nil context, got %d", resp.StatusCode)
 	}
 }
 

@@ -175,10 +175,10 @@ func ensureNonceCleaner() {
 // checkAndRecordNonce rejects the request when the nonce was already seen within
 // the replay window. On first sight, records the nonce with expiry = now+window.
 // If the stored entry has already expired, it is replaced and the request is accepted.
-func checkAndRecordNonce(nonce string, window time.Duration) error {
+func checkAndRecordNonce(cacheKey string, window time.Duration) error {
 	expiry := time.Now().Add(window)
 	for {
-		actual, loaded := _nonceCache.LoadOrStore(nonce, expiry)
+		actual, loaded := _nonceCache.LoadOrStore(cacheKey, expiry)
 		if !loaded {
 			return nil // first sight; recorded
 		}
@@ -188,7 +188,7 @@ func checkAndRecordNonce(nonce string, window time.Duration) error {
 		}
 		// Use CompareAndSwap so that a concurrent goroutine that races on the same
 		// expired nonce and replaces it first causes us to loop and re-evaluate.
-		if _nonceCache.CompareAndSwap(nonce, actual, expiry) {
+		if _nonceCache.CompareAndSwap(cacheKey, actual, expiry) {
 			return nil
 		}
 	}
@@ -196,7 +196,8 @@ func checkAndRecordNonce(nonce string, window time.Duration) error {
 
 // HmacValidatorPolicy validates HMAC signatures on inbound requests.
 type HmacValidatorPolicy struct {
-	cfg PolicyConfig
+	cfg        PolicyConfig
+	instanceID string // unique per GetPolicy call; used to scope the nonce cache key
 }
 
 // GetPolicy is the v1alpha2 factory entry point.
@@ -319,7 +320,9 @@ func GetPolicy(
 		ensureNonceCleaner()
 	}
 
-	return &HmacValidatorPolicy{cfg: cfg}, nil
+	// Generate a unique instance ID to scope the nonce cache per policy instance.
+	instID := fmt.Sprintf("%p", &cfg)
+	return &HmacValidatorPolicy{cfg: cfg, instanceID: instID}, nil
 }
 
 // parseSignedContent validates and returns the slice of content tokens.
@@ -378,8 +381,8 @@ func (p *HmacValidatorPolicy) OnRequestBody(
 	params map[string]interface{},
 ) policy.RequestAction {
 	if reqCtx == nil {
-		slog.Warn("hmac-validator: nil request context, passing through")
-		return policy.UpstreamRequestModifications{}
+		slog.Error("hmac-validator: nil request context, denying request")
+		return internalServerErrorResponse("internal error: nil request context")
 	}
 
 	// All security-critical reads use the downstream (pre-mutation) snapshot so that
@@ -408,19 +411,21 @@ func (p *HmacValidatorPolicy) OnRequestBody(
 	}
 
 	// Validate Content-Type against whitelist (closes canonical-string collision attacks).
-	// Only enforced when the request carries a body: bodyless requests (GET, HEAD, DELETE)
-	// have no meaningful Content-Type, so applying the whitelist would reject all of them.
+	// Enforced whenever a Content-Type header is present — even on requests with an empty body,
+	// because the CT value is still included in the canonical string and limits ambiguity.
+	// Skipped only when no Content-Type header is sent at all (e.g. a bodyless GET with no CT).
 	bodyPresent := reqCtx.Body != nil && reqCtx.Body.Present && len(reqCtx.Body.Content) > 0
-	if len(p.cfg.AllowedContentTypes) > 0 && bodyPresent {
-		ctHeader := ""
-		if vals := downstream.Headers.Get("content-type"); len(vals) > 0 {
-			ctHeader = vals[0]
-		}
-		if _, ok := p.cfg.AllowedContentTypes[normContentType(ctHeader)]; !ok {
-			slog.Debug("hmac-validator: content-type not in allowedContentTypes", "contentType", ctHeader)
-			return unsupportedMediaTypeResponse(ctHeader)
+	if len(p.cfg.AllowedContentTypes) > 0 {
+		ctVals := downstream.Headers.Get("content-type")
+		if len(ctVals) > 0 {
+			ctHeader := ctVals[0]
+			if _, ok := p.cfg.AllowedContentTypes[normContentType(ctHeader)]; !ok {
+				slog.Debug("hmac-validator: content-type not in allowedContentTypes", "contentType", ctHeader)
+				return unsupportedMediaTypeResponse(ctHeader)
+			}
 		}
 	}
+	_ = bodyPresent // still used below for body byte collection
 
 	// Read client's signature from signatureHeader.
 	clientSig := ""
@@ -552,13 +557,29 @@ func (p *HmacValidatorPolicy) OnRequestBody(
 			return unauthorizedResponse(fmt.Sprintf("missing '%s' header", p.cfg.NonceHeader))
 		}
 		window := time.Duration(p.cfg.ReplayWindow) * time.Second
-		if err := checkAndRecordNonce(nonce, window); err != nil {
+		cacheKey := p.instanceID + "\x00" + primaryKeyName + "\x00" + nonce
+		if err := checkAndRecordNonce(cacheKey, window); err != nil {
 			slog.Debug("hmac-validator: replay detected", "nonce", nonce)
 			return unauthorizedResponse(err.Error())
 		}
 	}
 
 	return policy.UpstreamRequestModifications{}
+}
+
+// internalServerErrorResponse returns a JSON 500 that short-circuits the request (fail-closed).
+func internalServerErrorResponse(detail string) policy.RequestAction {
+	body, _ := json.Marshal(map[string]string{
+		"error":   "internal_error",
+		"message": detail,
+	})
+	return policy.ImmediateResponse{
+		StatusCode: http.StatusInternalServerError,
+		Headers: map[string]string{
+			"Content-Type": "application/json",
+		},
+		Body: body,
+	}
 }
 
 // unauthorizedResponse returns a JSON 401 that short-circuits the request.

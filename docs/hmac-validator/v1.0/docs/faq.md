@@ -129,9 +129,9 @@ The gateway uses its **own clock** to manage the window; the client sends no tim
 
 > **Multi-replica limitation:** the nonce cache is per-pod. For complete replay prevention across gateway replicas, also deduplicate nonces at the backend within the same window.
 
-## How do I validate webhook signatures from GitHub or Stripe?
+## How do I validate GitHub webhook signatures?
 
-Both GitHub and Stripe send signatures with a `sha256=` prefix (e.g. `sha256=abc123...`). Use `signaturePrefix` to strip it and `autoSelectKey` when the sender does not send a key name:
+GitHub sends the HMAC-SHA256 signature in the `X-Hub-Signature-256` header with a `sha256=` prefix (e.g. `sha256=abc123...`). Use `signatureHeader`, `signaturePrefix`, and `encoding` to match GitHub's format:
 
 ```yaml
 policies:
@@ -140,15 +140,16 @@ policies:
     params:
       keys:
         - name: webhook-secret
-          secret: '{{ secret "WEBHOOK_SECRET" }}'
-      signaturePrefix: "sha256="      # strip the "sha256=" prefix before decode
-      autoSelectKey: true             # no key-name header; try all configured keys
+          secret: '{{ secret "GITHUB_WEBHOOK_SECRET" }}'
+      signatureHeader: x-hub-signature-256   # GitHub's signature header
+      signaturePrefix: "sha256="             # strip the "sha256=" prefix before decode
+      autoSelectKey: true                    # GitHub does not send a key-name header
       signedContent:
-        - body                        # GitHub signs the raw body
-      encoding: hex                   # GitHub uses hex encoding
+        - body                               # GitHub signs the raw request body
+      encoding: hex                          # GitHub uses hex encoding
 ```
 
-For Stripe, the canonical string includes a timestamp — but since the gateway does not send a timestamp from the client, `body` alone matches how the gateway validates; configure the full canonical string to match exactly what Stripe signs.
+> **Stripe is not supported.** Stripe's `Stripe-Signature` header combines a timestamp and one or more `v1=<hmac>` components in a single value, and the signed payload includes that timestamp. This format requires timestamp extraction and a custom canonical-string construction that this policy does not implement. Validate Stripe webhooks at the backend service using Stripe's official SDK.
 
 ## When should I use `body-hash` instead of `body`?
 

@@ -67,6 +67,7 @@ parameters:
             enum: [utf8, base64, hex]
             default: utf8
         if:
+          required: [secretEncoding]
           properties:
             secretEncoding:
               const: base64
@@ -76,6 +77,7 @@ parameters:
               pattern: '^[A-Za-z0-9+/\-_=]+$'
         else:
           if:
+            required: [secretEncoding]
             properties:
               secretEncoding:
                 const: hex
