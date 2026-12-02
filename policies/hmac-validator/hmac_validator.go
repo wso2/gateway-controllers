@@ -104,6 +104,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -142,14 +143,16 @@ type PolicyConfig struct {
 	AutoSelectKey       bool                // try all configured keys; no keyHeader required
 	NonceHeader         string              // header containing per-request nonce; "" = replay check disabled
 	ReplayWindow        int                 // seconds to remember nonces (default 300)
+	KeyIdentities       map[string]string   // primary key name → hex(sha256(decoded secret)); used as replay cache identity
 }
 
 // nonce cache — package-level so it is shared across all policy instances and
 // persists for the lifetime of the gateway pod. Entries are keyed by nonce value
 // and expire after the configured replay window.
 var (
-	_nonceCache sync.Map  // key: string nonce → value: time.Time expiry
-	_nonceOnce  sync.Once // ensures the background cleaner starts exactly once
+	_nonceCache  sync.Map      // key: string nonce → value: time.Time expiry
+	_nonceOnce   sync.Once     // ensures the background cleaner starts exactly once
+	_instanceSeq atomic.Uint64 // monotonically increasing; each GetPolicy call gets a unique ID
 )
 
 // ensureNonceCleaner starts a background goroutine that evicts expired nonces.
@@ -320,8 +323,18 @@ func GetPolicy(
 		ensureNonceCleaner()
 	}
 
-	// Generate a unique instance ID to scope the nonce cache per policy instance.
-	instID := fmt.Sprintf("%p", &cfg)
+	// Generate a stable per-secret identity map for scoped replay cache keys.
+	// Equal decoded secrets share one identity so nonces cannot be bypassed by switching key names.
+	keyIdentities := make(map[string]string, len(cfg.KeyMap))
+	for name, secret := range cfg.KeyMap {
+		h := sha256.Sum256(secret)
+		keyIdentities[name] = hex.EncodeToString(h[:])
+	}
+	cfg.KeyIdentities = keyIdentities
+
+	// Use a process-wide atomic counter as the instance ID — unlike a pointer address,
+	// this cannot be reused after garbage collection while nonce entries are still live.
+	instID := fmt.Sprintf("%d", _instanceSeq.Add(1))
 	return &HmacValidatorPolicy{cfg: cfg, instanceID: instID}, nil
 }
 
@@ -557,7 +570,8 @@ func (p *HmacValidatorPolicy) OnRequestBody(
 			return unauthorizedResponse(fmt.Sprintf("missing '%s' header", p.cfg.NonceHeader))
 		}
 		window := time.Duration(p.cfg.ReplayWindow) * time.Second
-		cacheKey := p.instanceID + "\x00" + primaryKeyName + "\x00" + nonce
+		secretID := p.cfg.KeyIdentities[primaryKeyName]
+		cacheKey := p.instanceID + "\x00" + secretID + "\x00" + nonce
 		if err := checkAndRecordNonce(cacheKey, window); err != nil {
 			slog.Debug("hmac-validator: replay detected", "nonce", nonce)
 			return unauthorizedResponse(err.Error())
@@ -578,7 +592,14 @@ func internalServerErrorResponse(detail string) policy.RequestAction {
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 		},
-		Body: body,
+		Body:    body,
+		IsFault: true,
+		Fault: &policy.FaultDetails{
+			Code:      policy.FaultCodeMediationFailed,
+			Type:      policy.FaultTypeMediation,
+			Direction: policy.DirectionRequest,
+			Message:   "Internal error while validating the request.",
+		},
 	}
 }
 
@@ -593,7 +614,14 @@ func unauthorizedResponse(detail string) policy.RequestAction {
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 		},
-		Body: body,
+		Body:    body,
+		IsFault: true,
+		Fault: &policy.FaultDetails{
+			Code:      policy.FaultCodeAuthInvalidCredentials,
+			Type:      policy.FaultTypeAuthentication,
+			Direction: policy.DirectionRequest,
+			Message:   "HMAC signature validation failed.",
+		},
 	}
 }
 
@@ -608,7 +636,14 @@ func unsupportedMediaTypeResponse(ct string) policy.RequestAction {
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 		},
-		Body: body,
+		Body:    body,
+		IsFault: true,
+		Fault: &policy.FaultDetails{
+			Code:      policy.FaultCodeInvalidRequestBody,
+			Type:      policy.FaultTypeValidation,
+			Direction: policy.DirectionRequest,
+			Message:   "Content-Type is not permitted for this API.",
+		},
 	}
 }
 

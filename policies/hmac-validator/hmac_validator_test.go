@@ -1400,3 +1400,89 @@ func TestQueryParamToken_DuplicateParam_Returns401(t *testing.T) {
 		t.Errorf("expected 401 for duplicate signed query param, got %T / %+v", result, result)
 	}
 }
+
+// ── Fault metadata tests ──────────────────────────────────────────────────────
+
+// TestFaultMetadata_Unauthorized verifies that unauthorizedResponse sets IsFault,
+// uses FaultCodeAuthInvalidCredentials, and preserves the JSON response body.
+func TestFaultMetadata_Unauthorized(t *testing.T) {
+	resp := unauthorizedResponse("signature mismatch")
+	imm, ok := resp.(policy.ImmediateResponse)
+	if !ok {
+		t.Fatalf("expected ImmediateResponse, got %T", resp)
+	}
+	if imm.StatusCode != http.StatusUnauthorized {
+		t.Errorf("expected 401, got %d", imm.StatusCode)
+	}
+	if !imm.IsFault {
+		t.Error("expected IsFault=true for unauthorized response")
+	}
+	if imm.Fault == nil {
+		t.Fatal("expected non-nil Fault")
+	}
+	if imm.Fault.Code != policy.FaultCodeAuthInvalidCredentials {
+		t.Errorf("expected FaultCodeAuthInvalidCredentials, got %q", imm.Fault.Code)
+	}
+	if imm.Fault.Type != policy.FaultTypeAuthentication {
+		t.Errorf("expected FaultTypeAuthentication, got %q", imm.Fault.Type)
+	}
+	if len(imm.Body) == 0 {
+		t.Error("expected non-empty response body")
+	}
+}
+
+// TestFaultMetadata_UnsupportedMediaType verifies that unsupportedMediaTypeResponse sets
+// IsFault, uses FaultCodeInvalidRequestBody, and preserves the JSON response body.
+func TestFaultMetadata_UnsupportedMediaType(t *testing.T) {
+	resp := unsupportedMediaTypeResponse("text/plain")
+	imm, ok := resp.(policy.ImmediateResponse)
+	if !ok {
+		t.Fatalf("expected ImmediateResponse, got %T", resp)
+	}
+	if imm.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("expected 415, got %d", imm.StatusCode)
+	}
+	if !imm.IsFault {
+		t.Error("expected IsFault=true for unsupported-media-type response")
+	}
+	if imm.Fault == nil {
+		t.Fatal("expected non-nil Fault")
+	}
+	if imm.Fault.Code != policy.FaultCodeInvalidRequestBody {
+		t.Errorf("expected FaultCodeInvalidRequestBody, got %q", imm.Fault.Code)
+	}
+	if imm.Fault.Type != policy.FaultTypeValidation {
+		t.Errorf("expected FaultTypeValidation, got %q", imm.Fault.Type)
+	}
+	if len(imm.Body) == 0 {
+		t.Error("expected non-empty response body")
+	}
+}
+
+// TestFaultMetadata_InternalError verifies that internalServerErrorResponse sets
+// IsFault, uses FaultCodeMediationFailed, and preserves the JSON response body.
+func TestFaultMetadata_InternalError(t *testing.T) {
+	resp := internalServerErrorResponse("nil request context")
+	imm, ok := resp.(policy.ImmediateResponse)
+	if !ok {
+		t.Fatalf("expected ImmediateResponse, got %T", resp)
+	}
+	if imm.StatusCode != http.StatusInternalServerError {
+		t.Errorf("expected 500, got %d", imm.StatusCode)
+	}
+	if !imm.IsFault {
+		t.Error("expected IsFault=true for internal error response")
+	}
+	if imm.Fault == nil {
+		t.Fatal("expected non-nil Fault")
+	}
+	if imm.Fault.Code != policy.FaultCodeMediationFailed {
+		t.Errorf("expected FaultCodeMediationFailed, got %q", imm.Fault.Code)
+	}
+	if imm.Fault.Type != policy.FaultTypeMediation {
+		t.Errorf("expected FaultTypeMediation, got %q", imm.Fault.Type)
+	}
+	if len(imm.Body) == 0 {
+		t.Error("expected non-empty response body")
+	}
+}
