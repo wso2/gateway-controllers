@@ -57,3 +57,6 @@ blocks:
       - name: prompt-decorator-scope
         features:
           - features/prompt_decorator_scope.feature
+      - name: prompt-decorator-lifecycle
+        features:
+          - features/prompt_decorator_lifecycle.feature
