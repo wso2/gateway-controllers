@@ -115,12 +115,13 @@ Feature: mcp-ratelimit configurations checked at deploy time, and the duration f
 
   # ---- Accepted duration forms --------------------------------------------------------------
 
-  # A duration is a number and a unit (ns, us, ms, s, m, h), and units can be combined, as in
-  # 1m30s. A window this long cannot be waited out in a test, so each row reads the window the
-  # policy applied from RateLimit-Policy, which gives the limit (q) and the window in seconds (w),
-  # and shows the limit holds inside the window: the first call reaches the MCP server and the
-  # second is rejected. Windows start on the clock, so a window could end between the two calls,
-  # but only in a few milliseconds out of 90 seconds or a day.
+  # Differs from the sheet, which says each window is honored: a window this long cannot be waited
+  # out in a test, so each row reads the window the policy applied from RateLimit-Policy, which
+  # gives the limit (q) and the window in seconds (w), and shows the limit holds inside the window:
+  # the first call reaches the MCP server and the second is rejected. A duration is a number and a
+  # unit (ns, us, ms, s, m, h), and units can be combined, as in 1m30s. Windows start on the clock,
+  # so a window could end between the two calls, but only in a few milliseconds out of 90 seconds
+  # or a day.
   Scenario Outline: A window written as <duration> is applied as <seconds> seconds
     Given I generate a unique resource name from "mcp-rl-long-window" and store it as "mcpName"
     And I generate a unique value from "mcp-rl-long-window" and store it as "mcpDisplayName"
@@ -166,12 +167,13 @@ Feature: mcp-ratelimit configurations checked at deploy time, and the duration f
       # MRL #4: a day.
       | 24h      | 86400   |
 
-  # Each row sends five identical calls at the same moment. With a limit of 1, the first call of a
-  # window reaches the MCP server and the others get 429. A window can end in the middle of the five,
-  # so the step requires only that some calls pass and the rest get 429. Polling is too slow for the
-  # 500 ms window (the until steps wait 750 ms between calls); the 1.5s row uses the same burst so
-  # both rows share this outline. The final poll waits up to 60 seconds, so the rows show that the
-  # form is accepted and the limit applies, not the exact window length.
+  # Differs from the sheet, which says each window is honored: the final poll waits up to 60
+  # seconds, so the rows show that the form is accepted and the limit applies, not the exact window
+  # length. Each row sends five identical calls at the same moment. With a limit of 1, the first
+  # call of a window reaches the MCP server and the others get 429. A window can end in the middle
+  # of the five, so the step requires only that some calls pass and the rest get 429. Polling is
+  # too slow for the 500 ms window (the until steps wait 750 ms between calls); the 1.5s row uses
+  # the same burst so both rows share this outline.
   Scenario Outline: A window written as <duration> limits a burst of calls and then lets calls through again
     Given I generate a unique resource name from "mcp-rl-short-window" and store it as "mcpName"
     And I generate a unique value from "mcp-rl-short-window" and store it as "mcpDisplayName"
@@ -215,6 +217,11 @@ Feature: mcp-ratelimit configurations checked at deploy time, and the duration f
     Examples: short windows
       | duration |
       # MRL #4: a decimal number of seconds.
+      # MRL #11: the burst uses up the limit; once the window has passed, the next call is allowed
+      # again.
+      # Differs from the sheet, which says to wait for the window to pass and then call once: the repo
+      # allows no sleeps, so this row keeps calling (each poll is a call) until one is allowed, and
+      # does not show the moment the window ends.
       | 1.5s     |
       # MRL #4: milliseconds.
       | 500ms    |

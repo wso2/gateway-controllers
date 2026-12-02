@@ -37,6 +37,10 @@ Feature: MCP proxies throttled by mcp-ratelimit
 
   # MRL #1: a tool rule with a name, a limit and a duration deploys.
   # MRL #7: the calls within the limit reach the MCP server; the next one is rejected with 429.
+  # Differs from the sheet, which says 3 calls per minute and rejects the 4th: this test allows 2 calls
+  # per hour and rejects the 3rd. The number of calls does not change what is tested. Windows follow
+  # the clock, so a new minute starting between two calls would reset a per-minute counter and let
+  # the last call through at random.
   # MRL #10: an allowed call carries the limit and the number of calls left.
   # MRL #13: a tool without a rule is still allowed after another tool's limit is reached.
   @gateway-v1.2
@@ -206,11 +210,14 @@ Feature: MCP proxies throttled by mcp-ratelimit
 
   # ---- What a rule counts ---------------------------------------------------------------------
   #
-  # The scenarios below run on every gateway. Each one waits for its route with tools/list, which
-  # none of their rules counts on the counter under test, so the wait never spends that counter.
-  # Every limit uses a 1h window. Windows follow the clock, so a 1h one resets only at the top of a
-  # UTC hour, which a scenario's counted calls are very unlikely to cross. A call that reached the
-  # MCP server carries Envoy's x-envoy-upstream-service-time header; a rejected call does not.
+  # The scenarios in this section run on every gateway. Each one waits for its route with a call
+  # that spends no counter: the first outline, whose "*" methods row counts every POST, waits with a
+  # GET, which the policy never counts (the MCP server answers it with 405); the others wait with
+  # tools/list, which none of their rules counts.
+  # Every limit in this section uses a 1h window. Windows follow the clock, so a 1h one resets only
+  # at the top of a UTC hour, which a scenario's counted calls are very unlikely to cross. A call
+  # that reached the MCP server carries Envoy's x-envoy-upstream-service-time header; a rejected call
+  # does not.
 
   # The first two calls reach the MCP server and spend the rule's counter (Remaining 1, then 0);
   # the third is rejected before the server sees it. The 429 echoes the client's id (null for a
@@ -233,10 +240,7 @@ Feature: MCP proxies throttled by mcp-ratelimit
 
     And I set header "Content-Type" to "application/json"
     And I set header "Accept" to "application/json, text/event-stream"
-    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
-      """
-      {"jsonrpc":"2.0","id":0,"method":"tools/list","params":{}}
-      """
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
 
     When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
       """
@@ -271,6 +275,8 @@ Feature: MCP proxies throttled by mcp-ratelimit
 
     Examples: a rule and a call it counts
       | case                       | section   | rule                    | request                                                                                                                                                  | allowed status | rejected id | quota                                   |
+      # MRL #15: a "*" tool rule with limit 2; the third call to add in a row is rejected with 429.
+      | a * tool rule              | tools     | *                       | {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}                                                       | 200            | 7           | mcp-tools-0-add                         |
       # MRL #20: a resource rule on one URI; the third read of that URI is rejected with 429.
       | resource URI               | resources | file:///docs/readme.txt | {"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"file:///docs/readme.txt"}}                                                            | 200            | 7           | mcp-resources-0-file:///docs/readme.txt |
       # MRL #21: a prompt rule on one prompt; the third get of that prompt is rejected with 429.
@@ -415,6 +421,8 @@ Feature: MCP proxies throttled by mcp-ratelimit
       # MRL #18: the rule names Add; calls to add are not counted (names are case-sensitive).
       | a name in another case       | tools     | Add            | {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}      | {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"Add","arguments":{"a":40,"b":60}}}      | mcp-tools-0-Add                         |
       # MRL #18: the rule names file:///docs/*; reading file:///docs/readme.txt is not counted (no patterns).
+      # Differs from the sheet, which uses file:///finance/* and file:///finance/q1: the test MCP
+      # server has no file:///finance/ resources; file:///docs/readme.txt is one it serves.
       | a URI ending in *            | resources | file:///docs/* | {"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"file:///docs/readme.txt"}}           | {"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"file:///docs/*"}}                    | mcp-resources-0-file:///docs/*          |
       # MRL #19: a tool rule named greeting does not count the prompt named greeting.
       | a prompt named like the tool | tools     | greeting       | {"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"greeting","arguments":{"name":"Ada"}}} | {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"greeting","arguments":{}}}              | mcp-tools-0-greeting                    |
@@ -426,3 +434,215 @@ Feature: MCP proxies throttled by mcp-ratelimit
       | prompts/list                 | prompts   | *              | {"jsonrpc":"2.0","id":7,"method":"prompts/list","params":{}}                                            | {"jsonrpc":"2.0","id":7,"method":"prompts/get","params":{"name":"greeting","arguments":{"name":"Ada"}}} | mcp-prompts-0-greeting                  |
       # MRL #22: a "*" resources rule does not count resources/subscribe (the server answers it with its own error).
       | resources/subscribe          | resources | *              | {"jsonrpc":"2.0","id":7,"method":"resources/subscribe","params":{"uri":"file:///docs/readme.txt"}}      | {"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"file:///docs/readme.txt"}}           | mcp-resources-0-file:///docs/readme.txt |
+
+  # ---- Several rules, several limits ---------------------------------------------------------
+  #
+  # An allowed call is counted by every rule that matches it: first the rules that name it
+  # exactly, then the "*" rules. The first rule whose limit is used up rejects the call, so the
+  # strictest rule decides. On an allowed call the X-RateLimit headers come from the last rule that
+  # counted it, which need not be the strictest, so these scenarios read those headers only on a
+  # 429, which describes the rule that rejected the call, or on a call that only one rule counts.
+  # These scenarios also run on every gateway, and their limits use 1h windows, except the 1s limit
+  # in the two-limits row. Each scenario's comment says how it waits for its route.
+
+  # The first two calls reach the MCP server; the third is rejected by the rule or limit of 2, which
+  # X-RateLimit-Limit and X-RateLimit-Quota name. A policy that enforced only the first matching
+  # rule would let the third call through in the exact-and-"*" and two-rules rows; one that enforced
+  # only the first limit of a rule would let it through in the two-limits row.
+  Scenario Outline: The strictest of the rules and limits that match a call rejects it (<case>)
+    Given I generate a unique resource name from "mcp-rl-strictest" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-strictest" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-strictest" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-strictest" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":<rules>}] |
+    Then the response should be successful
+
+    # No rule below counts tools/list, so waiting for the route spends none of the limits.
+    And I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
+      """
+      {"jsonrpc":"2.0","id":0,"method":"tools/list","params":{}}
+      """
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the JSON response field "result.content[0].text" should contain "The sum of 40 and 60 is 100."
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the JSON response field "result.content[0].text" should contain "The sum of 40 and 60 is 100."
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 429
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the JSON response field "error.code" should be "-32000"
+    And the response header "X-RateLimit-Limit" should be "2"
+    And the response header "X-RateLimit-Quota" should be "<quota>"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+    Examples: rules and limits that all match the call
+      | case                       | rules                                                                                                                   | quota           |
+      # MRL #16: an exact rule for add (limit 5) and a "*" rule (limit 2); the "*" rule rejects the
+      # third call, although the exact rule matched first.
+      | an exact rule and a * rule | {"tools":[{"name":"add","limits":[{"limit":5,"duration":"1h"}]},{"name":"*","limits":[{"limit":2,"duration":"1h"}]}]}   | mcp-tools-1-add |
+      # MRL #17: two rules for add, with limits 4 and 2; the lower limit rejects the third call.
+      | two rules for one tool     | {"tools":[{"name":"add","limits":[{"limit":4,"duration":"1h"}]},{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]} | mcp-tools-1-add |
+      # MRL #12: one rule with two limits, 5 per second and 2 per hour; the hourly limit rejects the
+      # third call.
+      # Differs from the sheet, which says 20 per minute: windows follow the clock, so a new minute
+      # starting between two calls would reset a per-minute counter and let the third call through
+      # at random. Three calls stay under 5 per second however fast they are sent, so only the
+      # hourly limit can reject one.
+      | one rule with two limits   | {"tools":[{"name":"add","limits":[{"limit":5,"duration":"1s"},{"limit":2,"duration":"1h"}]}]}                           | mcp-tools-0-add |
+
+  # MRL #27: a methods rule on tools/call (limit 10) and a tool rule on add (limit 2); the third call
+  # to add is rejected.
+  # Differs from the sheet, which calls add three times in a row: an echo call between the second and
+  # third call to add shows that the methods rule counted the add calls too.
+  # Only the methods rule counts echo, so the echo call's X-RateLimit-Remaining comes from that rule
+  # alone: 7 means it counted both add calls and the echo call. A policy that enforced only the
+  # strictest rule would leave it at 9. The tool rule then rejects the third call to add, which a
+  # policy that enforced only the last matching rule (the methods rule) would let through.
+  Scenario: A methods rule and a tool rule both count a call to the tool, and the lower limit rejects it
+    Given I generate a unique resource name from "mcp-rl-method-and-tool" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-method-and-tool" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-method-and-tool" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-method-and-tool" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"methods":[{"name":"tools/call","limits":[{"limit":10,"duration":"1h"}]}],"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    # Neither rule counts tools/list, so waiting for the route spends none of the limits.
+    And I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
+      """
+      {"jsonrpc":"2.0","id":0,"method":"tools/list","params":{}}
+      """
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the JSON response field "result.content[0].text" should contain "The sum of 40 and 60 is 100."
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the JSON response field "result.content[0].text" should contain "The sum of 40 and 60 is 100."
+
+    When I use the MCP Client to send "echo" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the JSON response field "result.content[0].text" should contain "Hello, World!"
+    And the response header "X-RateLimit-Limit" should be "10"
+    And the response header "X-RateLimit-Remaining" should be "7"
+
+    # The quota name numbers rules by section (tools, resources, prompts, then methods), not by
+    # their order in the JSON, so the tool rule is number 0 although the methods rule comes first.
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 429
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the JSON response field "error.code" should be "-32000"
+    And the response header "X-RateLimit-Limit" should be "2"
+    And the response header "X-RateLimit-Quota" should be "mcp-tools-0-add"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+  # Under a "*" rule every tool, or every method, has its own counter with the rule's limit. The
+  # second name starts from a full counter (Remaining 1) after the first name's counter is used up;
+  # one counter shared by both would reject it. The last call goes back to the first name and is
+  # rejected, because its counter is still used up. A "*" methods rule counts every POST, so the
+  # route wait uses a GET, which the policy never counts; the MCP server answers it with 405.
+  Scenario Outline: Each name keeps its own counter under a * rule (<case>)
+    Given I generate a unique resource name from "mcp-rl-own-counter" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-own-counter" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-own-counter" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-own-counter" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"<section>":[{"name":"*","limits":[{"limit":2,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    And I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      <first>
+      """
+    Then the response status code should be 200
+    And the response header "x-envoy-upstream-service-time" should exist
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      <first>
+      """
+    Then the response status code should be 200
+    And the response header "x-envoy-upstream-service-time" should exist
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      <second>
+      """
+    Then the response status code should be 200
+    And the response header "x-envoy-upstream-service-time" should exist
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      <second>
+      """
+    Then the response status code should be 200
+    And the response header "x-envoy-upstream-service-time" should exist
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      <first>
+      """
+    Then the response status code should be 429
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the JSON response field "error.code" should be "-32000"
+    And the response header "X-RateLimit-Quota" should be "<quota>"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+    Examples: a * rule and two names it counts
+      | case                                | section | first                                                                                              | second                                                                                               | quota                    |
+      # MRL #14: a "*" tool rule with limit 2; add twice, then echo twice: all four calls are allowed.
+      | tools add and echo                  | tools   | {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}} | {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo","arguments":{"message":"hi"}}} | mcp-tools-0-add          |
+      # MRL #25: a "*" method rule with limit 2; tools/list twice, then prompts/list twice: all four
+      # calls are allowed.
+      | methods tools/list and prompts/list | methods | {"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}                                         | {"jsonrpc":"2.0","id":7,"method":"prompts/list","params":{}}                                         | mcp-methods-0-tools/list |
