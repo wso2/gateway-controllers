@@ -60,3 +60,6 @@ blocks:
       - name: prompt-decorator-lifecycle
         features:
           - features/prompt_decorator_lifecycle.feature
+      - name: prompt-decorator-chains
+        features:
+          - features/prompt_decorator_chains.feature
