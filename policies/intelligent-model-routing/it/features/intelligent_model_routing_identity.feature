@@ -105,6 +105,15 @@ Feature: Intelligent model routing with the gateway's Azure identity
     Then the response body should contain "default-model"
     And the response body should not contain "coding-model"
 
+    # A refused token request is answered from the cache for about two seconds.
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"model":"original-model","messages":[{"role":"user","content":"write a python function"}]}
+      """
+    Then the response status code should be 200
+    And the response body should contain "default-model"
+    And the response body should not contain "coding-model"
+
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
