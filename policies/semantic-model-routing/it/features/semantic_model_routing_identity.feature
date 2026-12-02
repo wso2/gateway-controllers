@@ -50,13 +50,6 @@ Feature: Semantic model routing with the gateway's Azure identity
     Then the response body should contain "coding-model"
     And the response body should not contain "default-model"
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
-      """
-      {"model":"original-model","messages":[{"role":"user","content":"please simulate error"}]}
-      """
-    Then the response body should contain "default-model"
-    And the response body should not contain "coding-model"
-
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
@@ -118,9 +111,17 @@ Feature: Semantic model routing with the gateway's Azure identity
 
     When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}" with body:
       """
-      {"forwardPort":3004,"steps":[{"status":401}]}
+      {"forwardPort":3004,"steps":[{"status":401},{"status":500}]}
       """
     Then the response status code should be 200
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"model":"original-model","messages":[{"role":"user","content":"write a python function"}]}
+      """
+    Then the response status code should be 200
+    And the response body should contain "default-model"
+    And the response body should not contain "coding-model"
+    # Any other failure falls back too; once the script is used up, the prompt routes again.
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"model":"original-model","messages":[{"role":"user","content":"write a python function"}]}
@@ -135,7 +136,8 @@ Feature: Semantic model routing with the gateway's Azure identity
     Then the response status code should be 200
     And the response body should contain "coding-model"
     When I send a "GET" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}"
-    Then the JSON response field "received" should be 2
+    Then the response status code should be 200
+    And the JSON response field "received" should be 3
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
