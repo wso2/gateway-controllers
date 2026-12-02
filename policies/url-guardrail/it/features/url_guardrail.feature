@@ -679,3 +679,373 @@ Feature: URL guardrail policy
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+  # /open turns off both flows. The capture service answers it with a stored reply that names the
+  # same capture URL as the message, and the 204 lookup shows that neither flow sent it a HEAD.
+  # /checked turns request validation on, so the same API does check URLs.
+  Scenario: Configure neither path as enabled
+    Given I generate a unique value from "ug-disabled" and store it as "apiName"
+    And I generate a unique API version from "ug-disabled" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-disabled" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/open","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":false},"response":{"enabled":false}}}]},{"method":"POST","path":"/checked","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"timeout":5000}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "PUT" request to the "capture" service at "/test/responses?path=/${CTX:apiName}/open" with body:
+      """
+      {"status":200,"contentType":"application/json","body":"{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"see ${CTX:captureUpstream}/${CTX:apiName}/named\"}}]}"}
+      """
+    Then the response status code should be 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/open" with body:
+      """
+      {"messages":[{"role":"user","content":"see ${CTX:captureUpstream}/${CTX:apiName}/named"}]}
+      """
+    Then the response status code should be 200
+    And the JSON response field "choices[0].message.content" should be "see ${CTX:captureUpstream}/${CTX:apiName}/named"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/named"
+    Then the response status code should be 204
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/checked" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://testbench:3000/x?statusCode=404"}]}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # The backend answers /delay/10 after 10 seconds, so the check of that URL ends at the 1000 ms
+  # timeout. The answer takes at least 1 second and at most 2.5, so the value was read as 1000 ms
+  # and not left at its default of 3000 ms.
+  Scenario Outline: Configure timeout as an integer, integral float, or supported integer representation (<case>)
+    Given I generate a unique value from "ug-timeout-forms" and store it as "apiName"
+    And I generate a unique API version from "ug-timeout-forms" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-timeout-forms" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/chat","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"timeout":<timeout>}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://testbench:3000/health"}]}
+      """
+    Then the response status code should be 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://testbench:3000/delay/10"}]}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+    And the gateway should have timed out after "1" seconds with status 422
+    And the gateway should have responded within "2.5" seconds
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+    Examples:
+      | case           | timeout |
+      | integer        | 1000    |
+      | integral float | 1000.0  |
+
+  # Gateway 1.2.0 and later turn a number written as text into a number before they validate the
+  # configuration, so "1000" is accepted. Gateway 1.1.0 does not, so this scenario skips it. The
+  # timing checks are those of the scenario above.
+  Scenario: Configure timeout as an integer, integral float, or supported integer representation (numeric string, Gateway 1.2.0 and later)
+    Given the gateway version satisfies ">=1.2.0"
+    And I generate a unique value from "ug-timeout-string" and store it as "apiName"
+    And I generate a unique API version from "ug-timeout-string" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-timeout-string" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/chat","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"timeout":"1000"}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://testbench:3000/health"}]}
+      """
+    Then the response status code should be 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://testbench:3000/delay/10"}]}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+    And the gateway should have timed out after "1" seconds with status 422
+    And the gateway should have responded within "2.5" seconds
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+  # The URL carries ug-url-user:ug-first-secret before its host and gets a 404, so the request is
+  # blocked. The event check waits for this request's analytics event, and the context in the events
+  # shows that they were read.
+  Scenario: Include credentials in a URL
+    Given I generate a unique value from "ug-url-login" and store it as "apiName"
+    And I generate a unique API version from "ug-url-login" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-url-login" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/chat","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"timeout":5000}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://ug-url-user:ug-first-secret@testbench:3000/x?statusCode=404"}]}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+    And the response body should not contain "ug-first-secret"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}" should have response status 422
+    And the "gateway-runtime" service logs should not contain "ug-first-secret"
+
+    When I send a "GET" request to the "analytics" service at "/test/events"
+    Then the response status code should be 200
+    And the response body should contain "${CTX:apiContext}"
+    And the response body should not contain "ug-first-secret"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+  Scenario: Disable showAssessment and trigger invalid URLs
+    Given I generate a unique value from "ug-no-assess" and store it as "apiName"
+    And I generate a unique API version from "ug-no-assess" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-no-assess" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/chat","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"timeout":5000,"showAssessment":false}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://ug-unresolvable.invalid/x"}]}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+    And the JSON response field "message.assessments" should not exist
+    And the response body should not contain "ug-unresolvable"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+  # Only the policy's check calls the capture URL named in the message, so its record shows the
+  # request that check sent.
+  Scenario: Inspect HTTP URL-validation requests
+    Given I generate a unique value from "ug-head-request" and store it as "apiName"
+    And I generate a unique API version from "ug-head-request" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-head-request" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/chat","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"timeout":5000}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see ${CTX:captureUpstream}/${CTX:apiName}/inspected"}]}
+      """
+    Then the response status code should be 200
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/inspected"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "HEAD"
+    And the JSON response field "headers.User-Agent[0]" should be "URLValidator/1.0"
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://testbench:3000/x?statusCode=404"}]}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+  # A request the policy blocks has an analytics event under the API's context and version only.
+  # The URL carries ug-url-user:ug-second-secret before its host. The event check waits for this
+  # request's analytics event, and the context in the events shows that they were read.
+  Scenario: Trigger a violation with analytics enabled (request violation)
+    Given I generate a unique value from "ug-analytics-req" and store it as "apiName"
+    And I generate a unique API version from "ug-analytics-req" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-analytics-req" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/chat","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"timeout":5000}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"see http://ug-url-user:ug-second-secret@testbench:3000/x?statusCode=404"}]}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+    And the response body should not contain "ug-second-secret"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}" should have response status 422
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}" should have metadata field "isGuardrailHit" with value "true"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}" should have metadata field "guardrailName" with value "url-guardrail"
+    And the "gateway-runtime" service logs should not contain "ug-second-secret"
+
+    When I send a "GET" request to the "analytics" service at "/test/events"
+    Then the response status code should be 200
+    And the response body should contain "${CTX:apiContext}"
+    And the response body should not contain "ug-second-secret"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+  # The JSONPath selects the whole messages list, so the text of every message is searched, not only
+  # that of the last one. The invalid URL is only in the first message.
+  Scenario: Configure a JSONPath selecting the messages list
+    Given I generate a unique value from "ug-messages-list" and store it as "apiName"
+    And I generate a unique API version from "ug-messages-list" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-messages-list" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/chat","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"$.messages","timeout":5000}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"system","content":"see http://testbench:3000/x?statusCode=404"},{"role":"user","content":"hello"}]}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"system","content":"see http://testbench:3000/health"},{"role":"user","content":"hello"}]}
+      """
+    Then the response status code should be 200
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+  # The upstream is the capture service. The 204 lookup comes before any request passes, so the
+  # rejected request never reached the upstream.
+  Scenario Outline: Configure a JSONPath selecting a value with no text (<case>)
+    Given I generate a unique value from "ug-no-text" and store it as "apiName"
+    And I generate a unique API version from "ug-no-text" and store it as "apiVersion"
+    And I generate a unique API context from "/ug-no-text" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"$.value","timeout":5000}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      <body>
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Error extracting value from JSONPath"
+    And the JSON response field "message.direction" should be "REQUEST"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/validate"
+    Then the response status code should be 204
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      {"value":"see http://testbench:3000/health"}
+      """
+    Then the response status code should be 200
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/validate"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "POST"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+    Examples:
+      | case       | body                                          |
+      | empty list | {"value":[]}                                  |
+      | null       | {"value":null}                                |
+      | not JSON   | plain text, see http://testbench:3000/health  |
