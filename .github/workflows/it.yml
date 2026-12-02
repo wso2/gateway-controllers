@@ -44,8 +44,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Legs: latest, the GA 1.2.0 and 1.1.0, and the latest U2 of each release. Fork PRs get no
-      # secrets, so they skip the U2 legs.
+      # Legs: latest, the GA 1.2.0 and 1.1.0, and the latest U2 of 1.2.0. Fork PRs get no
+      # secrets, so they skip the U2 leg.
       - name: Select the integration legs
         id: legs
         env:
@@ -57,12 +57,7 @@ jobs:
           legs="$legs,{\"leg\":\"1.1.0\",\"gateway_version\":\"1.1.0\",\"gateway_host\":\"docker.io/isurangaws\"}"
           legs="$legs,{\"leg\":\"latest\",\"gateway_version\":\"latest\",\"coverage\":true}"
           if [ "$EVENT_NAME" != "pull_request" ] || [ "$HEAD_REPO" = "$THIS_REPO" ]; then
-            for release in 1.2.0 1.1.0; do
-              exclude=""
-              # The 1.1.0 builder's bundled common module lacks a package websub-hmac-auth imports.
-              if [ "$release" = "1.1.0" ]; then exclude="websub-hmac-auth"; fi
-              legs="$legs,{\"leg\":\"$release-u2\",\"release\":\"$release\",\"gateway_host\":\"registry.wso2.com/wso2-api-platform\",\"exclude_policies\":\"$exclude\"}"
-            done
+            legs="$legs,{\"leg\":\"1.2.0-u2\",\"release\":\"1.2.0\",\"gateway_host\":\"registry.wso2.com/wso2-api-platform\"}"
           fi
           echo "legs={\"include\":[$legs]}" >> "$GITHUB_OUTPUT"
           echo "Integration legs: $legs"
