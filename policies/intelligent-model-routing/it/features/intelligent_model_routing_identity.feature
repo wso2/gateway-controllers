@@ -105,7 +105,8 @@ Feature: Intelligent model routing with the gateway's Azure identity
     Then the response body should contain "default-model"
     And the response body should not contain "coding-model"
 
-    # A refused token request is answered from the cache for about two seconds.
+    # Repeating the request at once exercises the refusal the credential caches for about two
+    # seconds; the request still goes to the default model.
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"model":"original-model","messages":[{"role":"user","content":"write a python function"}]}
