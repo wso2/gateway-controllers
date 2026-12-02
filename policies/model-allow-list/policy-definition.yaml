@@ -1,0 +1,75 @@
+name: model-allow-list
+version: v0.1.0
+displayName: Model Allow List
+description: |
+  Limits an LLM proxy or provider to a list of models. The model is read from the
+  top-level "model" field of an OpenAI-format JSON request body, so attach this
+  policy before any openai-to-* transformer (list it first in globalPolicies).
+
+  A listed model is forwarded unchanged. A model that is not listed is rejected
+  with 404 model_not_found, or replaced with the fallback model when onNotAllowed
+  is "fallback". A request that names no model is sent with the fallback model,
+  or rejected with 400 invalid_model when no fallback model is set. A request
+  body that cannot be read safely (not a JSON object in valid UTF-8, or with an
+  ambiguous or non-string model) is rejected with 400 invalid_model. Requests
+  without a body pass unchanged. If a transformer has already run, the request
+  fails with 500, because the policy is in the wrong place. Responses are never
+  modified.
+
+parameters:
+  type: object
+  additionalProperties: false
+  required:
+    - allowedModels
+  properties:
+    allowedModels:
+      type: array
+      x-wso2-policy-advanced-param: false
+      description: |
+        Models this route may use, matched exactly against the request's "model"
+        value (case-sensitive, no trimming). Write each model id exactly as
+        clients send it, for example amazon.nova-lite-v1:0.
+      minItems: 1
+      maxItems: 100
+      uniqueItems: true
+      items:
+        type: string
+        minLength: 1
+        maxLength: 1024
+        pattern: '^\S(.*\S)?$'
+    fallbackModel:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        Model sent when the request names no model, and, when onNotAllowed is
+        "fallback", in place of a model that is not listed. It always counts as
+        allowed, so it does not need to be repeated in allowedModels.
+      minLength: 1
+      maxLength: 1024
+      pattern: '^\S(.*\S)?$'
+    onNotAllowed:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        What to do with a model that is not listed. "reject" returns
+        404 model_not_found without calling the upstream. "fallback" sends
+        fallbackModel instead and requires fallbackModel to be set.
+      enum:
+        - reject
+        - fallback
+      default: reject
+
+  allOf:
+    - if:
+        required:
+          - onNotAllowed
+        properties:
+          onNotAllowed:
+            const: "fallback"
+      then:
+        required:
+          - fallbackModel
+
+systemParameters:
+  type: object
+  properties: {}

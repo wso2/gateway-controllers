@@ -1,0 +1,10 @@
+{
+  "name": "model-allow-list",
+  "displayName": "Model Allow List",
+  "version": "0.1",
+  "provider": "Choreo Labs",
+  "categories": [
+    "AI"
+  ],
+  "description": "Limits an LLM proxy or provider to a list of models read from the OpenAI request body, and rejects or replaces any other model before the upstream call."
+}

@@ -197,6 +197,10 @@ component_management:
       name: mcp-tool-schema-validator
       paths:
         - policies/mcp-tool-schema-validator/**
+    - component_id: model-allow-list
+      name: model-allow-list
+      paths:
+        - policies/model-allow-list/**
     - component_id: model-round-robin
       name: model-round-robin
       paths:
