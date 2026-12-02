@@ -243,11 +243,12 @@ systemParameters:
         type: string
       description: |
         If non-empty, the endpoints this gateway's APIs may call, including the
-        gateway's own azurecontentsafety_endpoint. Checked against the endpoint
-        an API uses, its own or the gateway's, so the gateway's key and tokens
-        for its Azure identity are only sent to listed resources. Entries match
-        regardless of case and of a trailing slash. Empty (the default) places
-        no limit.
+        gateway's own azurecontentsafety_endpoint. Entries are resource URLs,
+        such as https://<resource>.cognitiveservices.azure.com, with no path,
+        query or fragment. They are matched on scheme, host and port, ignoring
+        case, against the endpoint an API uses, its own or the gateway's, so
+        the gateway's key and tokens for its Azure identity are only sent to
+        listed resources. Empty (the default) places no limit.
       "wso2/defaultValue": "${config.azurecontentsafety_allowed_endpoints}"
   required:
     - azureContentSafetyEndpoint

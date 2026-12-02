@@ -128,6 +128,11 @@ func GetPolicy(
 		auth:     auth,
 		client: &http.Client{
 			Timeout: requestTimeout,
+			// A redirect would send the key or the token to an endpoint the allowlist never
+			// checked, so the 3xx comes back and fails like any other non-200.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}
 	if !auth.usesIdentity() {

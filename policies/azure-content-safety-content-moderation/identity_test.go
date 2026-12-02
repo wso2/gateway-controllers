@@ -340,14 +340,23 @@ func TestTheEndpointAllowlistLimitsWhereCredentialsGo(t *testing.T) {
 			name: "an endpoint not on the list, with an identity", endpoint: "https://evil.example.com", allowed: []interface{}{listed},
 			auth: azureAuth("managed-identity"), want: []string{`endpoint "https://evil.example.com" is not allowed on this gateway`},
 		},
+		// Credentials go to a scheme, host and port, so a path on a listed resource is that resource.
+		{name: "a path on a listed resource", endpoint: listed + "/other", allowed: []interface{}{listed}},
+		{name: "the default port written out", endpoint: "https://cs.example.com:443", allowed: []interface{}{listed}},
+		{name: "another port", endpoint: "https://cs.example.com:8443", allowed: []interface{}{listed}, want: []string{"is not allowed on this gateway"}},
+		{name: "another scheme", endpoint: "http://cs.example.com", allowed: []interface{}{listed}, want: []string{"is not allowed on this gateway"}},
+		{name: "userinfo before another host", endpoint: "https://cs.example.com@evil.example.com", allowed: []interface{}{listed}, want: []string{"is not allowed on this gateway"}},
+		{name: "a long s in place of an s", endpoint: "https://cſ.example.com", allowed: []interface{}{listed}, want: []string{"is not allowed on this gateway"}},
 		{
-			name: "a path is part of the endpoint", endpoint: listed + "/other", allowed: []interface{}{listed},
-			want: []string{"is not allowed on this gateway"},
+			name: "a Kelvin sign in place of a k", endpoint: "https://desK.example.com", allowed: []interface{}{"https://desk.example.com"},
+			auth: azureAuth("workload-identity"), want: []string{"is not allowed on this gateway"},
 		},
 		{
 			name: "an entry that isn't a URL fails even for a listed endpoint", endpoint: listed, allowed: []interface{}{listed, "cs.example.com"},
-			want: []string{`'azureContentSafetyAllowedEndpoints' entry "cs.example.com" is not an endpoint URL`},
+			want: []string{`'azureContentSafetyAllowedEndpoints' entry "cs.example.com" is not a resource URL`},
 		},
+		{name: "an entry with a path", endpoint: listed, allowed: []interface{}{listed + "/contentsafety"}, want: []string{"is not a resource URL"}},
+		{name: "a non-ASCII entry", endpoint: listed, allowed: []interface{}{"https://cſ.example.com"}, want: []string{"is not a resource URL"}},
 		{name: "a list that isn't an array", endpoint: listed, allowed: listed, want: []string{"'azureContentSafetyAllowedEndpoints' must be an array of strings"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -373,6 +382,34 @@ func TestTheEndpointAllowlistLimitsWhereCredentialsGo(t *testing.T) {
 			}
 			if len(*asked) != 0 {
 				t.Errorf("identities asked for = %+v, want none for a refused API", *asked)
+			}
+		})
+	}
+}
+
+// A redirect would take the key or the token to an endpoint the allowlist never checked, so the
+// call fails on the 3xx instead.
+func TestTheContentSafetyCallDoesNotFollowRedirects(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		auth interface{}
+	}{
+		{name: "with the key"},
+		{name: "with an identity", auth: azureAuth("workload-identity")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			useFakeIdentity(t, &fakeTokens{token: "tok-1"})
+			elsewhere := newContentSafetyServer(t, alwaysOK)
+			redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, elsewhere.URL+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(redirector.Close)
+
+			p := mustGetAzurePolicy(t, checkParams(redirector.URL, tt.auth))
+			action := p.OnRequestBody(context.Background(), azureRequestContext(`{"text":"hello"}`), nil)
+			assertAzureRequestError(t, action, false, "REQUEST")
+			if calls, _, _ := elsewhere.seen(); calls != 0 {
+				t.Fatalf("the redirect was followed: %d calls reached the other server", calls)
 			}
 		})
 	}

@@ -174,33 +174,56 @@ func checkAllowedType(params map[string]interface{}, typ string) error {
 		typ, allowedAuthTypesParam, quotedList(allowed), azureAuthParam)
 }
 
-// checkAllowedEndpoint checks the endpoint in effect against the gateway's list of allowed
-// endpoints. An API can override the endpoint, and the policy engine merges the API's params over
-// the gateway's, so the policy can't tell whose endpoint it has: the list is what keeps the
-// gateway's key, and tokens for its identity, from going to an endpoint the gateway hasn't listed.
-// An empty or absent list allows every endpoint. Entries match regardless of case and of a
-// trailing slash. An entry that isn't an http or https URL fails every API, so a typo is found at
-// the first deployment.
+// checkAllowedEndpoint checks the endpoint in effect, the API's or the gateway's, against the
+// gateway's resource URLs (scheme, host and port); an empty list allows all, a bad entry none.
 func checkAllowedEndpoint(params map[string]interface{}, endpoint string) error {
 	allowed, err := stringList(params, allowedEndpointsParam)
 	if err != nil {
 		return err
 	}
+	resources := make([]string, 0, len(allowed))
 	for _, entry := range allowed {
-		u, err := url.Parse(entry)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("'%s' entry %q is not an endpoint URL, such as https://<resource>.cognitiveservices.azure.com", allowedEndpointsParam, entry)
+		resource, ok := resourceOf(entry, true)
+		if !ok {
+			return fmt.Errorf("'%s' entry %q is not a resource URL, such as https://<resource>.cognitiveservices.azure.com", allowedEndpointsParam, entry)
 		}
+		resources = append(resources, resource)
 	}
 	if len(allowed) == 0 {
 		return nil
 	}
-	for _, entry := range allowed {
-		if strings.EqualFold(strings.TrimRight(entry, "/"), strings.TrimRight(strings.TrimSpace(endpoint), "/")) {
-			return nil
-		}
+	if resource, ok := resourceOf(strings.TrimSpace(endpoint), false); ok && slices.Contains(resources, resource) {
+		return nil
 	}
 	return fmt.Errorf("endpoint %q is not allowed on this gateway: '%s' allows %s", endpoint, allowedEndpointsParam, quotedList(allowed))
+}
+
+// resourceOf returns the lower-cased scheme, host and port of an http(s) URL, default port filled
+// in. With bare, the URL must have no path (other than "/"), query or fragment.
+func resourceOf(raw string, bare bool) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", false
+	}
+	if bare && ((u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery) {
+		return "", false
+	}
+	// Fail closed on a non-ASCII host: lower-casing can fold a look-alike to ASCII while the HTTP
+	// client dials its IDNA form, so it would pass the check yet reach a different host.
+	for i := 0; i < len(u.Hostname()); i++ {
+		if u.Hostname()[i] >= 0x80 {
+			return "", false
+		}
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if scheme == "https" {
+			port = "443"
+		}
+	}
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port, true
 }
 
 // useIdentity returns the gateway's credential for auth, which fails when the host can't provide

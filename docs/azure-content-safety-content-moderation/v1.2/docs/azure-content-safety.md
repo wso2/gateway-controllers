@@ -156,11 +156,19 @@ API without `azureAuth` counts as `api-key`.
 `azurecontentsafety_allowed_endpoints` lists the endpoints the gateway's APIs may call. An API can
 set its own endpoint, so without this list an API could have the gateway's key, or a token for the
 gateway's identity, sent to a server of its choosing. The list is checked against the endpoint in
-effect, the API's or the gateway's, so include the gateway's own endpoint. Entries match regardless
-of case and of a trailing slash. Set it on every gateway whose APIs use an Azure identity.
+effect, the API's or the gateway's, so include the gateway's own endpoint. Set it on every gateway
+whose APIs use an Azure identity.
 
-An entry in either list that isn't a type or an `http` or `https` URL fails every API that uses the
-policy, so a typo is found at the first deployment.
+- Entries are resource URLs: a scheme, a host and optionally a port, such as
+  `https://<resource>.cognitiveservices.azure.com`. They match on scheme, host and port, ignoring
+  case.
+- An entry with a path other than `/`, a query or a fragment is invalid. So is a host with non-ASCII
+  characters.
+- The policy doesn't follow redirects from the endpoint, so the key or token goes only to the listed
+  resource. A redirect fails the check like any other error response.
+
+An entry in either list that isn't a type or a valid `http` or `https` resource URL fails every API
+that uses the policy, so a typo is found at the first deployment.
 
 ##### Troubleshooting
 
