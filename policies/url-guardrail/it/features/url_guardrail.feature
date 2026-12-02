@@ -22,131 +22,185 @@ Feature: URL guardrail policy
   I want to validate URLs mentioned in requests
   So that I can prevent invalid or unreachable URLs from being processed
 
+  # Request validation: which URLs are found and checked, JSONPath selection, and the error returned.
+  # Request validation is on only with "enabled": true. The backend answers /x?statusCode=404 with
+  # 404, and hosts under .invalid never resolve. A capture lookup shows what the capture service
+  # received at a path, and 204 means nothing did.
+
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  Scenario: Request containing an unreachable URL is blocked
+  # The 204 lookup comes before any request passes, so the blocked request never reached the
+  # upstream. The request that passes is recorded, and the URL it names received a HEAD.
+  Scenario: Trigger a request-side violation
     Given I generate a unique value from "ug-http-check" and store it as "apiName"
     And I generate a unique API version from "ug-http-check" and store it as "apiVersion"
     And I generate a unique API context from "/ug-http-check" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","timeout":5000}}}]}] |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","timeout":5000}}}]}] |
     Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      Check this URL: http://testbench:3000/health
+      Check this URL: http://ug-unresolvable.invalid/x
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/validate"
+    Then the response status code should be 204
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      Check this URL: ${CTX:captureUpstream}/${CTX:apiName}/reachable
       """
     Then the response status code should be 200
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Check this URL: http://nonexistent-host-12345.invalid/test
-      """
-    Then the response status code should be 422
-    And the response should be valid JSON
-    And the response body should contain "URL_GUARDRAIL"
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/validate"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "POST"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/reachable"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "HEAD"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  Scenario: Request without any URLs is allowed
+  # The first text names the address without a scheme. The second names the same address with
+  # http://, so it is checked, gets a 404 and is blocked.
+  Scenario: Send content with no http:// or https:// URL
     Given I generate a unique value from "ug-no-urls" and store it as "apiName"
     And I generate a unique API version from "ug-no-urls" and store it as "apiVersion"
     And I generate a unique API context from "/ug-no-urls" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","timeout":5000}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      This is a message with no URLs at all, just plain text.
+      Details are at testbench:3000/x?statusCode=404 for anyone who asks.
       """
     Then the response status code should be 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      Details are at http://testbench:3000/x?statusCode=404 for anyone who asks.
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: Every URL in a multi-URL request must be reachable
+  # This scenario also covers several valid URLs in one value: both URLs of the first request
+  # received a HEAD, so every URL is checked, not only the first.
+  Scenario: Include valid and invalid URLs together
     Given I generate a unique value from "ug-multiple" and store it as "apiName"
     And I generate a unique API version from "ug-multiple" and store it as "apiVersion"
     And I generate a unique API context from "/ug-multiple" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","timeout":5000}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      Check these URLs: http://testbench:3000/health and http://testbench:3000/get
+      Check ${CTX:captureUpstream}/${CTX:apiName}/first and ${CTX:captureUpstream}/${CTX:apiName}/second
       """
     Then the response status code should be 200
 
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/first"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "HEAD"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/second"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "HEAD"
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      Check http://testbench:3000/health and http://invalid-domain-xyz.invalid/test
+      Check http://testbench:3000/health and http://testbench:3000/x?statusCode=404
       """
     Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: DNS-only mode accepts a resolvable domain and rejects a non-resolvable one
+  # This scenario also covers a resolvable host passing in DNS-only mode. The 204 lookup shows that
+  # no HTTP request reached that host.
+  Scenario: Validate an unresolvable hostname in DNS-only mode
     Given I generate a unique value from "ug-dns-only" and store it as "apiName"
     And I generate a unique API version from "ug-dns-only" and store it as "apiVersion"
     And I generate a unique API context from "/ug-dns-only" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","onlyDNS":true,"timeout":3000}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      Check this URL: http://testbench:3000/test
+      Check this URL: ${CTX:captureUpstream}/${CTX:apiName}/resolvable
       """
     Then the response status code should be 200
 
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/resolvable"
+    Then the response status code should be 204
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      Check this URL: http://nonexistent-domain-xyz12345.invalid/test
+      Check this URL: http://ug-unresolvable.invalid/x
       """
     Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: JSONPath-extracted URL is validated while other fields are ignored
+  Scenario: Configure a JSONPath selecting a string
     Given I generate a unique value from "ug-jsonpath" and store it as "apiName"
     And I generate a unique API version from "ug-jsonpath" and store it as "apiVersion"
     And I generate a unique API context from "/ug-jsonpath" and store it as "apiContext"
@@ -180,8 +234,13 @@ Feature: URL guardrail policy
       }
       """
     Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
 
-    When I delete the API "${CTX:apiName}"
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
@@ -224,25 +283,33 @@ Feature: URL guardrail policy
       }
       """
     Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
 
-    When I delete the API "${CTX:apiName}"
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: JSONPath extraction of a missing field is blocked
+  # The upstream is the capture service. The 204 lookup comes before any request passes, so the
+  # rejected request never reached the upstream.
+  Scenario: Configure a JSONPath that does not exist (request)
     Given I generate a unique value from "ug-invalid-path" and store it as "apiName"
     And I generate a unique API version from "ug-invalid-path" and store it as "apiVersion"
     And I generate a unique API context from "/ug-invalid-path" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"$.nonexistent.field","timeout":5000}}}]}] |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"$.nonexistent.field","timeout":5000}}}]}] |
     Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
     When I set header "Content-Type" to "application/json"
     And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
@@ -252,12 +319,29 @@ Feature: URL guardrail policy
       }
       """
     Then the response status code should be 422
-    And the response should be valid JSON
-    And the response body should contain "URL_GUARDRAIL"
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Error extracting value from JSONPath"
+    And the JSON response field "message.direction" should be "REQUEST"
+    And the JSON response field "message.assessments" should not exist
 
-    When I delete the API "${CTX:apiName}"
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/validate"
+    Then the response status code should be 204
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      {"nonexistent": {"field": "http://testbench:3000/health"}}
+      """
+    Then the response status code should be 200
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/validate"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "POST"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
     Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
   Scenario: A short custom timeout still allows a reachable URL through
     Given I generate a unique value from "ug-timeout" and store it as "apiName"
@@ -280,33 +364,45 @@ Feature: URL guardrail policy
       """
     Then the response status code should be 200
 
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      Check this URL: http://testbench:3000/x?statusCode=404
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: Blocked response includes the invalid URLs in its assessment detail
+  Scenario: Enable showAssessment and trigger invalid URLs
     Given I generate a unique value from "ug-assessment" and store it as "apiName"
     And I generate a unique API version from "ug-assessment" and store it as "apiVersion"
     And I generate a unique API context from "/ug-assessment" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","showAssessment":true,"timeout":5000}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      Check this URL: http://invalid-domain-xyz123.invalid/test
+      Check http://ug-unresolvable.invalid/x and http://ug-second-missing.invalid/y
       """
     Then the response status code should be 422
-    And the response should be valid JSON
-    And the response body should contain "assessments"
-    And the response body should contain "invalidUrls"
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+    And the JSON response field "message.assessments.invalidUrls[0]" should be "http://ug-unresolvable.invalid/x"
+    And the JSON response field "message.assessments.invalidUrls[1]" should be "http://ug-second-missing.invalid/y"
+    And the JSON response field "message.assessments.message" should be "One or more URLs in the payload failed validation."
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
@@ -332,102 +428,159 @@ Feature: URL guardrail policy
       """
     Then the response status code should be 200
 
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      Check this URL: http://testbench:3000/x?statusCode=404
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: Text resembling a URL but using an unsupported scheme is not treated as a URL
+  Scenario Outline: Include a non-HTTP scheme such as ftp:, file:, javascript:, or data: (<case>)
     Given I generate a unique value from "ug-malformed" and store it as "apiName"
     And I generate a unique API version from "ug-malformed" and store it as "apiVersion"
     And I generate a unique API context from "/ug-malformed" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","timeout":5000}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      This has text that looks like a URL: htp://wrong-protocol.com
+      This text names <text> and nothing else.
       """
     Then the response status code should be 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      This text names http://testbench:3000/x?statusCode=404 and nothing else.
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: A request-only URL policy still declares a response check without enforcing it
+    Examples:
+      | case       | text                            |
+      | ftp        | ftp://ug-unresolvable.invalid/x |
+      | file       | file:///ug/missing              |
+      | javascript | javascript:alert(1)             |
+      | data       | data:text/plain,ug              |
+
+  # The capture service answers /chat with the stored reply, which names the 404 URL. Responses are
+  # not checked, so that reply reaches the client unchanged.
+  Scenario: Configure request-only validation
     Given I generate a unique value from "ug-combined" and store it as "apiName"
     And I generate a unique API version from "ug-combined" and store it as "apiVersion"
     And I generate a unique API context from "/ug-combined" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","timeout":5000},"response":{"jsonPath":"","timeout":5000}}}]}] |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"timeout":5000},"response":{"enabled":false}}}]}] |
     Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+    When I send a "PUT" request to the "capture" service at "/test/responses?path=/${CTX:apiName}/chat" with body:
       """
-      Check this URL: http://testbench:3000/health
+      {"status":200,"contentType":"application/json","body":"{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"see http://testbench:3000/x?statusCode=404\"}}]}"}
       """
     Then the response status code should be 200
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
-      Check this URL: http://invalid-domain-xyz.invalid/test
+      {"messages":[{"role":"user","content":"see http://testbench:3000/x?statusCode=404"}]}
       """
     Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"hello"}]}
+      """
+    Then the response status code should be 200
+    And the JSON response field "choices[0].message.content" should be "see http://testbench:3000/x?statusCode=404"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  Scenario: A URL with query parameters is validated correctly
+  # The URL that passes carries the capture service's port, a query and a fragment. The fragment is
+  # not sent, so the recorded query has only a and b.
+  Scenario: Include URL fragments, query strings, ports, IPv4 addresses, IPv6 literals, localhost, and internationalized hostnames (fragment, query string and port)
     Given I generate a unique value from "ug-special-chars" and store it as "apiName"
     And I generate a unique API version from "ug-special-chars" and store it as "apiVersion"
     And I generate a unique API context from "/ug-special-chars" and store it as "apiContext"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","timeout":5000}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      Check this URL: http://testbench:3000/get?param=value&other=123
+      Check this URL: ${CTX:captureUpstream}/${CTX:apiName}/query?a=1&b=2#part
       """
     Then the response status code should be 200
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/query"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "HEAD"
+    And the JSON response field "query" should be "a=1&b=2"
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      Check this URL: http://testbench:3000/x?a=1&statusCode=404#part
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: Plain-text content is scanned for URLs the same as JSON content
+  # With an empty jsonPath the whole body is searched, as plain text or as JSON, so a URL in a field
+  # outside the messages is checked too.
+  Scenario: Configure an empty JSONPath
     Given I generate a unique value from "ug-plaintext" and store it as "apiName"
     And I generate a unique API version from "ug-plaintext" and store it as "apiVersion"
     And I generate a unique API context from "/ug-plaintext" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"url-guardrail","version":"v1","params":{"request":{"enabled":true,"jsonPath":"","timeout":5000}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
@@ -445,8 +598,23 @@ Feature: URL guardrail policy
       Please check http://nonexistent-host-abc.invalid/health
       """
     Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
 
-    When I delete the API "${CTX:apiName}"
+    When I set header "Content-Type" to "application/json"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      {"messages":[{"role":"user","content":"hello"}],"note":"see http://testbench:3000/x?statusCode=404"}
+      """
+    Then the response status code should be 422
+    And the JSON response field "type" should be "URL_GUARDRAIL"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
+    And the JSON response field "message.direction" should be "REQUEST"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
@@ -471,11 +639,14 @@ Feature: URL guardrail policy
       """
     Then the response status code should be 422
     And the response should be valid JSON
+    And the response header "Content-Type" should be "application/json"
     And the JSON response field "type" should be "URL_GUARDRAIL"
     And the JSON response field "message.action" should be "GUARDRAIL_INTERVENED"
     And the JSON response field "message.interveningGuardrail" should be "url-guardrail"
+    And the JSON response field "message.actionReason" should be "Violation of url validity detected."
     And the JSON response field "message.direction" should be "REQUEST"
     And the response body should contain "assessments"
+    And the JSON response field "message.assessments.invalidUrls[0]" should be "http://invalid-domain-test123.invalid/test"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
@@ -504,3 +675,7 @@ Feature: URL guardrail policy
       """
     Then the response status code should be 422
     And the response should match the expected error response "url-guardrail-request-invalid-url"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
