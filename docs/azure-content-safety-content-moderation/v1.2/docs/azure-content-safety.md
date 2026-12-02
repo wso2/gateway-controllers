@@ -33,7 +33,7 @@ These parameters are set in the gateway's `config.toml` and apply to every API t
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `azureContentSafetyEndpoint` | string | Yes | Azure Content Safety API endpoint URL (without trailing slash). Example: `https://your-resource.cognitiveservices.azure.com` |
+| `azureContentSafetyEndpoint` | string | Yes | Azure Content Safety API endpoint URL (without trailing slash, query or fragment). Example: `https://your-resource.cognitiveservices.azure.com` |
 | `azureContentSafetyKey` | string | When an API uses `api-key`, the default | Azure Content Safety API subscription key, sent by every API that uses `api-key`. Found in Azure Portal under your Content Safety resource's "Keys and Endpoint" section. Not needed when every API uses an Azure identity. |
 | `azureContentSafetyAllowedAuthTypes` | array of strings | No | The authentication types the gateway's APIs may choose in `azureAuth.authenticationType`: any of `api-key`, `workload-identity`, `managed-identity` and `container-apps`. An API without `azureAuth` uses `api-key` and is checked as such. Empty, the default, places no limit. See [Limiting what APIs can use](#limiting-what-apis-can-use). |
 | `azureContentSafetyAllowedEndpoints` | array of strings | No | The endpoints the gateway's APIs may call, including the gateway's own. Checked against the endpoint an API uses, its own or the gateway's, so the gateway's key and tokens for its identity go only to listed resources. Empty, the default, places no limit. See [Limiting what APIs can use](#limiting-what-apis-can-use). |
@@ -214,7 +214,7 @@ builder can't build v1.2: pin the policy to `@v1.1.0` in `build.yaml` before reb
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `azureContentSafetyEndpoint` | string | No | the gateway's | This API's Content Safety endpoint, instead of the gateway's `azurecontentsafety_endpoint`. Must be one the gateway's `azurecontentsafety_allowed_endpoints` lists, if it lists any. |
+| `azureContentSafetyEndpoint` | string | No | the gateway's | This API's Content Safety endpoint, instead of the gateway's `azurecontentsafety_endpoint`, without a query or fragment. Must be one the gateway's `azurecontentsafety_allowed_endpoints` lists, if it lists any. |
 | `azureContentSafetyKey` | string | No | the gateway's | This API's subscription key, sent with `api-key`, instead of the gateway's `azurecontentsafety_key`. Stored as a literal value in the API definition. |
 | `azureAuth` | `AzureAuth` object | No | `api-key` | How the API's checks authenticate. Without it, they send the subscription key. |
 | `request` | `AzureContentSafetyConfig` object | No | - | Configuration for request-phase moderation. Supports `jsonPath`, `passthroughOnError`, `showAssessment`, and per-category severity thresholds. |

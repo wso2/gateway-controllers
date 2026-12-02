@@ -387,6 +387,37 @@ func TestTheEndpointAllowlistLimitsWhereCredentialsGo(t *testing.T) {
 	}
 }
 
+// The policy appends the operation's path to the endpoint, so a query or fragment would swallow it.
+// The check doesn't depend on the allowlist.
+func TestAnEndpointWithAQueryOrFragmentIsRefused(t *testing.T) {
+	const listed = "https://cs.example.com"
+	for _, tt := range []struct {
+		name     string
+		endpoint string
+		allowed  interface{}
+	}{
+		{name: "a query", endpoint: listed + "?region=x"},
+		{name: "an empty query", endpoint: listed + "?"},
+		{name: "a fragment", endpoint: listed + "#part"},
+		{name: "a query on a listed resource", endpoint: listed + "/?region=x", allowed: []interface{}{listed}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			asked := useFakeIdentity(t, &fakeTokens{token: "tok-1"})
+			params := checkParams(tt.endpoint, azureAuth("workload-identity"))
+			if tt.allowed != nil {
+				params["azureContentSafetyAllowedEndpoints"] = tt.allowed
+			}
+			_, err := GetPolicy(policy.PolicyMetadata{}, params)
+			if err == nil || !strings.Contains(err.Error(), "must not have a query or fragment") {
+				t.Fatalf("err = %v, want the endpoint refused for its query or fragment", err)
+			}
+			if len(*asked) != 0 {
+				t.Errorf("identities asked for = %+v, want none for a refused API", *asked)
+			}
+		})
+	}
+}
+
 // A redirect would take the key or the token to an endpoint the allowlist never checked, so the
 // call fails on the 3xx instead.
 func TestTheContentSafetyCallDoesNotFollowRedirects(t *testing.T) {

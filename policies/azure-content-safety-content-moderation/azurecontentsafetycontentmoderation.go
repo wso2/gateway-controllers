@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -307,6 +308,10 @@ func validateAzureConfigParams(params map[string]interface{}) (authentication, e
 	}
 	if endpoint == "" {
 		return authentication{}, fmt.Errorf("'azureContentSafetyEndpoint' cannot be empty")
+	}
+	// The operation's path is appended to the endpoint, so a query or fragment would swallow it.
+	if u, err := url.Parse(strings.TrimSpace(endpoint)); err == nil && (u.RawQuery != "" || u.Fragment != "" || u.ForceQuery) {
+		return authentication{}, fmt.Errorf("'azureContentSafetyEndpoint' %q must not have a query or fragment", endpoint)
 	}
 	if err := checkAllowedEndpoint(params, endpoint); err != nil {
 		return authentication{}, err

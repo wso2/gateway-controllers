@@ -13,9 +13,9 @@ parameters:
       format: uri
       x-wso2-policy-advanced-param: true
       description: |
-        Azure Content Safety endpoint for this API (without trailing slash, e.g.,
-        https://your-resource.cognitiveservices.azure.com). Leave unset to use
-        the gateway's azurecontentsafety_endpoint. The gateway's
+        Azure Content Safety endpoint for this API (without trailing slash, query
+        or fragment, e.g., https://your-resource.cognitiveservices.azure.com).
+        Leave unset to use the gateway's azurecontentsafety_endpoint. The gateway's
         azurecontentsafety_allowed_endpoints can limit the endpoints an API may
         use.
       minLength: 1
@@ -210,7 +210,7 @@ systemParameters:
     azureContentSafetyEndpoint:
       type: string
       format: uri
-      description: Azure Content Safety API endpoint URL (without trailing slash, e.g., https://your-resource.cognitiveservices.azure.com).
+      description: Azure Content Safety API endpoint URL (without trailing slash, query or fragment, e.g., https://your-resource.cognitiveservices.azure.com).
       minLength: 1
       "wso2/defaultValue": "${config.azurecontentsafety_endpoint}"
     azureContentSafetyKey:
