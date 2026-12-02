@@ -50,6 +50,13 @@ Feature: Semantic model routing with the gateway's Azure identity
     Then the response body should contain "coding-model"
     And the response body should not contain "default-model"
 
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
+      """
+      {"model":"original-model","messages":[{"role":"user","content":"please simulate error"}]}
+      """
+    Then the response body should contain "default-model"
+    And the response body should not contain "coding-model"
+
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
@@ -76,6 +83,59 @@ Feature: Semantic model routing with the gateway's Azure identity
       """
     Then the response body should contain "coding-model"
     And the response body should not contain "default-model"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # fault-injection forwards embedding calls to the deployment until a script answers them, so the
+  # utterances are embedded at build and only the prompt's call is refused.
+  Scenario: A provider that refuses the identity's token at request time sends the request to the default model
+    Given I generate a unique value from "smr-refused-token" and store it as "apiName"
+    And I generate a unique API version from "smr-refused-token" and store it as "apiVersion"
+    And I generate a unique API context from "/smr-refused-token" and store it as "apiContext"
+    And I resolve the "fault-injection" service URL at "/${CTX:apiName}" and store it as "faultUpstream"
+    When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}" with body:
+      """
+      {"forwardPort":3004,"steps":[]}
+      """
+    Then the response status code should be 200
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"semantic-model-routing","version":"v0","params":{"embeddingEndpoint":"${CTX:faultUpstream}/openai/deployments/text-embedding/embeddings?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"},"routes":[{"model":"coding-model","utterances":["write a python function"],"scorethreshold":0.9}],"defaultModel":"default-model","requestModel":{"location":"payload","identifier":"$.model"}}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
+      """
+      {"model":"original-model","messages":[{"role":"user","content":"write a python function"}]}
+      """
+    Then the response body should contain "coding-model"
+
+    When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}" with body:
+      """
+      {"forwardPort":3004,"steps":[{"status":401}]}
+      """
+    Then the response status code should be 200
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"model":"original-model","messages":[{"role":"user","content":"write a python function"}]}
+      """
+    Then the response status code should be 200
+    And the response body should contain "default-model"
+    And the response body should not contain "coding-model"
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"model":"original-model","messages":[{"role":"user","content":"write a python function"}]}
+      """
+    Then the response status code should be 200
+    And the response body should contain "coding-model"
+    When I send a "GET" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}"
+    Then the JSON response field "received" should be 2
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful

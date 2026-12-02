@@ -114,7 +114,11 @@ Feature: The gateway's lists of allowed authentication types and endpoints for e
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
     Examples:
-      | case                                                          | params                                                                                                                                                       |
-      | no azureAuth, so api-key                                      |                                                                                                                                                              |
-      | an identity that isn't on the list                            | "azureAuth":{"authenticationType":"container-apps"},                                                                                                         |
+      | case                                                          | params                                                                                                                                                      |
+      | no azureAuth, so api-key                                      |                                                                                                                                                             |
+      | an identity that isn't on the list                            | "azureAuth":{"authenticationType":"container-apps"},                                                                                                        |
       | an allowed identity sent to a resource that isn't on the list | "embeddingEndpoint":"http://testbench.:3004/openai/deployments/d/embeddings?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"}, |
+      | api-key named in azureAuth                                    | "azureAuth":{"authenticationType":"api-key"},                                                                                                               |
+      | an endpoint that isn't http or https                          | "embeddingEndpoint":"ftp://testbench:3004/openai/deployments/d/embeddings?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"},   |
+      | an endpoint whose host isn't ASCII                            | "embeddingEndpoint":"http://tëstbench:3004/openai/deployments/d/embeddings?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"},  |
+      | the listed host on https's default port                       | "embeddingEndpoint":"https://testbench/openai/deployments/d/embeddings?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"},      |
