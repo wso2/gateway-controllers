@@ -646,3 +646,204 @@ Feature: MCP proxies throttled by mcp-ratelimit
       # MRL #25: a "*" method rule with limit 2; tools/list twice, then prompts/list twice: all four
       # calls are allowed.
       | methods tools/list and prompts/list | methods | {"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}                                         | {"jsonrpc":"2.0","id":7,"method":"prompts/list","params":{}}                                         | mcp-methods-0-tools/list |
+
+  # ---- Who shares a counter ------------------------------------------------------------------
+  #
+  # A counter's key is the rule's own keyExtraction, else the global keyExtraction, else the
+  # route; the policy then adds the rule and the call's name. Two callers, alice and bob, differ
+  # only in their X-Client-Id header. Every limit in this section is 2 calls per 1h window. Each
+  # scenario waits for its route with a GET, which the policy never counts; the MCP server answers
+  # it with 405.
+
+  # Alice uses up the add rule's counter with two calls, and her third call is rejected. Without
+  # key extraction the key is the route, so bob shares alice's counter and his first call is
+  # rejected too. With a key on X-Client-Id each caller has a counter of its own, so bob starts from
+  # a full one.
+  Scenario Outline: Who shares a tool rule's counter depends on the key extraction (<case>)
+    Given I generate a unique resource name from "mcp-rl-keys" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-keys" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-keys" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-keys" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":<params>}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
+
+    When I set header "X-Client-Id" to "alice"
+    And I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 429
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the JSON response field "error.code" should be "-32000"
+    And the response header "X-RateLimit-Quota" should be "mcp-tools-0-add"
+
+    When I set header "X-Client-Id" to "bob"
+    And I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be <bob status>
+    And the response header "X-RateLimit-Remaining" should be "<bob remaining>"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+    Examples: key extractions
+      | case                 | params                                                                                                                    | bob status | bob remaining |
+      # MRL #28: no key extraction; after alice is rejected, bob's first call is rejected too.
+      # Differs from the sheet, which says two different clients: both callers come from the same
+      # test container and differ only in their X-Client-Id header, which no rule reads here, so the
+      # row does not show that callers from different addresses share the counter.
+      | no key extraction    | {"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]}                                                         | 429        | 0             |
+      # MRL #29: a global key extraction on X-Client-Id; after alice is rejected, bob starts from a
+      # full counter.
+      | a key on X-Client-Id | {"keyExtraction":[{"type":"header","key":"X-Client-Id"}],"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]} | 200        | 1             |
+
+  # MRL #30: a global key extraction on X-Client-Id, and an add rule with its own key extraction on
+  # X-Team. Alice and bob are both in team red. The add rule's own key replaces the global one, so
+  # add counts per team: bob's first add is rejected after alice's two, and a call from team blue
+  # starts from a full counter. The echo rule has no key of its own, so it uses the global one: bob's
+  # first echo starts from a full counter after alice's two.
+  Scenario: A rule's own key extraction replaces the global one for that rule only
+    Given I generate a unique resource name from "mcp-rl-own-key" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-own-key" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-own-key" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-own-key" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"keyExtraction":[{"type":"header","key":"X-Client-Id"}],"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}],"keyExtraction":[{"type":"header","key":"X-Team"}]},{"name":"echo","limits":[{"limit":2,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
+
+    When I set header "X-Client-Id" to "alice"
+    And I set header "X-Team" to "red"
+    And I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    # Same team, another caller: add's counter is the team's, so the global key is not used.
+    When I set header "X-Client-Id" to "bob"
+    And I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 429
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the JSON response field "error.code" should be "-32000"
+    And the response header "X-RateLimit-Quota" should be "mcp-tools-0-add"
+
+    When I set header "X-Client-Id" to "alice"
+    And I use the MCP Client to send "echo" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I use the MCP Client to send "echo" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    # echo's counter is per caller, so it does not use add's key.
+    When I set header "X-Client-Id" to "bob"
+    And I use the MCP Client to send "echo" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    # Another team: add's counter splits on X-Team, so its key is neither the route nor a constant.
+    When I set header "X-Team" to "blue"
+    And I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+  # MRL #32: two MCP proxies with the same rule on add. Using up the first API's limit leaves the
+  # second API's counter full. With the memory backend each route has its own limiter, so this holds
+  # whatever the counter's key is.
+  Scenario: Two MCP proxies with the same tool rule count calls separately
+    Given I generate a unique resource name from "mcp-rl-api-one" and store it as "mcpName1"
+    And I generate a unique value from "mcp-rl-api-one" and store it as "mcpDisplayName1"
+    And I generate a unique API version from "mcp-rl-api-one" and store it as "mcpVersion1"
+    And I generate a unique API context from "/mcp-rl-api-one" and store it as "mcpContext1"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName1}           |
+      | displayName       | ${CTX:mcpDisplayName1}    |
+      | version           | ${CTX:mcpVersion1}        |
+      | context           | ${CTX:mcpContext1}        |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    And I generate a unique resource name from "mcp-rl-api-two" and store it as "mcpName2"
+    And I generate a unique value from "mcp-rl-api-two" and store it as "mcpDisplayName2"
+    And I generate a unique API version from "mcp-rl-api-two" and store it as "mcpVersion2"
+    And I generate a unique API context from "/mcp-rl-api-two" and store it as "mcpContext2"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName2}           |
+      | displayName       | ${CTX:mcpDisplayName2}    |
+      | version           | ${CTX:mcpVersion2}        |
+      | context           | ${CTX:mcpContext2}        |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext1}/mcp" until status 405
+    And I send a "GET" request to "${CTX:mcpContext2}/mcp" until status 405
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext1}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext1}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext1}/mcp"
+    Then the response status code should be 429
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the JSON response field "error.code" should be "-32000"
+    And the response header "X-RateLimit-Quota" should be "mcp-tools-0-add"
+
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext2}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName1}"
+    Then the response should be successful
+    And I delete the MCP proxy "${CTX:mcpName2}"
+    Then the response should be successful
