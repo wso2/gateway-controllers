@@ -114,8 +114,9 @@ Feature: The gateway's lists of allowed authentication types and endpoints for t
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
     Examples:
-      | case                                                            | params                                                                                                                                                                        |
-      | no azureAuth, so api-key                                        |                                                                                                                                                                               |
-      | an identity that isn't on the list                              | "azureAuth":{"authenticationType":"container-apps"},                                                                                                                          |
-      | an allowed identity sent to a resource that isn't on the list   | "llmEndpoint":"http://testbench.:3008/openai-azure/openai/deployments/coding/chat/completions?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"}, |
-      | an allowed identity sent to the listed host on its default port | "llmEndpoint":"https://testbench/openai-azure/openai/deployments/coding/chat/completions?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"},      |
+      | case                                                                | params                                                                                                                                                                        |
+      | no azureAuth, so api-key                                            |                                                                                                                                                                               |
+      | an identity that isn't on the list                                  | "azureAuth":{"authenticationType":"container-apps"},                                                                                                                          |
+      | an allowed identity sent to a resource that isn't on the list       | "llmEndpoint":"http://testbench.:3008/openai-azure/openai/deployments/coding/chat/completions?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"}, |
+      | an allowed identity sent to the listed host on http's default port  | "llmEndpoint":"http://testbench/openai-azure/openai/deployments/coding/chat/completions?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"},       |
+      | an allowed identity sent to the listed host on https's default port | "llmEndpoint":"https://testbench/openai-azure/openai/deployments/coding/chat/completions?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"},      |
