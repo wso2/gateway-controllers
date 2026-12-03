@@ -20,14 +20,10 @@ Feature: MCP proxies throttled by mcp-ratelimit
   I want mcp-ratelimit to count calls per capability rather than per route
   So that one heavily used tool cannot exhaust the quota of every other one
 
-  # Both protocol eras are here, and deliberately so: this policy's whole behaviour should be
-  # readable in one place. A scenario whose steps say "declaring MCP version" sends a 2026-07-28
-  # request, which mirrors the method and capability name into headers; the others send
-  # handshake-era requests, which mirror nothing.
-  #
-  # The handshake-era scenarios run on gateways 1.1.0, 1.2.0 and latest: they build their upstream
-  # URL with ${CTX:gatewayMCPUpstreamPath}. The modern scenario needs the operation resolver, which
-  # no released 1.2.0 carries, so it starts with a gateway-version step and runs on latest only.
+  # Every scenario here sends handshake-era requests, which mirror nothing into headers, and builds
+  # its upstream URL with ${CTX:gatewayMCPUpstreamPath}, so the file runs on gateways 1.1.0, 1.2.0
+  # and latest. The scenarios that need a newer gateway, for a 2026-07-28 request or for an API's
+  # fault policies, are in mcp_ratelimit_latest_gateway.feature.
   #
   # A "# MRL #N" line above a scenario or an Examples row names the MRL sheet row it covers.
 
@@ -150,58 +146,6 @@ Feature: MCP proxies throttled by mcp-ratelimit
     When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
     Then the response should be successful
     And the JSON response field "result.content[0].text" should contain "The sum of 40 and 60 is 100."
-
-    When I clear all headers
-    And I authenticate using basic auth as "admin"
-    And I delete the MCP proxy "${CTX:mcpName}"
-    Then the response should be successful
-
-  # The limit is per capability, so the policy has to know which one was invoked before it can
-  # count. Counting is engine state carried across requests, which is why the third call is the
-  # assertion rather than the first.
-  # MRL #46 (plain Mcp-Name): a limited tool named in the mirrored headers is rejected past the limit.
-  Scenario: mcp-ratelimit counts a tool named by the mirrored header
-    Given the gateway version satisfies ">1.2.0"
-    And I generate a unique resource name from "mcp-rl-modern" and store it as "mcpName"
-    And I generate a unique value from "mcp-rl-modern" and store it as "mcpDisplayName"
-    And I generate a unique API version from "mcp-rl-modern" and store it as "mcpVersion"
-    And I generate a unique API context from "/mcp-rl-modern" and store it as "mcpContext"
-    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
-      | apiVersion        | ${CTX:gatewaySpecVersion} |
-      | name              | ${CTX:mcpName}            |
-      | displayName       | ${CTX:mcpDisplayName}     |
-      | version           | ${CTX:mcpVersion}         |
-      | context           | ${CTX:mcpContext}         |
-      | specVersion       | 2026-07-28                |
-      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
-      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"}]}]}}] |
-    Then the response should be successful
-
-    # The warm-up is an echo call, which no rule targets, so waiting for the route to come live
-    # does not spend the add quota the scenario is about to measure.
-    And I set header "Content-Type" to "application/json"
-    And I set header "Accept" to "application/json, text/event-stream"
-    And I set header "MCP-Protocol-Version" to "2026-07-28"
-    And I set header "Mcp-Method" to "tools/call"
-    And I set header "Mcp-Name" to "echo"
-    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
-      """
-      {"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"echo","arguments":{"message":"warmup"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"warmup","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}
-      """
-    And I clear all headers
-    And I authenticate using basic auth as "admin"
-
-    When I use the MCP Client to send a "tools/call" request for "add" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
-    Then the response should be successful
-    When I use the MCP Client to send a "tools/call" request for "add" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
-    Then the response should be successful
-    When I use the MCP Client to send a "tools/call" request for "add" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
-    Then the response status code should be 429
-
-    # A rule naming one tool must not count another, or the limit would be the route's rather
-    # than the capability's.
-    When I use the MCP Client to send a "tools/call" request for "echo" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
-    Then the response should be successful
 
     When I clear all headers
     And I authenticate using basic auth as "admin"

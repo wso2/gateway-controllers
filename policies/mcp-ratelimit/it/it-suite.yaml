@@ -42,11 +42,18 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      # No gateway tag: the one scenario that needs a gateway newer than 1.2.0 (a 2026-07-28 request)
-      # gates itself with "the gateway version satisfies".
+      # No gateway tag: every scenario sends handshake-era requests and runs on gateways 1.1.0, 1.2.0
+      # and latest.
       - name: mcp-ratelimit-policy
         features:
           - features/mcp_ratelimit.feature
+      # Gateway 1.2.0 refuses an MCP proxy with specVersion 2026-07-28, has no operation resolver,
+      # and neither runs an API's fault policies nor records a policy's fault in analytics; 1.1.0 is
+      # older still. So the 2026-07-28 and fault-policy scenarios need a newer gateway.
+      - name: mcp-ratelimit-latest-gateway
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_ratelimit_latest_gateway.feature
       # No gateway tag: the recorded 429 is the same on gateways 1.1.0, 1.2.0 and latest.
       - name: mcp-ratelimit
         features:
