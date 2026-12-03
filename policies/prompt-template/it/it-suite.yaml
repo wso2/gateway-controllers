@@ -51,3 +51,6 @@ blocks:
       - name: prompt-template-parameters
         features:
           - features/prompt_template_parameters.feature
+      - name: prompt-template-missing
+        features:
+          - features/prompt_template_missing.feature
