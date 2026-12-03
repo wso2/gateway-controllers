@@ -202,6 +202,95 @@ Feature: Model access control on header, query and resource-mapped locations
     When I delete the LLM provider template "${CTX:templateName}"
     Then the response should be successful
 
+  Scenario: Request-line edge cases, and fallbacks that cannot be written
+    When I reset the request
+    # Two models in one header, or a body model that is not a usable string next to a
+    # header model: rejected.
+    And I set header "X-Model" to "m-allowed, m-denied"
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"messages":[]}
+      """
+    Then the response should match the expected error response "model-access-control-invalid-model"
+    When I set header "X-Model" to "m-allowed"
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"model":1,"messages":[]}
+      """
+    Then the response should match the expected error response "model-access-control-invalid-model"
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"model":"   ","messages":[]}
+      """
+    Then the response should match the expected error response "model-access-control-invalid-model"
+
+    # A path under /v2/* with no query string has no model.
+    When I reset the request
+    And I send a "POST" request to "${CTX:providerContext}/v2/chat" with body:
+      """
+      {"messages":[]}
+      """
+    Then the response should match the expected error response "model-access-control-invalid-model"
+
+    # A long denied name falls back; analytics cut it at a character boundary.
+    When I send a "POST" request to "${CTX:providerContext}/v2/body" with body:
+      """
+      {"model":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé-long","messages":[{"role":"user","content":"long-name"}]}
+      """
+    Then the response status code should be 200
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/v2/body"
+    Then the JSON response field "body" should contain "m-fb"
+    And the JSON response field "body" should contain "long-name"
+
+    # A second provider on the same template: a mapping that inserts a capture group,
+    # the same mapping when the group is empty, and a fixed target with a comma, which
+    # a header cannot hold.
+    Given I generate a unique resource name from "mac-loc-provider-2" and store it as "provider2Name"
+    And I generate a unique value from "mac-loc-provider-2" and store it as "provider2DisplayName"
+    And I generate a unique API version from "mac-loc-provider-2" and store it as "provider2Version"
+    And I generate a unique API context from "/mac-loc-provider-2" and store it as "provider2Context"
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion          | ${CTX:gatewaySpecVersion}                   |
+      | name                | ${CTX:provider2Name}                        |
+      | displayName         | ${CTX:provider2DisplayName}                 |
+      | version             | ${CTX:provider2Version}                     |
+      | template            | ${CTX:templateName}                         |
+      | spec.context        | ${CTX:provider2Context}                     |
+      | spec.upstream.url   | ${CTX:captureUpstream}/${CTX:provider2Name} |
+      | accessControl.mode  | allow_all                                   |
+      | spec.globalPolicies | [{"name":"model-access-control","version":"v0","params":{"models":["m-allowed"],"fallback":{"mappings":[{"fromPattern":"x-(.*)","to":"$1"},{"fromPattern":"c-.*","to":"m-a,m-b"}]}}}] |
+    Then the response status code should be 201
+    When I set header "X-Model" to "x-m-allowed"
+    And I send a "POST" request to "${CTX:provider2Context}/chat/completions" until status 200 with body:
+      """
+      {"messages":[{"role":"user","content":"capture-group"}]}
+      """
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:provider2Name}/chat/completions"
+    Then the JSON response field "headers.X-Model[0]" should be "m-allowed"
+    And the JSON response field "body" should contain "capture-group"
+    When I set header "X-Model" to "x-"
+    And I send a "POST" request to "${CTX:provider2Context}/chat/completions" with body:
+      """
+      {"messages":[{"role":"user","content":"empty-group"}]}
+      """
+    Then the response should match the expected error response "model-access-control-configuration-error"
+    When I set header "X-Model" to "c-1"
+    And I send a "POST" request to "${CTX:provider2Context}/chat/completions" with body:
+      """
+      {"messages":[{"role":"user","content":"comma-target"}]}
+      """
+    Then the response should match the expected error response "model-access-control-configuration-error"
+    # Neither reached the provider.
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:provider2Name}/chat/completions"
+    Then the JSON response field "body" should contain "capture-group"
+
+    When I delete the LLM provider "${CTX:provider2Name}"
+    Then the response should be successful
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+    When I delete the LLM provider template "${CTX:templateName}"
+    Then the response should be successful
+
   Scenario: A nested body field and a path segment after a lookbehind
     When I generate a unique resource name from "mac-loc-nested" and store it as "nestedTemplateName"
     And I generate a unique value from "mac-loc-nested" and store it as "nestedTemplateDisplayName"

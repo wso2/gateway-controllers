@@ -345,15 +345,16 @@ func nonBlankString(raw any, field string) (string, error) {
 }
 
 // modelName reads a configured model name: listed, fallback or mapping target. It
-// must be valid UTF-8 without control characters, and at most maxModelLength
-// characters.
+// must be valid UTF-8 without control characters or U+FFFD, and at most
+// maxModelLength characters. These are the rules evaluate applies to a requested
+// model, so every configured name can be requested.
 func modelName(raw any, field string) (string, error) {
 	value, err := nonBlankString(raw, field)
 	if err != nil {
 		return "", err
 	}
-	if hasControl(value) || !utf8.ValidString(value) {
-		return "", fmt.Errorf("'%s' must be valid UTF-8 without control characters", field)
+	if hasControl(value) || !utf8.ValidString(value) || strings.ContainsRune(value, utf8.RuneError) {
+		return "", fmt.Errorf("'%s' must be valid UTF-8 without control characters or U+FFFD", field)
 	}
 	if tooLong(value) {
 		return "", fmt.Errorf("'%s' must be at most %d characters, got %d", field, maxModelLength, utf8.RuneCountInString(value))

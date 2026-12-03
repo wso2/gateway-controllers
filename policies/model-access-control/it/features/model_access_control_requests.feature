@@ -73,6 +73,7 @@ Feature: Model access control on request bodies
       | trailing data        | {"model":"gpt-4o"} {"model":"o1"}                |
       | top-level array      | [{"model":"gpt-4o"}]                             |
       | number out of range  | {"model":"gpt-4o","temperature":1e1000}          |
+      | control character    | {"model":"gpt\u0001-4o","messages":[]}           |
 
   Scenario: Encoded, mislabelled and binary bodies
     # Invalid UTF-8 and a byte order mark: rejected.
@@ -219,3 +220,8 @@ Feature: Model access control on request bodies
       | multipart without parts      | multipart/form-data; boundary=XB  | bm8gcGFydHMgaGVyZQ0K |
       | multipart bracket name       | multipart/form-data; boundary=XB  | LS1YQg0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJtb2RlbFtdIg0KDQpvdGhlcg0KLS1YQg0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJtb2RlbCINCg0Kd2hpc3Blci0xDQotLVhCLS0NCg== |
       | multipart transfer encoding  | multipart/form-data; boundary=XB  | LS1YQg0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJtb2RlbCINCkNvbnRlbnQtVHJhbnNmZXItRW5jb2Rpbmc6IGJhc2U2NA0KDQpkMmhwYzNCbGNpMHgNCi0tWEItLQ0K |
+      | multipart two model parts    | multipart/form-data; boundary=XB  | LS1YQg0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lPSJtb2RlbCINCg0Kd2hpc3Blci0xDQotLVhCDQpDb250ZW50LURpc3Bvc2l0aW9uOiBmb3JtLWRhdGE7IG5hbWU9Im1vZGVsIg0KDQpvdGhlcg0KLS1YQi0tDQo= |
+      | multipart with only the end  | multipart/form-data; boundary=XB  | LS1YQi0tDQo= |
+      | multipart RFC 2231 name      | multipart/form-data; boundary=XB  | LS1YQg0KQ29udGVudC1EaXNwb3NpdGlvbjogZm9ybS1kYXRhOyBuYW1lKj11dGYtOCcnbW9kZWwNCg0Kb3RoZXINCi0tWEItLQ0K |
+      | multipart attachment part    | multipart/form-data; boundary=XB  | LS1YQg0KQ29udGVudC1EaXNwb3NpdGlvbjogYXR0YWNobWVudDsgbmFtZT0ibW9kZWwiDQoNCm90aGVyDQotLVhCLS0NCg== |
+      | JSON in UTF-16               | application/json                  | /v8AewAiAG0AbwBkAGUAbAAiADoAIgBnAHAAdAAtADQAbwAiAH0= |

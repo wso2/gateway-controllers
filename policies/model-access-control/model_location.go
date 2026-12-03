@@ -683,13 +683,11 @@ func extractFromForm(kind formKind, boundary string, body []byte, key string) (s
 			if count > 1 {
 				return "", false, errAmbiguousModel
 			}
-			// The longest name evaluate accepts is maxModelLength characters of up to
-			// utf8.UTFMax bytes each; one byte more is enough for it to reject a value.
-			limit := utf8.UTFMax*maxModelLength + 1
-			value, err := io.ReadAll(io.LimitReader(part, int64(limit)))
-			if err != nil || len(value) >= limit {
-				// A truncated value must not be trimmed and checked: the upstream reads
-				// the whole field.
+			// The part is read whole, as the upstream reads it. It cannot be longer than
+			// the body, which is already in memory, so that is the bound. evaluate then
+			// applies the length limit to the trimmed value, as for a JSON body.
+			value, err := io.ReadAll(io.LimitReader(part, int64(len(body))))
+			if err != nil {
 				return "", false, errMalformedModel
 			}
 			model = string(value)

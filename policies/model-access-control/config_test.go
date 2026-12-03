@@ -86,6 +86,8 @@ func TestParseConfig_Errors(t *testing.T) {
 		"name over 1024 bytes":   {"models": []any{strings.Repeat("a", 1025)}},
 		"control character":      {"models": []any{"a\tb"}},
 		"invalid UTF-8":          {"models": []any{"a\xffb"}},
+		"U+FFFD in a name":       {"models": []any{"a\uFFFDb"}},
+		"U+FFFD in a fallback":   {"models": []any{"a"}, "fallback": map[string]any{"model": "\uFFFD"}},
 		"bad modelPatterns RE2":  {"models": []any{"a"}, "modelPatterns": []any{"("}},
 		"modelPatterns not list": {"models": []any{"a"}, "modelPatterns": "a.*"},
 		"51 modelPatterns":       {"models": []any{"a"}, "modelPatterns": models(51)},
@@ -210,6 +212,11 @@ func TestLimitsCountCharacters(t *testing.T) {
 		body:    "--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + name + "\r\n--B--\r\n",
 		headers: map[string][]string{"content-type": {"multipart/form-data; boundary=B"}}}
 	unchanged(t, run(p, multipart.context()))
+	// Spaces around a multipart value are trimmed before the limit applies, as in JSON.
+	padded := multipart
+	padded.body = strings.Replace(multipart.body, name, "  "+name+"  ", 1)
+	unchanged(t, run(p, padded.context()))
+	unchanged(t, run(p, openai(`{"model":"  `+name+`  "}`).context()))
 
 	for field, params := range map[string]map[string]any{
 		"models":        allowList(name + "é"),

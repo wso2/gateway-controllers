@@ -140,7 +140,7 @@ func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
 		t.Fatalf("locationFor = %+v, %v, want the new template", got, err)
 	}
 
-	// A store that changes during every load gives the last result, not cached.
+	// A store that changes during every load fails closed, and nothing is cached.
 	calls := 0
 	var churn func()
 	churn = func() {
@@ -150,8 +150,8 @@ func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
 	}
 	putTemplate(t, store.LazyResourceStore, "c", "c", openaiSpec)
 	store.during = churn
-	if got, err := r.locationFor("c", "/x"); err != nil || got.kind != locationPayload {
-		t.Fatalf("locationFor = %+v, %v", got, err)
+	if _, err := r.locationFor("c", "/x"); !errors.Is(err, errNoTemplate) {
+		t.Fatalf("err = %v, want errNoTemplate", err)
 	}
 	store.during = nil
 	if calls != 2*maxTemplateLoads {
@@ -162,6 +162,9 @@ func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
 	r.mu.RUnlock()
 	if cached {
 		t.Fatal("a result loaded while the store changed was cached")
+	}
+	if got, err := r.locationFor("c", "/x"); err != nil || got.kind != locationPayload {
+		t.Fatalf("after the store settles, locationFor = %+v, %v", got, err)
 	}
 }
 

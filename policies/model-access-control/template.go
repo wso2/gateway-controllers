@@ -105,10 +105,6 @@ func (r *templateResolver) locationFor(provider, resourcePath string) (modelLoca
 const maxTemplateLoads = 3
 
 func (r *templateResolver) template(provider string) (*providerTemplate, error) {
-	var (
-		tmpl *providerTemplate
-		err  error
-	)
 	for range maxTemplateLoads {
 		version := r.store.Version()
 		r.mu.RLock()
@@ -121,7 +117,7 @@ func (r *templateResolver) template(provider string) (*providerTemplate, error) 
 		// The mapping and the template are two lookups. A store change between them
 		// can pair a mapping with a template set that no longer has its template, so
 		// the result counts only when the version did not move while they ran.
-		tmpl, err = r.load(provider)
+		tmpl, err := r.load(provider)
 		if r.store.Version() != version {
 			continue
 		}
@@ -134,8 +130,9 @@ func (r *templateResolver) template(provider string) (*providerTemplate, error) 
 		r.mu.Unlock()
 		return tmpl, nil
 	}
-	// The store changed during every load: use the last result, but do not cache it.
-	return tmpl, err
+	// The store changed during every load, so the mapping and the template may come
+	// from different versions. Fail closed: the request gets a configuration error.
+	return nil, fmt.Errorf("%w: the template store changed during every lookup", errNoTemplate)
 }
 
 // load reads provider, then template handle, then template from the store and parses its
