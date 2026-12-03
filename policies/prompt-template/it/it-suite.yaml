@@ -57,3 +57,6 @@ blocks:
       - name: prompt-template-jsonpath
         features:
           - features/prompt_template_jsonpath.feature
+      - name: prompt-template-validation
+        features:
+          - features/prompt_template_validation.feature
