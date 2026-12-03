@@ -31,20 +31,24 @@ Feature: Prompt decorator configuration validation
   # example checks the path and the message together. Valid configurations of the same shape
   # deploy in prompt_decorator_text.feature and prompt_decorator_messages.feature.
   #
+  # The schema decides what is valid, even where the policy's code would accept more: a
+  # mixed-case role (PD10) and the config given as a JSON string (PD15) are refused. A malformed
+  # JSON string (PD16) is refused by the same type rule.
+  #
   # Not tested yet, waiting on the policy owner: whitespace-only text or content (PD06, PD11)
-  # deploys and then fails at runtime; a mixed-case role (PD10) and the config as a JSON string
-  # (PD15) are refused, though the scenarios expect them accepted; append "true" (PD14) is
-  # converted to a boolean and accepted; PD16 depends on PD15.
+  # deploys, and then every request to the API fails.
 
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  # PD03-PD05, PD06 and PD11 (empty), PD07-PD09, PD12, PD13, PD14 ("yes"): each example breaks
-  # one schema rule. The API is not created: the response is a 400 that names the parameter and
-  # the rule, and the API cannot be found afterwards.
-  # The role examples (PD09) check only the start of the message. The full message ends with the
-  # allowed roles in double quotes, and a step argument cannot contain double quotes.
+  # PD03-PD05, PD06 and PD11 (empty), PD07-PD10, PD12-PD16: each example breaks one schema rule.
+  # The API is not created: the response is a 400 that names the parameter and the rule, and the
+  # API cannot be found afterwards.
+  # The role examples (PD09, PD10) check only the start of the message. The full message ends
+  # with the allowed roles in double quotes, and a step argument cannot contain double quotes.
+  # append accepts only the exact strings "true" and "false" in place of a boolean (see the next
+  # scenario), so "yes" and "TRUE" are refused.
   Scenario Outline: Reject an invalid prompt decorator configuration (<case>)
     Given I generate a unique value from "pd-invalid-<key>" and store it as "apiName"
     And I generate a unique API version from "pd-invalid-<key>" and store it as "apiVersion"
@@ -79,3 +83,65 @@ Feature: Prompt decorator configuration validation
       | unknown field in a message  | extra-message-field | .promptDecoratorConfig.messages.0         | with message | Additional property name is not allowed          | {"promptDecoratorConfig":{"messages":[{"role":"system","content":"Be concise.","name":"x"}]}}           |
       | jsonPath not a string       | jsonpath-number     | .jsonPath                                 | with message | Invalid type. Expected: string, given: integer   | {"promptDecoratorConfig":{"text":"Be concise."},"jsonPath":123}                                         |
       | append not a boolean        | append-string       | .append                                   | with message | Invalid type. Expected: boolean, given: string   | {"promptDecoratorConfig":{"text":"Be concise."},"append":"yes"}                                         |
+      | append TRUE in capitals     | append-upper        | .append                                   | with message | Invalid type. Expected: boolean, given: string   | {"promptDecoratorConfig":{"text":"Be concise."},"append":"TRUE"}                                        |
+      | role System in mixed case   | role-mixed-case     | .promptDecoratorConfig.messages.0.role    | containing   | role must be one of the following:               | {"promptDecoratorConfig":{"messages":[{"role":"System","content":"Be concise."}]}}                      |
+      | config as a JSON string     | config-string       | .promptDecoratorConfig                    | with message | Invalid type. Expected: object, given: string    | {"promptDecoratorConfig":"{\"text\":\"Be concise.\"}"}                                                  |
+      | config as malformed JSON    | config-bad-json     | .promptDecoratorConfig                    | with message | Invalid type. Expected: object, given: string    | {"promptDecoratorConfig":"{\"text\":"}                                                                  |
+
+  # PD14: append also accepts the strings "true" and "false", which the gateway converts to
+  # booleans before checking the schema. Each string is deployed and a request is sent: the text
+  # goes after the prompt for "true" and before it for "false", the same as the boolean values
+  # in prompt_decorator_text.feature. Gateway 1.1.0 does not convert these strings and refuses
+  # them (next scenario), so this runs from 1.2.0.
+  Scenario Outline: Accept append given as a string (<case>)
+    Given the gateway version satisfies ">=1.2.0"
+    And I generate a unique value from "pd-append-<key>" and store it as "apiName"
+    And I generate a unique API version from "pd-append-<key>" and store it as "apiVersion"
+    And I generate a unique API context from "/pd-append-<key>" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"prompt-decorator","version":"v1","params":{"promptDecoratorConfig":{"text":"Be concise."},"jsonPath":"$.messages[0].content","append":"<append>"}}]},{"method":"GET","path":"/health"}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
+      """
+      {"messages":[{"role":"user","content":"Name a fruit."}]}
+      """
+    Then the response should be valid JSON
+    And the JSON response field "json.messages[0].content" should be "<content>"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+    Examples:
+      | case         | key          | append | content                   |
+      | string true  | string-true  | true   | Name a fruit. Be concise. |
+      | string false | string-false | false  | Be concise. Name a fruit. |
+
+  # PD14 on gateway 1.1.0: there the string "true" is not converted, so it is refused like any
+  # other string.
+  Scenario: Reject append given as the string "true" before gateway 1.2.0
+    Given the gateway version satisfies "<1.2.0"
+    And I generate a unique value from "pd-append-old" and store it as "apiName"
+    And I generate a unique API version from "pd-append-old" and store it as "apiVersion"
+    And I generate a unique API context from "/pd-append-old" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"prompt-decorator","version":"v1","params":{"promptDecoratorConfig":{"text":"Be concise."},"append":"true"}}]}] |
+    Then the response status code should be 400
+    And the response should list a validation error for field "spec.operations[0].policies[0].params.append" with message "Invalid type. Expected: boolean, given: string"
+
+    When I get the API "${CTX:apiName}"
+    Then the response status code should be 404
