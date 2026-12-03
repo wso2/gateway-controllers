@@ -20,6 +20,7 @@ package modelaccesscontrol
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -50,14 +51,24 @@ func TestTemplateResolver_Errors(t *testing.T) {
 		"bad-regex":        spec(loc("pathParam", "model/(")),
 		"bad-mapping":      spec(loc("payload", "$.model"), mapping("/x", loc("header", "bad header"))),
 	})
-	_ = store.StoreResource(&policy.LazyResource{ID: "no-handle", ResourceType: resourceTypeProviderTemplateMapping,
-		Resource: map[string]any{"provider_name": "no-handle"}})
-	_ = store.StoreResource(&policy.LazyResource{ID: "no-template", ResourceType: resourceTypeProviderTemplateMapping,
-		Resource: map[string]any{"template_handle": "missing"}})
+	for _, r := range []*policy.LazyResource{
+		{ID: "no-handle", ResourceType: resourceTypeProviderTemplateMapping, Resource: map[string]any{"provider_name": "no-handle"}},
+		{ID: "no-template", ResourceType: resourceTypeProviderTemplateMapping, Resource: map[string]any{"template_handle": "missing"}},
+	} {
+		if err := store.StoreResource(r); err != nil {
+			t.Fatalf("store %s: %v", r.ID, err)
+		}
+	}
 	r := newTemplateResolver(store)
 	for _, provider := range []string{"", "unknown", "no-handle", "no-template", "no-request-model", "bad-location", "bad-regex", "bad-mapping"} {
 		if _, err := r.locationFor(provider, "/chat/completions"); err == nil {
 			t.Errorf("provider %q: want an error", provider)
+		}
+	}
+	// Each fixture fails at the stage it is meant for.
+	for provider, want := range map[string]string{"no-handle": "no template handle", "no-template": `template "missing" is not loaded`} {
+		if _, err := r.locationFor(provider, "/chat/completions"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("provider %q: err = %v, want %q", provider, err, want)
 		}
 	}
 	if _, err := r.locationFor("unknown", "/"); !errors.Is(err, errNoTemplate) {
@@ -102,17 +113,55 @@ func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
 		t.Fatalf("after a template change, kind = %q, want pathParam", got.kind)
 	}
 
-	// A change made while the lookups run is picked up on the next request, because
-	// the version is read before them.
+	// A change made while the lookups run makes the same request load again, and the
+	// result is cached.
 	putTemplate(t, store.LazyResourceStore, "p", "p", headerSpec)
 	store.during = func() { putTemplate(t, store.LazyResourceStore, "p", "p", openaiSpec) }
 	before := store.lookups
-	_, _ = r.locationFor("p", "/x")
-	if got, _ := r.locationFor("p", "/x"); got.kind != locationPayload {
-		t.Fatalf("kind = %q, want the template stored during the lookups", got.kind)
+	for range 2 {
+		if got, err := r.locationFor("p", "/x"); err != nil || got.kind != locationPayload {
+			t.Fatalf("locationFor = %+v, %v, want the template stored during the lookups", got, err)
+		}
 	}
 	if store.lookups-before != 4 {
-		t.Fatalf("lookups = %d, want 4: the entry loaded during a change must be read again", store.lookups-before)
+		t.Fatalf("lookups = %d, want 4: one load during the change, one again, then cached", store.lookups-before)
+	}
+
+	// A redeploy that moves the provider to a new template and removes the old one
+	// between the two lookups does not fail the request.
+	putTemplate(t, store.LazyResourceStore, "q", "old", headerSpec)
+	store.during = func() { // before the mapping lookup: arm the change for the next one
+		store.during = func() {
+			_ = store.RemoveResource("old")
+			putTemplate(t, store.LazyResourceStore, "q", "new", bedrockSpec)
+		}
+	}
+	if got, err := r.locationFor("q", "/model/x/converse"); err != nil || got.kind != locationPath {
+		t.Fatalf("locationFor = %+v, %v, want the new template", got, err)
+	}
+
+	// A store that changes during every load gives the last result, not cached.
+	calls := 0
+	var churn func()
+	churn = func() {
+		calls++
+		putTemplate(t, store.LazyResourceStore, "c", "c", openaiSpec)
+		store.during = churn
+	}
+	putTemplate(t, store.LazyResourceStore, "c", "c", openaiSpec)
+	store.during = churn
+	if got, err := r.locationFor("c", "/x"); err != nil || got.kind != locationPayload {
+		t.Fatalf("locationFor = %+v, %v", got, err)
+	}
+	store.during = nil
+	if calls != 2*maxTemplateLoads {
+		t.Fatalf("hook calls = %d, want %d (two lookups per load)", calls, 2*maxTemplateLoads)
+	}
+	r.mu.RLock()
+	_, cached := r.cache["c"]
+	r.mu.RUnlock()
+	if cached {
+		t.Fatal("a result loaded while the store changed was cached")
 	}
 }
 

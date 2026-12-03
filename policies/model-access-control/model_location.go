@@ -302,7 +302,10 @@ func (l modelLocation) rewriteRequestLine(rawPath string, contextLength int, mod
 		if match.count != 1 {
 			return nil, nil, errAmbiguousModel
 		}
-		updated := rawPath[:match.start] + url.QueryEscape(model) + rawPath[match.end:]
+		// QueryEscape writes a space as '+', which query parsers read differently (see
+		// extractFromRequestLine); '%20' reads as a space everywhere. A '+' is "%2B".
+		escaped := strings.ReplaceAll(url.QueryEscape(model), "+", "%20")
+		updated := rawPath[:match.start] + escaped + rawPath[match.end:]
 		return nil, &updated, nil
 	case locationPath:
 		updated, err := l.rewritePath(rawPath[contextLength:], model)
@@ -680,9 +683,11 @@ func extractFromForm(kind formKind, boundary string, body []byte, key string) (s
 			if count > 1 {
 				return "", false, errAmbiguousModel
 			}
-			// One byte over the limit is enough for evaluate to reject it as too long.
-			value, err := io.ReadAll(io.LimitReader(part, maxModelLength+1))
-			if err != nil || len(value) > maxModelLength {
+			// The longest name evaluate accepts is maxModelLength characters of up to
+			// utf8.UTFMax bytes each; one byte more is enough for it to reject a value.
+			limit := utf8.UTFMax*maxModelLength + 1
+			value, err := io.ReadAll(io.LimitReader(part, int64(limit)))
+			if err != nil || len(value) >= limit {
 				// A truncated value must not be trimmed and checked: the upstream reads
 				// the whole field.
 				return "", false, errMalformedModel
@@ -722,8 +727,9 @@ func partName(part *multipart.Part) (string, error) {
 }
 
 // rewriteForm replaces the model field of a form body. A URL-encoded body changes
-// only the value's bytes; a multipart body is written again with the same boundary,
-// every other part copied byte for byte.
+// only the value's bytes. A multipart body is written again with the same boundary,
+// through the parser that read the model: the data of every other part is copied byte
+// for byte, and part headers are written in canonical form and sorted order.
 func rewriteForm(kind formKind, boundary string, body []byte, key, model string) ([]byte, error) {
 	switch kind {
 	case formURLEncoded:

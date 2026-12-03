@@ -37,7 +37,7 @@ parameters:
       title: Model Patterns
       type: array
       x-wso2-policy-advanced-param: true
-      description: More models, as regular expressions that match the whole name. Matching ignores case.
+      description: More models, as regular expressions that match the whole name. Ignores case; (?-i) makes a pattern case-sensitive.
       maxItems: 50
       items:
         type: string
@@ -81,7 +81,7 @@ parameters:
               fromPattern:
                 title: From Pattern
                 type: string
-                description: Regular expression that must match the whole denied model. Case-sensitive.
+                description: Regular expression that must match the whole denied model. Case-sensitive; (?i) ignores case.
                 minLength: 1
                 maxLength: 512
               to:

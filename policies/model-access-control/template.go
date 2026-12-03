@@ -101,26 +101,41 @@ func (r *templateResolver) locationFor(provider, resourcePath string) (modelLoca
 	return tmpl.locationFor(resourcePath)
 }
 
-func (r *templateResolver) template(provider string) (*providerTemplate, error) {
-	// The version is read before the lookups, so a change made while they run gives a
-	// rebuild on the next request rather than a stale entry.
-	version := r.store.Version()
-	r.mu.RLock()
-	cached := r.cache[provider]
-	r.mu.RUnlock()
-	if cached != nil && cached.version == version {
-		return cached, nil
-	}
+// maxTemplateLoads bounds the loads of one request while the store keeps changing.
+const maxTemplateLoads = 3
 
-	tmpl, err := r.load(provider)
-	if err != nil {
-		return nil, err
+func (r *templateResolver) template(provider string) (*providerTemplate, error) {
+	var (
+		tmpl *providerTemplate
+		err  error
+	)
+	for range maxTemplateLoads {
+		version := r.store.Version()
+		r.mu.RLock()
+		cached := r.cache[provider]
+		r.mu.RUnlock()
+		if cached != nil && cached.version == version {
+			return cached, nil
+		}
+
+		// The mapping and the template are two lookups. A store change between them
+		// can pair a mapping with a template set that no longer has its template, so
+		// the result counts only when the version did not move while they ran.
+		tmpl, err = r.load(provider)
+		if r.store.Version() != version {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		tmpl.version = version
+		r.mu.Lock()
+		r.cache[provider] = tmpl
+		r.mu.Unlock()
+		return tmpl, nil
 	}
-	tmpl.version = version
-	r.mu.Lock()
-	r.cache[provider] = tmpl
-	r.mu.Unlock()
-	return tmpl, nil
+	// The store changed during every load: use the last result, but do not cache it.
+	return tmpl, err
 }
 
 // load reads provider, then template handle, then template from the store and parses its

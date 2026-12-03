@@ -103,7 +103,6 @@ func TestParseConfig_Errors(t *testing.T) {
 		"to with unknown name":   {"models": []any{"a"}, "fallback": mappings("x-(.*)", "y-${v}")},
 		"to with empty ${}":      {"models": []any{"a"}, "fallback": mappings("x-(.*)", "y-${}")},
 		"to unterminated ${":     {"models": []any{"a"}, "fallback": mappings("x-(.*)", "y-${1")},
-		"to only references":     {"models": []any{"a"}, "fallback": mappings("(.*)", "$1")},
 	}
 	for name, params := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -125,10 +124,19 @@ func TestParseConfig_ValidCaptureReferences(t *testing.T) {
 			t.Errorf("to %q: %v", to, err)
 		}
 	}
-	// A reference-only target is fine when the pattern cannot match an empty name.
-	if _, err := parseConfig(map[string]any{"models": []any{"a"}, "fallback": mappings("x-(.+)", "$1")}); err != nil {
-		t.Error(err)
+	// A target made only of references is accepted, also when the expression can
+	// match an empty name: the policy never resolves one (only non-blank models), and
+	// a capture that is empty for a real model is a 500 at request time.
+	for _, fromPattern := range []string{"x-(.+)", "(.*)", "(?:x-(.+)|)"} {
+		if _, err := parseConfig(map[string]any{"models": []any{"a"}, "fallback": mappings(fromPattern, "$1")}); err != nil {
+			t.Errorf("fromPattern %q: %v", fromPattern, err)
+		}
 	}
+	p := mustPolicy(t, with(allowList("good"), "fallback", mappings("(?:x-(.*)|)", "$1")))
+	if mods := forwarded(t, run(p, openai(`{"model":"x-good"}`).context())); string(mods.Body) != `{"model":"good"}` {
+		t.Errorf("body = %s", mods.Body)
+	}
+	rejected(t, run(p, openai(`{"model":"x-"}`).context()), 500)
 }
 
 func TestAccessRule(t *testing.T) {
@@ -189,4 +197,30 @@ func TestFallbackResolve(t *testing.T) {
 	if got := none.resolve("x"); got.found {
 		t.Errorf("nil fallback resolved %+v", got)
 	}
+}
+
+// Length limits count characters, as the schema's maxLength does, so a setting the
+// gateway accepts is never refused when the policy is built (and requests match).
+func TestLimitsCountCharacters(t *testing.T) {
+	name := strings.Repeat("é", maxModelLength) // 2048 bytes
+	pattern := strings.Repeat("é", maxPatternLength)
+	p := mustPolicy(t, with(allowList(name), "modelPatterns", []any{pattern}))
+	unchanged(t, run(p, openai(`{"model":"`+name+`"}`).context()))
+	multipart := req{provider: "openai", path: "/ctx/audio/transcriptions",
+		body:    "--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + name + "\r\n--B--\r\n",
+		headers: map[string][]string{"content-type": {"multipart/form-data; boundary=B"}}}
+	unchanged(t, run(p, multipart.context()))
+
+	for field, params := range map[string]map[string]any{
+		"models":        allowList(name + "é"),
+		"modelPatterns": with(allowList("a"), "modelPatterns", []any{pattern + "é"}),
+		"fallback":      with(allowList("a"), "fallback", map[string]any{"model": name + "é"}),
+	} {
+		if _, err := parseConfig(params); err == nil || !strings.Contains(err.Error(), "characters") {
+			t.Errorf("%s: err = %v, want a length error in characters", field, err)
+		}
+	}
+	rejectedAt(t, run(p, openai(`{"model":"`+name+`é"}`).context()), locationPayload)
+	multipart.body = strings.Replace(multipart.body, name, name+"é", 1)
+	rejectedAt(t, run(p, multipart.context()), locationPayload)
 }

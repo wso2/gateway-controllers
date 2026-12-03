@@ -88,9 +88,15 @@ var (
 // maxLoggedModelLength bounds client-supplied model names in logs and analytics.
 const maxLoggedModelLength = 128
 
-// maxModelLength bounds a model name. Real model IDs, Bedrock ARNs included, are far
-// shorter; a longer requested model is rejected as invalid.
+// maxModelLength bounds a model name, in characters as the schema's maxLength counts
+// them. Real model IDs, Bedrock ARNs included, are far shorter; a longer requested
+// model is rejected as invalid.
 const maxModelLength = 1024
+
+// tooLong reports whether a model name has more than maxModelLength characters.
+func tooLong(model string) bool {
+	return utf8.RuneCountInString(model) > maxModelLength
+}
 
 // Causes of a configuration fault, logged at ERROR once per route, cause and provider.
 const (
@@ -387,8 +393,8 @@ func (p *Policy) evaluate(req request, kind locationKind, rawRequested string) (
 	requested := strings.TrimSpace(rawRequested)
 	out := outcome{requested: requested, effective: requested}
 
-	if len(requested) > maxModelLength {
-		return out, p.invalidModel(req, kind, fmt.Sprintf("the requested model is longer than %d bytes", maxModelLength))
+	if tooLong(requested) {
+		return out, p.invalidModel(req, kind, fmt.Sprintf("the requested model is longer than %d characters", maxModelLength))
 	}
 	// No model name holds a control character or invalid UTF-8 (which a JSON decoder
 	// turns into U+FFFD). Such a name is not on any list, so a deny rule would let it
@@ -504,16 +510,21 @@ func (p *Policy) configurationError(req request, cause string, out outcome, desc
 }
 
 // decide publishes the per-request result for later policies and returns its
-// analytics metadata, with client-supplied names cut to maxLoggedModelLength.
+// analytics metadata, with client-supplied names cut to maxLoggedModelLength. Only a
+// forwarded request has an effective model.
 func decide(meta map[string]any, out outcome, decision string) map[string]any {
+	effective := ""
+	if decision == decisionPermitted || decision == decisionMapped {
+		effective = out.effective
+	}
 	meta[MetadataRequestedModel] = out.requested
-	meta[MetadataEffectiveModel] = out.effective
+	meta[MetadataEffectiveModel] = effective
 	meta[MetadataDecision] = decision
 	meta[MetadataMappingMatched] = out.fromMapping
 	return map[string]any{
 		analyticsDecision:       decision,
 		analyticsRequestedModel: bound(out.requested),
-		analyticsEffectiveModel: bound(out.effective),
+		analyticsEffectiveModel: bound(effective),
 		analyticsMappingMatched: out.fromMapping,
 	}
 }

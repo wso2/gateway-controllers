@@ -33,12 +33,16 @@ func FuzzForwardedModelIsPermitted(f *testing.F) {
 	for _, seed := range []string{
 		`{"model":"gpt-4o"}`, `{"model":"o1"}`, `{"model":"GPT-4O "}`, `{"model":"gpt-4o","model":"o1"}`,
 		`{"model":null}`, `{"Model":"o1","model":"gpt-4o"}`, "{\"model\":\"gpt\\u002d4o\"}", `[]`, `{}`,
-		"\xef\xbb\xbf{\"model\":\"o1\"}", `{"model":"gpt-4o"} x`,
+		"\xef\xbb\xbf{\"model\":\"o1\"}", `{"model":"gpt-4o"} x`, `{"model":"fb"}`, `{"model":" FB"}`,
 	} {
 		f.Add(seed)
 	}
 	reject := mustPolicyF(f, allowList("gpt-4o"))
 	fallback := mustPolicyF(f, with(allowList("gpt-4o", "fb"), "fallback", map[string]any{"model": "fb"}))
+	permitted := map[*Policy]map[string]bool{
+		reject:   {"gpt-4o": true},
+		fallback: {"gpt-4o": true, "fb": true},
+	}
 	f.Fuzz(func(t *testing.T, body string) {
 		for _, p := range []*Policy{reject, fallback} {
 			r := openai(body)
@@ -57,8 +61,8 @@ func FuzzForwardedModelIsPermitted(f *testing.F) {
 			}
 			model, _ := payload["model"].(string)
 			model = strings.ToLower(strings.TrimSpace(model))
-			if model != "gpt-4o" && model != "fb" {
-				t.Fatalf("forwarded model %q from body %q", model, body)
+			if !permitted[p][model] {
+				t.Fatalf("forwarded model %q from body %q, want one of %v", model, body, permitted[p])
 			}
 		}
 	})
@@ -88,7 +92,7 @@ func FuzzReadModel(f *testing.F) {
 }
 
 // FuzzJSONRewrite checks that a splice changes only the model: the result parses, has
-// the new model, and every other member is unchanged.
+// the new model, and every byte outside the model value is unchanged.
 func FuzzJSONRewrite(f *testing.F) {
 	f.Add(`{"model":"a","x":[1,{"model":"b"}],"y":"<&>"}`, "fb")
 	f.Add(`{ "model" : "a" }`, `q"uote\`)
@@ -114,10 +118,20 @@ func FuzzJSONRewrite(f *testing.F) {
 		if after["model"] != want {
 			t.Fatalf("model = %v, want %q", after["model"], want)
 		}
-		delete(before, "model")
-		delete(after, "model")
-		if string(mustJSON(before)) != string(mustJSON(after)) {
-			t.Fatalf("other members changed: %q -> %q", body, out)
+
+		// The replaced range is exactly the old model value, and only it changed.
+		var old any
+		if err := json.Unmarshal([]byte(body[value.start:value.end]), &old); err != nil || old != before["model"] {
+			t.Fatalf("replaced range %q is not the model value %v", body[value.start:value.end], before["model"])
+		}
+		suffix := len(body) - value.end
+		if len(out) < value.start+suffix || string(out[:value.start]) != body[:value.start] ||
+			string(out[len(out)-suffix:]) != body[value.end:] {
+			t.Fatalf("bytes outside the model changed: %q -> %q", body, out)
+		}
+		var inserted string
+		if err := json.Unmarshal(out[value.start:len(out)-suffix], &inserted); err != nil || inserted != want {
+			t.Fatalf("inserted value %q, want %q", out[value.start:len(out)-suffix], want)
 		}
 	})
 }

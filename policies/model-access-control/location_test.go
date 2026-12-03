@@ -255,6 +255,15 @@ func TestHeaderAndQueryLocations(t *testing.T) {
 		}
 	}
 	rejectedAt(t, run(p, custom("/ctx/v2/chat?model=a", nil, `{"model":"b"}`).context()), locationPayload)
+
+	// A fallback with a space or a '+' is written so that every query parser reads it
+	// the same way, and this policy reads it back.
+	spaced := mustPolicy(t, with(allowList("m 1+2"), "fallback", map[string]any{"model": "m 1+2"}))
+	mods = forwarded(t, run(spaced, custom("/ctx/v2/chat?model=b", nil, "").context()))
+	if got := pathOf(t, mods); got != "/ctx/v2/chat?model=m%201%2B2" {
+		t.Errorf("query rewrite = %s", got)
+	}
+	unchanged(t, run(spaced, custom(pathOf(t, mods), nil, "").context()))
 }
 
 // Requests without a model at a header, query or path location (test plan R1 and

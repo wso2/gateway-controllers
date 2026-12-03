@@ -40,11 +40,26 @@ func TestMode(t *testing.T) {
 	}
 }
 
+// GetPolicy reads templates from the policy engine's store: a template stored only
+// there is found at request time.
 func TestGetPolicy_UsesTheEngineStore(t *testing.T) {
+	const provider, handle = "engine-store-test-provider", "engine-store-test-template"
+	engine := policy.GetLazyResourceStoreInstance()
+	putTemplate(t, engine, provider, handle, headerSpec)
+	t.Cleanup(func() {
+		_ = engine.RemoveResource(provider)
+		_ = engine.RemoveResource(handle)
+	})
+
 	p, err := GetPolicy(policy.PolicyMetadata{RouteName: "r"}, allowList("a"))
 	if err != nil || p == nil {
 		t.Fatalf("GetPolicy = %v, %v", p, err)
 	}
+	rp := p.(policy.RequestPolicy)
+	r := req{provider: provider, path: "/ctx/v1", headers: map[string][]string{"x-model": {"a"}}}
+	unchanged(t, rp.OnRequestBody(context.Background(), r.context(), nil))
+	r.headers = map[string][]string{"x-model": {"b"}}
+	rejected(t, rp.OnRequestBody(context.Background(), r.context(), nil), 404)
 }
 
 // Metadata and analytics for every decision (design 8).
@@ -85,11 +100,23 @@ func TestMetadataAndAnalytics(t *testing.T) {
 			t.Errorf("%s: analytics = %v", tc.body, analytics)
 		}
 	}
+	// A rejected request keeps the requested model for diagnostics, but has no
+	// effective model: nothing is forwarded.
 	deny := mustPolicy(t, allowList("a"))
 	ctx := openai(`{"model":"b"}`).context()
 	resp := rejected(t, run(deny, ctx), 404)
-	if resp.AnalyticsMetadata[analyticsDecision] != decisionDenied || ctx.Metadata[MetadataRequestedModel] != "b" {
+	if resp.AnalyticsMetadata[analyticsDecision] != decisionDenied || ctx.Metadata[MetadataRequestedModel] != "b" ||
+		ctx.Metadata[MetadataEffectiveModel] != "" || resp.AnalyticsMetadata[analyticsEffectiveModel] != "" {
 		t.Errorf("denied: analytics %v metadata %v", resp.AnalyticsMetadata, ctx.Metadata)
+	}
+	// A fallback that cannot be written (a comma in a header model) is a 500 with no
+	// effective model either.
+	header := mustPolicy(t, with(allowList("a", "b,c"), "fallback", map[string]any{"model": "b,c"}))
+	ctx = req{provider: "custom", path: "/ctx/v1", headers: map[string][]string{"x-model": {"z"}}}.context()
+	resp = rejected(t, run(header, ctx), 500)
+	if resp.AnalyticsMetadata[analyticsDecision] != decisionError || ctx.Metadata[MetadataRequestedModel] != "z" ||
+		ctx.Metadata[MetadataEffectiveModel] != "" || resp.AnalyticsMetadata[analyticsEffectiveModel] != "" {
+		t.Errorf("rewrite error: analytics %v metadata %v", resp.AnalyticsMetadata, ctx.Metadata)
 	}
 	// Client bodies never name a model.
 	for _, body := range [][]byte{bodyModelNotFound, bodyInvalidModel, bodyConfigurationError} {

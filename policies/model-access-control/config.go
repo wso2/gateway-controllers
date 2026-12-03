@@ -260,9 +260,10 @@ func parseMappings(raw any) ([]patternMapping, error) {
 // silently widen an allow list; the non-capturing group keeps an alternation inside
 // the expression from escaping them.
 func compileFullMatch(flags, pattern, field string) (*regexp.Regexp, error) {
-	// The limit applies to the pattern as configured, not to the flags added to it.
-	if len(pattern) > maxPatternLength {
-		return nil, fmt.Errorf("'%s' must be at most %d characters, got %d", field, maxPatternLength, len(pattern))
+	// The limit applies to the pattern as configured, not to the flags added to it, and
+	// counts characters as the schema's maxLength does.
+	if n := utf8.RuneCountInString(pattern); n > maxPatternLength {
+		return nil, fmt.Errorf("'%s' must be at most %d characters, got %d", field, maxPatternLength, n)
 	}
 	re, err := regexp.Compile(`^(?:` + flags + pattern + `)$`)
 	if err != nil {
@@ -276,20 +277,17 @@ func compileFullMatch(flags, pattern, field string) (*regexp.Regexp, error) {
 // which is empty for a lone '$'.
 var captureRef = regexp.MustCompile(`\$(\$|\{[^}]*\}?|[\p{L}\p{Nd}_]*)`)
 
-// validateExpansion rejects a replacement that could expand to an unusable model:
-// a reference to a capture group the expression does not define (Go expands it to
-// an empty string), an empty or unterminated ${}, or a replacement made only of
-// capture references that can all be empty. dynamic reports whether the replacement
-// inserts any capture group.
+// validateExpansion rejects a replacement that refers to a capture group the
+// expression does not define (Go expands it to an empty string), or that has an empty
+// or unterminated ${}. dynamic reports whether the replacement inserts any capture
+// group. A capture that is empty for a given model (x-(.*) on "x-") is caught at
+// request time as a configuration error.
 func validateExpansion(re *regexp.Regexp, replacement, field string) (dynamic bool, err error) {
-	// Any text outside the references other than ASCII white space is literal.
-	literal := strings.Trim(captureRef.ReplaceAllString(replacement, ""), " \t\n\v\f\r") != ""
 	for _, match := range captureRef.FindAllStringSubmatch(replacement, -1) {
 		ref := match[1]
 		switch {
 		case ref == "" || ref == "$":
 			// "$$" and a lone '$' are kept literally by regexp.Expand.
-			literal = true
 			continue
 		case ref[0] == '{':
 			if !strings.HasSuffix(ref, "}") {
@@ -305,12 +303,6 @@ func validateExpansion(re *regexp.Regexp, replacement, field string) (dynamic bo
 		} else if index < 0 && re.SubexpIndex(ref) < 0 {
 			return false, fmt.Errorf("'%s' references capture group '%s', which the expression does not define", field, ref)
 		}
-	}
-
-	// A replacement of references only is accepted when the expression cannot match
-	// an empty name for them; anything else is caught at request time as a configuration error.
-	if !literal && re.MatchString("") {
-		return false, fmt.Errorf("'%s' can expand to an empty model name", field)
 	}
 	return dynamic, nil
 }
@@ -353,7 +345,8 @@ func nonBlankString(raw any, field string) (string, error) {
 }
 
 // modelName reads a configured model name: listed, fallback or mapping target. It
-// must be valid UTF-8 without control characters, and at most maxModelLength bytes.
+// must be valid UTF-8 without control characters, and at most maxModelLength
+// characters.
 func modelName(raw any, field string) (string, error) {
 	value, err := nonBlankString(raw, field)
 	if err != nil {
@@ -362,8 +355,8 @@ func modelName(raw any, field string) (string, error) {
 	if hasControl(value) || !utf8.ValidString(value) {
 		return "", fmt.Errorf("'%s' must be valid UTF-8 without control characters", field)
 	}
-	if len(value) > maxModelLength {
-		return "", fmt.Errorf("'%s' must be at most %d bytes, got %d", field, maxModelLength, len(value))
+	if tooLong(value) {
+		return "", fmt.Errorf("'%s' must be at most %d characters, got %d", field, maxModelLength, utf8.RuneCountInString(value))
 	}
 	return value, nil
 }
@@ -431,7 +424,7 @@ func (f *fallbackConfig) resolve(trimmed string) fallbackResult {
 			continue
 		}
 		expanded := strings.TrimSpace(string(pm.re.ExpandString(nil, pm.to, trimmed, idx)))
-		if expanded == "" || hasControl(expanded) || len(expanded) > maxModelLength {
+		if expanded == "" || hasControl(expanded) || tooLong(expanded) {
 			return fallbackResult{found: true, fromMapping: true, unusable: true}
 		}
 		return fallbackResult{model: expanded, found: true, fromMapping: true, dynamic: pm.dynamic}

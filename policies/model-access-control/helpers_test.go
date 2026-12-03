@@ -191,7 +191,7 @@ func rejected(t *testing.T, action policy.RequestAction, status int) policy.Imme
 		t.Fatalf("action = %T %+v, want a %d response", action, action, status)
 	}
 	if resp.StatusCode != status {
-		t.Fatalf("status = %d (%s), want %d", resp.StatusCode, resp.Fault.Description, status)
+		t.Fatalf("status = %d, want %d (fault %+v)", resp.StatusCode, status, resp.Fault)
 	}
 	if !resp.IsFault || resp.Fault == nil || resp.Fault.Direction != policy.DirectionRequest {
 		t.Fatalf("fault = %+v, want a request fault", resp.Fault)
@@ -237,11 +237,24 @@ var rejections = map[int]struct {
 	},
 }
 
+// invalidModelCodes is the fault code of a 400 for each model location, kept apart
+// from the code under test.
+var invalidModelCodes = map[locationKind]string{
+	locationPayload: policy.FaultCodeInvalidRequestBody,
+	locationHeader:  policy.FaultCodeInvalidRequestHeader,
+	locationQuery:   policy.FaultCodeInvalidRequestURI,
+	locationPath:    policy.FaultCodeInvalidRequestURI,
+}
+
 // rejectedAt asserts a 400 whose fault code names the location of the model.
 func rejectedAt(t *testing.T, action policy.RequestAction, kind locationKind) policy.ImmediateResponse {
 	t.Helper()
 	resp := rejected(t, action, statusInvalidModel)
-	if want := invalidModelFaultCode(kind); resp.Fault.Code != want {
+	want, ok := invalidModelCodes[kind]
+	if !ok {
+		t.Fatalf("no expected fault code for a model in the %s", kind)
+	}
+	if resp.Fault.Code != want {
 		t.Fatalf("fault code = %q, want %q for a model in the %s", resp.Fault.Code, want, kind)
 	}
 	return resp

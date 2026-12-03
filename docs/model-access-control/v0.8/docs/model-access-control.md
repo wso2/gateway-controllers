@@ -8,7 +8,7 @@ title: "Overview"
 
 The Model Access Control policy checks the model a request asks for against an allow list or a deny list. A permitted model passes unchanged. A denied model is rejected with `404 model_not_found`, or sent to a fallback model when one is configured. Responses are not changed.
 
-The policy finds the model where the provider's template says: in the body, a header, the query string or the path. It looks up the template of the provider the request goes to at request time, so it works on LLM providers and LLM proxies, on any template, after a transformer that changes the request to the provider's format.
+The policy finds the model where the provider's template says: in the body, a header, the query string or the path. It looks up the template of the provider the request goes to at request time, so it works on LLM providers and LLM proxies, and after a transformer that changes the request to the provider's format. The template, or one of its resource mappings, must say where each endpoint carries its model (see Notes).
 
 Use it to:
 
@@ -26,7 +26,7 @@ Attach it **after** every router and transformer, and before any policy that sig
 - Works after `openai-to-*` transformers: on AWS Bedrock and Gemini it checks the model in the path the transformer built.
 - Picks the template of the provider a router selected (`selected_provider`), else the route's provider.
 - Fallback for a denied model: ordered mappings (regular expressions with capture groups), then one fallback model.
-- Rewrites only the model: the bytes of the JSON value, the form field, the header, the query value or the path segment. Everything else is forwarded as the client sent it.
+- Rewrites only the model: the bytes of the JSON value, the URL-encoded form field, the header, the query value or the path segment. Everything else is forwarded as the client sent it. A multipart body is written again with the same boundary: the data of every other part is kept, and part headers are written in canonical form.
 - Fails closed: a request whose model cannot be read the way the provider reads it is rejected, never forwarded unchecked.
 - Requests that cannot carry a model (for example `GET /models` or a file upload) can be forwarded with `onMissingModel: skip`.
 - Declares a fault on every rejection, and publishes the decision in metadata and analytics.
@@ -49,7 +49,7 @@ Attach it **after** every router and transformer, and before any policy that sig
 |-----------|------|----------|---------|-------------|
 | `model` | string | No | - | Model sent instead of a denied model when no mapping matches. It is an administrator's choice, so it is not checked against the access rule. |
 | `mappings` | object array | No | - | Fallbacks for specific models, 1 to 50, tried in order; the first match wins. |
-| `mappings[].fromPattern` | string | Yes | - | RE2 regular expression that must match the whole denied model. Case-sensitive. |
+| `mappings[].fromPattern` | string | Yes | - | RE2 regular expression that must match the whole denied model. Case-sensitive; start it with `(?i)` to ignore case. |
 | `mappings[].to` | string | Yes | - | Model sent instead. `$1`, `${1}` or `${name}` inserts a group from `fromPattern`; `$$` is a literal `$`. A target built from a group must itself pass the access rule. |
 
 Only these settings are read. Any other key is ignored, including the template values the gateway adds to a per-operation attachment.
@@ -149,7 +149,12 @@ Each transformer is a policy with its own `providerId`, so only the selected pro
   globalPolicies:
     - name: llm-header-router
       version: v0
-      params: { ..., defaultProvider: bedrock-provider }
+      params:
+        headerName: x-provider
+        defaultProvider: bedrock-provider
+        mappings:
+          - headerValue: anthropic
+            provider: anthropic-provider
     - name: openai-to-bedrock-transformer
       version: v0
       params: { providerId: bedrock-provider }
@@ -162,7 +167,7 @@ Each transformer is a policy with its own `providerId`, so only the selected pro
         models: [us.amazon.nova-lite-v1:0, claude-haiku-4-5]
 ```
 
-Set `defaultProvider` on the router: when no provider is selected, every transformer runs and the request fails.
+A request with `x-provider: anthropic` goes to `anthropic-provider`, which must be one of the proxy's providers. Any other request goes to `defaultProvider`. Set `defaultProvider`: when no provider is selected, every transformer runs and the request fails.
 
 ### Error responses
 
@@ -178,7 +183,7 @@ A request without one usable model: none, more than one, or a body the provider 
 {"error":{"message":"The request must specify exactly one valid model.","type":"invalid_request_error","param":"model","code":"invalid_model"}}
 ```
 
-The policy cannot check the request because of how the gateway is set up, for example when it is attached before a transformer (`500`):
+The policy cannot check the request because of how the gateway is set up, for example when it is attached before a transformer that moves the model into the path (`500`):
 
 ```json
 {"error":{"message":"The request could not be processed.","type":"server_error","code":"configuration_error"}}
@@ -215,7 +220,7 @@ The policy publishes these metadata keys for later policies: `model_access_contr
 - **Strict bodies.** A body that looks like JSON is read as JSON whatever its `Content-Type`. Invalid UTF-8, trailing data, a top-level array, a repeated `model` key (also in another case), a number out of range and a model that is not a string all get 400, with `skip` too.
 - **`skip`.** Forwards only requests that cannot carry a model: `GET`, `HEAD`, `DELETE` and `OPTIONS`, a binary body, and a form without a model field. A JSON body without a model is skipped only on those four methods. A text body, a body in an encoding the gateway did not decode, and a path that names a model the template cannot read (for example `model/<name>/` with a character outside the template's expression) are never skipped.
 - **Query values.** A model in the query string must not contain a raw `+`: query parsers disagree on whether it means a space. Send `%2B` or `%20` instead.
-- **Model names.** A requested model longer than 1024 bytes, or with a control character or invalid UTF-8, gets 400. List every form clients send: `us.<id>` and `<id>` are different names.
+- **Model names.** A requested model longer than 1024 characters, or with a control character or invalid UTF-8, gets 400. List every form clients send: `us.<id>` and `<id>` are different names.
 - **Azure deployment paths** are checked only when the `azure-openai` and `azureai-foundry` templates map `/openai/deployments/*` to the deployment in the path.
 - **Router names.** A router that sets `selected_provider` to an alias or a different case than the provider id gets 500: the template is looked up by the exact id.
 - **Bedrock ARNs** on gateway 1.2.0 need an update level whose `awsbedrock` template allows `%` in the model path.
