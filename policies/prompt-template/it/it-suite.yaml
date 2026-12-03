@@ -42,9 +42,6 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      - name: prompt-template
-        features:
-          - features/prompt_template.feature
       - name: prompt-template-resolution
         features:
           - features/prompt_template_resolution.feature
@@ -60,3 +57,6 @@ blocks:
       - name: prompt-template-validation
         features:
           - features/prompt_template_validation.feature
+      - name: prompt-template-scope
+        features:
+          - features/prompt_template_scope.feature
