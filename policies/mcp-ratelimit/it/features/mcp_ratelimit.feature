@@ -165,7 +165,9 @@ Feature: MCP proxies throttled by mcp-ratelimit
 
   # The first two calls reach the MCP server and spend the rule's counter (Remaining 1, then 0);
   # the third is rejected before the server sees it. The 429 echoes the client's id (null for a
-  # notification, which has none), and X-RateLimit-Quota names the counter that rejected it.
+  # notification, which has none), and X-RateLimit-Quota names the counter that rejected it. The
+  # field check reads null and the string "null" alike, so the body is also matched for the id
+  # written without quotes ("id":7 or "id":null): a string id fails the row.
   Scenario Outline: A <section> rule rejects the call past its limit (<case>)
     Given I generate a unique resource name from "mcp-rl-counted" and store it as "mcpName"
     And I generate a unique value from "mcp-rl-counted" and store it as "mcpDisplayName"
@@ -210,6 +212,7 @@ Feature: MCP proxies throttled by mcp-ratelimit
     And the response header "x-envoy-upstream-service-time" should not exist
     And the JSON response field "error.code" should be "-32000"
     And the JSON response field "id" should be "<rejected id>"
+    And the response body should match pattern "\x22id\x22:<rejected id>[,}]"
     And the response header "X-RateLimit-Quota" should be "<quota>"
 
     When I clear all headers
@@ -451,6 +454,12 @@ Feature: MCP proxies throttled by mcp-ratelimit
       # at random. Three calls stay under 5 per second however fast they are sent, so only the
       # hourly limit can reject one.
       | one rule with two limits   | {"tools":[{"name":"add","limits":[{"limit":5,"duration":"1s"},{"limit":2,"duration":"1h"}]}]}                           | mcp-tools-0-add |
+      # MRL #12: one rule with two limits, 2 per hour and 5 per 24 hours; the first limit, the hourly
+      # one, rejects the third call. With the row above, it shows that either limit of a rule rejects.
+      # Differs from the sheet, which says to exceed only the per-minute limit: here the shorter of the
+      # two limits is exceeded. A one-second limit cannot be the one that rejects: windows follow the
+      # clock, so three calls in a row can fall into two one-second windows and the third would pass.
+      | two limits, first rejects  | {"tools":[{"name":"add","limits":[{"limit":2,"duration":"1h"},{"limit":5,"duration":"24h"}]}]}                          | mcp-tools-0-add |
 
   # MRL #27: a methods rule on tools/call (limit 10) and a tool rule on add (limit 2); the third call
   # to add is rejected.
@@ -856,15 +865,60 @@ Feature: MCP proxies throttled by mcp-ratelimit
     And I delete the MCP proxy "${CTX:mcpName}"
     Then the response should be successful
 
-  # onRateLimitExceeded changes the rejection. A status of its own keeps the JSON-RPC body; a body
-  # of its own replaces that body, sent as JSON or, with bodyFormat plain, as text. Each row's
-  # recorded error response pins the status, the content type and the rate-limit headers, which
-  # the rejection keeps. The body is also compared byte for byte, because a recorded JSON body is
-  # compared only after its keys are sorted, and a configured body must come back exactly as
-  # written. The rejected call goes out as a plain POST, so the body is compared as it arrives,
-  # not after the MCP Client step takes it out of an event-stream frame. No Mcp-Session-Id is sent,
-  # so none must come back.
-  Scenario Outline: onRateLimitExceeded shapes the rejection (<case>)
+  # onRateLimitExceeded changes the rejection. Each rejection's recorded error response pins its
+  # status, its content type, the rate-limit headers it keeps, and its body. The rejected call goes
+  # out as a plain POST. No Mcp-Session-Id is sent, so none must come back.
+
+  # MRL #33: a status of its own keeps the JSON-RPC error body and the client's id. The recorded
+  # error response compares that body as JSON, so it does not depend on the order of its members.
+  Scenario: onRateLimitExceeded with only a status keeps the JSON-RPC body
+    Given I generate a unique resource name from "mcp-rl-rejection" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-rejection" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-rejection" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-rejection" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":1,"duration":"1h"}]}],"onRateLimitExceeded":{"statusCode":503}}}] |
+    Then the response should be successful
+
+    # The policy never counts a GET, so waiting for the route spends none of the limit.
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      {"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
+      """
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I send a "POST" request to "${CTX:mcpContext}/mcp" with body:
+      """
+      {"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
+      """
+    Then the response status code should be 503
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the response should match the expected error response "mcp-ratelimit-exceeded-status-503"
+    And the response header "Mcp-Session-Id" should not exist
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+  # A body of its own replaces the JSON-RPC body, sent as JSON or, with bodyFormat plain, as text.
+  # The body is also compared byte for byte, because a recorded JSON body is compared only after
+  # its keys are sorted, and a configured body must come back exactly as written. The call goes out
+  # as a plain POST, so the body is compared as it arrives, not after the MCP Client step takes it
+  # out of an event-stream frame.
+  Scenario Outline: onRateLimitExceeded with a body of its own replaces the rejection's body (<case>)
     Given I generate a unique resource name from "mcp-rl-rejection" and store it as "mcpName"
     And I generate a unique value from "mcp-rl-rejection" and store it as "mcpDisplayName"
     And I generate a unique API version from "mcp-rl-rejection" and store it as "mcpVersion"
@@ -896,7 +950,7 @@ Feature: MCP proxies throttled by mcp-ratelimit
       """
       {"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
       """
-    Then the response status code should be <status>
+    Then the response status code should be 429
     And the response header "x-envoy-upstream-service-time" should not exist
     And the response should match the expected error response "<expected error>"
     And the response header "Mcp-Session-Id" should not exist
@@ -910,15 +964,13 @@ Feature: MCP proxies throttled by mcp-ratelimit
     And I delete the MCP proxy "${CTX:mcpName}"
     Then the response should be successful
 
-    Examples: onRateLimitExceeded settings
-      | case              | onRateLimitExceeded                                                   | status | expected error                    | body                                                                                                       |
-      # MRL #33: only a status: 503 with the usual JSON-RPC error body and the client's id.
-      | a status only     | {"statusCode":503}                                                    | 503    | mcp-ratelimit-exceeded-status-503 | {"error":{"code":-32000,"message":"Rate limit exceeded. Please try again later."},"id":42,"jsonrpc":"2.0"} |
+    Examples: onRateLimitExceeded bodies
+      | case              | onRateLimitExceeded                                                   | expected error                   | body                                               |
       # MRL #34: a JSON body, sent exactly as configured in place of the JSON-RPC error. Its keys are
       # out of order and spaced, so a body the policy parsed and wrote out again would differ.
-      | a JSON body       | {"body":"{\"retryAfter\": \"later\", \"error\": \"too many calls\"}"} | 429    | mcp-ratelimit-exceeded-json-body  | {"retryAfter": "later", "error": "too many calls"}                                                         |
+      | a JSON body       | {"body":"{\"retryAfter\": \"later\", \"error\": \"too many calls\"}"} | mcp-ratelimit-exceeded-json-body | {"retryAfter": "later", "error": "too many calls"} |
       # MRL #35: a plain-text body with bodyFormat plain, sent as text/plain.
-      | a plain-text body | {"body":"Slow down, please.","bodyFormat":"plain"}                    | 429    | mcp-ratelimit-exceeded-text-body  | Slow down, please.                                                                                         |
+      | a plain-text body | {"body":"Slow down, please.","bodyFormat":"plain"}                    | mcp-ratelimit-exceeded-text-body | Slow down, please.                                 |
 
   # ---- Requests the policy does not count or cannot read ---------------------------------------
   #

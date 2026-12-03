@@ -27,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cucumber/godog"
 
@@ -85,10 +86,26 @@ func TestCheckSomeAndRest(t *testing.T) {
 // TestSendConcurrentSomeRest sends bursts to a server that lets a set number of requests through
 // and rejects the rest, and checks what every request carried.
 func TestSendConcurrentSomeRest(t *testing.T) {
-	var served, allowed atomic.Int64
+	var served, allowed, inFlight, peak atomic.Int64
 	var mu sync.Mutex
 	var seen []string
+	// overlap closes once two requests are inside the handler at the same time. A request waits
+	// for it, at most two seconds, before it answers, so a step that sent the burst one request at
+	// a time would leave peak at 1.
+	overlap := make(chan struct{})
+	var overlapOnce sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for p := peak.Load(); now > p && !peak.CompareAndSwap(p, now); p = peak.Load() {
+		}
+		if now >= 2 {
+			overlapOnce.Do(func() { close(overlap) })
+		}
+		select {
+		case <-overlap:
+		case <-time.After(2 * time.Second):
+		}
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		seen = append(seen, r.Method+" "+r.URL.Path+" "+r.Header.Get("Accept")+" "+r.Header.Get("Content-Type")+" "+string(body))
@@ -107,6 +124,9 @@ func TestSendConcurrentSomeRest(t *testing.T) {
 	allowed.Store(1)
 	if err := s.sendConcurrentSomeRest(ctx, 5, "post", "/ctx/mcp", 200, 429, docString(body)); err != nil {
 		t.Fatalf("one 200 and four 429s should pass: %v", err)
+	}
+	if got := peak.Load(); got < 2 {
+		t.Fatalf("the requests of the burst did not overlap: at most %d was in flight at once", got)
 	}
 	want := "POST /ctx/mcp application/json, text/event-stream application/json " + body
 	mu.Lock()
