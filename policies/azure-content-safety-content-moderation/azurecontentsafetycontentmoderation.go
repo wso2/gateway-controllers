@@ -125,7 +125,8 @@ func GetPolicy(
 	}
 
 	p := &AzureContentSafetyContentModerationPolicy{
-		endpoint: getStringParam(params, "azureContentSafetyEndpoint"),
+		// The endpoint's checks ignore surrounding spaces, so the requests do too.
+		endpoint: strings.TrimSpace(getStringParam(params, "azureContentSafetyEndpoint")),
 		auth:     auth,
 		client: &http.Client{
 			Timeout: requestTimeout,
@@ -309,8 +310,10 @@ func validateAzureConfigParams(params map[string]interface{}) (authentication, e
 	if endpoint == "" {
 		return authentication{}, fmt.Errorf("'azureContentSafetyEndpoint' cannot be empty")
 	}
-	// The operation's path is appended to the endpoint, so a query or fragment would swallow it.
-	if u, err := url.Parse(strings.TrimSpace(endpoint)); err == nil && (u.RawQuery != "" || u.Fragment != "" || u.ForceQuery) {
+	// The operation's path is appended to the endpoint, so a query or fragment, even an empty one,
+	// would swallow it.
+	trimmed := strings.TrimSpace(endpoint)
+	if u, err := url.Parse(trimmed); err == nil && (u.RawQuery != "" || u.ForceQuery || strings.Contains(trimmed, "#")) {
 		return authentication{}, fmt.Errorf("'azureContentSafetyEndpoint' %q must not have a query or fragment", endpoint)
 	}
 	if err := checkAllowedEndpoint(params, endpoint); err != nil {

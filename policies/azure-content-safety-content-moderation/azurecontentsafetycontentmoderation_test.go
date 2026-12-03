@@ -315,6 +315,28 @@ func TestAzureContentSafetyPolicy_EndpointTrailingSlashes(t *testing.T) {
 	}
 }
 
+// The endpoint's checks ignore surrounding spaces, so the request URL must too.
+func TestAzureContentSafetyPolicy_EndpointSurroundingSpaces(t *testing.T) {
+	srv := azureMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/contentsafety/text:analyze" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"categoriesAnalysis":[{"category":"Hate","severity":0}]}`))
+	})
+	defer srv.Close()
+
+	p := mustGetAzurePolicy(t, map[string]interface{}{
+		"azureContentSafetyEndpoint": " " + srv.URL + "/ \t",
+		"azureContentSafetyKey":      "k",
+		"request":                    map[string]interface{}{"jsonPath": "$.messages"},
+	})
+	action := p.OnRequestBody(context.Background(), azureRequestContext(`{"messages":"hello"}`), nil)
+	if _, ok := action.(policy.UpstreamRequestModifications); !ok {
+		t.Fatalf("expected UpstreamRequestModifications, got %T", action)
+	}
+}
+
 func TestAzureContentSafetyPolicy_APIViolation_RequestAndResponse(t *testing.T) {
 	srv := azureMockServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

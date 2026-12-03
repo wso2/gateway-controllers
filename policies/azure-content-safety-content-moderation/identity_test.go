@@ -399,6 +399,7 @@ func TestAnEndpointWithAQueryOrFragmentIsRefused(t *testing.T) {
 		{name: "a query", endpoint: listed + "?region=x"},
 		{name: "an empty query", endpoint: listed + "?"},
 		{name: "a fragment", endpoint: listed + "#part"},
+		{name: "an empty fragment", endpoint: listed + "#"},
 		{name: "a query on a listed resource", endpoint: listed + "/?region=x", allowed: []interface{}{listed}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
