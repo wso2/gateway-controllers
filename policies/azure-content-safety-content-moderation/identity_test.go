@@ -419,6 +419,22 @@ func TestAnEndpointWithAQueryOrFragmentIsRefused(t *testing.T) {
 	}
 }
 
+// An endpoint that doesn't parse as a URL would fail every request, so the API is refused instead.
+func TestAnEndpointThatIsNotAURLIsRefused(t *testing.T) {
+	for _, endpoint := range []string{"https://cs.example.com/%zz?x=1", "https://cs.example.com:port"} {
+		t.Run(endpoint, func(t *testing.T) {
+			asked := useFakeIdentity(t, &fakeTokens{token: "tok-1"})
+			_, err := GetPolicy(policy.PolicyMetadata{}, checkParams(endpoint, azureAuth("workload-identity")))
+			if err == nil || !strings.Contains(err.Error(), "is not a valid URL") {
+				t.Fatalf("err = %v, want the endpoint refused as not a URL", err)
+			}
+			if len(*asked) != 0 {
+				t.Errorf("identities asked for = %+v, want none for a refused API", *asked)
+			}
+		})
+	}
+}
+
 // A redirect would take the key or the token to an endpoint the allowlist never checked, so the
 // call fails on the 3xx instead.
 func TestTheContentSafetyCallDoesNotFollowRedirects(t *testing.T) {

@@ -313,7 +313,11 @@ func validateAzureConfigParams(params map[string]interface{}) (authentication, e
 	// The operation's path is appended to the endpoint, so a query or fragment, even an empty one,
 	// would swallow it.
 	trimmed := strings.TrimSpace(endpoint)
-	if u, err := url.Parse(trimmed); err == nil && (u.RawQuery != "" || u.ForceQuery || strings.Contains(trimmed, "#")) {
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return authentication{}, fmt.Errorf("'azureContentSafetyEndpoint' %q is not a valid URL", endpoint)
+	}
+	if u.RawQuery != "" || u.ForceQuery || strings.Contains(trimmed, "#") {
 		return authentication{}, fmt.Errorf("'azureContentSafetyEndpoint' %q must not have a query or fragment", endpoint)
 	}
 	if err := checkAllowedEndpoint(params, endpoint); err != nil {
