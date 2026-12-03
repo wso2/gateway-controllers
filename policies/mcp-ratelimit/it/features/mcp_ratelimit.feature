@@ -847,3 +847,310 @@ Feature: MCP proxies throttled by mcp-ratelimit
     Then the response should be successful
     And I delete the MCP proxy "${CTX:mcpName2}"
     Then the response should be successful
+
+  # ---- The rejection answer ------------------------------------------------------------------
+  #
+  # A call past its limit is rejected before it reaches the MCP server. By default the rejection
+  # is a 429 whose body is a JSON-RPC error with code -32000 and the client's id, with Retry-After
+  # and the rate-limit headers. onRateLimitExceeded can set another status and another body. Every
+  # limit in this section is 1 call per 1h window on the add tool, so the second call to add (id 42)
+  # is the one rejected. A recorded error response (resources/expected-error-responses) pins the
+  # rejection's status, content type, rate-limit headers and body.
+
+  # MRL #9: the 429 to a call on an MCP session echoes the client's Mcp-Session-Id. The rest of the
+  # 429 must match the same recorded 429 as mcp_ratelimit_error_compatibility.feature: Retry-After,
+  # X-RateLimit-*, RateLimit, RateLimit-Policy and the body. That file does not hold
+  # Mcp-Session-Id, so the echo is checked on its own line.
+  # The upstream is the session-keeping MCP mock (testbench port 3014). Its initialize answer names
+  # a new session in Mcp-Session-Id, and the scenario's own partition keeps its sessions apart from
+  # other scenarios'. The tools rule counts neither initialize nor the notification, so the
+  # handshake spends none of the limit.
+  Scenario: A rejection on an MCP session echoes its Mcp-Session-Id
+    Given I generate a unique resource name from "mcp-rl-session" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-session" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-session" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-session" and store it as "mcpContext"
+    And I generate a unique resource name from "mcp-rl-session" and store it as "partition"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3014/${CTX:partition}${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":1,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    # Handshake: the mock opens a session, and every request after this one carries its id.
+    When I use the MCP Client to send an initialize request to "${CTX:mcpContext}/mcp" until successful
+    Then the response should be successful
+    And I store the response header "Mcp-Session-Id" as "mcpSession"
+    When I set header "Mcp-Session-Id" to "${CTX:mcpSession}"
+    And I use the MCP Client to send a notifications/initialized notification to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 202
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      {"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
+      """
+    Then the response should be successful
+    And the JSON response field "result.content[0].text" should contain "The sum of 40 and 60 is 100."
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      {"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
+      """
+    Then the response status code should be 429
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the response should match the expected error response "mcp-ratelimit-exceeded"
+    And the response header "Mcp-Session-Id" should be "${CTX:mcpSession}"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+  # onRateLimitExceeded changes the rejection. A status of its own keeps the JSON-RPC body; a body
+  # of its own replaces that body, sent as JSON or, with bodyFormat plain, as text. Each row's
+  # recorded error response pins the status, the content type and the rate-limit headers, which
+  # the rejection keeps. The body is also compared byte for byte, because a recorded JSON body is
+  # compared only after its keys are sorted, and a configured body must come back exactly as
+  # written. The rejected call goes out as a plain POST, so the body is compared as it arrives,
+  # not after the MCP Client step takes it out of an event-stream frame. No Mcp-Session-Id is sent,
+  # so none must come back.
+  Scenario Outline: onRateLimitExceeded shapes the rejection (<case>)
+    Given I generate a unique resource name from "mcp-rl-rejection" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-rejection" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-rejection" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-rejection" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":1,"duration":"1h"}]}],"onRateLimitExceeded":<onRateLimitExceeded>}}] |
+    Then the response should be successful
+
+    # The policy never counts a GET, so waiting for the route spends none of the limit.
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      {"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
+      """
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I send a "POST" request to "${CTX:mcpContext}/mcp" with body:
+      """
+      {"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
+      """
+    Then the response status code should be <status>
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the response should match the expected error response "<expected error>"
+    And the response header "Mcp-Session-Id" should not exist
+    And the response body should be:
+      """
+      <body>
+      """
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+    Examples: onRateLimitExceeded settings
+      | case              | onRateLimitExceeded                                                   | status | expected error                    | body                                                                                                       |
+      # MRL #33: only a status: 503 with the usual JSON-RPC error body and the client's id.
+      | a status only     | {"statusCode":503}                                                    | 503    | mcp-ratelimit-exceeded-status-503 | {"error":{"code":-32000,"message":"Rate limit exceeded. Please try again later."},"id":42,"jsonrpc":"2.0"} |
+      # MRL #34: a JSON body, sent exactly as configured in place of the JSON-RPC error. Its keys are
+      # out of order and spaced, so a body the policy parsed and wrote out again would differ.
+      | a JSON body       | {"body":"{\"retryAfter\": \"later\", \"error\": \"too many calls\"}"} | 429    | mcp-ratelimit-exceeded-json-body  | {"retryAfter": "later", "error": "too many calls"}                                                         |
+      # MRL #35: a plain-text body with bodyFormat plain, sent as text/plain.
+      | a plain-text body | {"body":"Slow down, please.","bodyFormat":"plain"}                    | 429    | mcp-ratelimit-exceeded-text-body  | Slow down, please.                                                                                         |
+
+  # ---- Requests the policy does not count or cannot read ---------------------------------------
+  #
+  # mcp-ratelimit counts only a POST to /mcp that names a JSON-RPC method: in its body, or, for a
+  # 2026-07-28 request on gateway latest, in its Mcp-Method header. The requests in this section
+  # send no 2026-07-28 headers. Those that are not such a POST reach the MCP server uncounted; a
+  # body that is not valid JSON is refused by the policy itself.
+
+  # The rules are a "*" methods rule and a "*" tools rule, each with a limit of 1 call per 1h
+  # window. Each method and each tool has its own counter, so the policy would reject the second of
+  # two identical requests it counted. The control call, tools/list, spends the methods rule's
+  # limit first and carries the X-RateLimit headers, which shows the rules are in force. The request
+  # under test then reaches the MCP server twice with no X-RateLimit headers, which the policy adds
+  # to every call a rule counts. The control call is then rejected: the rules were in force
+  # throughout.
+  Scenario Outline: A request mcp-ratelimit does not count reaches the MCP server (<case>)
+    Given I generate a unique resource name from "mcp-rl-uncounted" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-uncounted" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-uncounted" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-uncounted" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"methods":[{"name":"*","limits":[{"limit":1,"duration":"1h"}]}],"tools":[{"name":"*","limits":[{"limit":1,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    # The policy never counts a GET, so waiting for the route spends none of the limits.
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      {"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "1"
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I send a "<method>" request to "${CTX:mcpContext}/mcp" with body:
+      """
+      <body>
+      """
+    Then the response status code should be <status>
+    And the response header "x-envoy-upstream-service-time" should exist
+    And the response header "X-RateLimit-Limit" should not exist
+
+    When I send a "<method>" request to "${CTX:mcpContext}/mcp" with body:
+      """
+      <body>
+      """
+    Then the response status code should be <status>
+    And the response header "x-envoy-upstream-service-time" should exist
+    And the response header "X-RateLimit-Limit" should not exist
+
+    When I use the MCP Client to send this request to "${CTX:mcpContext}/mcp":
+      """
+      {"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}
+      """
+    Then the response status code should be 429
+    And the JSON response field "error.code" should be "-32000"
+    And the response header "X-RateLimit-Quota" should be "mcp-methods-1-tools/list"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+    Examples: requests that are not counted
+      | case                | method | body                                 | status |
+      # MRL #40: a GET, the request that opens an event stream; the MCP server answers 405.
+      # Differs from the sheet, which says the GET opens an event stream: no shared step can open an
+      # event stream that sends no events and then stop reading it (the plain request steps read to
+      # the end of the body, and the session-keeping mock's stream never ends), so the GET goes to
+      # the MCP server without sessions, which answers 405. The row shows that a GET passes through
+      # uncounted, not that a stream opens.
+      | a GET               | GET    |                                      | 405    |
+      # MRL #42: a POST with an empty body; the MCP server answers 400.
+      | an empty POST       | POST   |                                      | 400    |
+      # MRL #42: a JSON-RPC response, which names no method; the MCP server accepts it with 202.
+      | a JSON-RPC response | POST   | {"jsonrpc":"2.0","id":0,"result":{}} | 202    |
+
+  # MRL #40: a DELETE that ends an MCP session reaches the MCP server uncounted. The upstream is the
+  # session-keeping MCP mock (testbench port 3014), with the same rules as the outline above. The
+  # route wait is a GET without a session, which the mock answers with 400 and the policy never
+  # counts. The initialize call opens the session and is counted (X-RateLimit-Remaining 0), which
+  # shows the rules are in force. The first DELETE ends the session (204); the second gets the
+  # mock's 404 "session not found", which shows the session really ended. Neither DELETE carries
+  # X-RateLimit headers. A second initialize is then rejected: the rules were in force throughout.
+  Scenario: A DELETE that ends an MCP session reaches the MCP server uncounted
+    Given I generate a unique resource name from "mcp-rl-delete" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-delete" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-delete" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-delete" and store it as "mcpContext"
+    And I generate a unique resource name from "mcp-rl-delete" and store it as "partition"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3014/${CTX:partition}${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"methods":[{"name":"*","limits":[{"limit":1,"duration":"1h"}]}],"tools":[{"name":"*","limits":[{"limit":1,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 400
+
+    When I use the MCP Client to send an initialize request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Limit" should be "1"
+    And the response header "X-RateLimit-Remaining" should be "0"
+    And I store the response header "Mcp-Session-Id" as "mcpSession"
+
+    When I set header "Mcp-Session-Id" to "${CTX:mcpSession}"
+    And I send a "DELETE" request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 204
+    And the response header "x-envoy-upstream-service-time" should exist
+    And the response header "X-RateLimit-Limit" should not exist
+
+    When I send a "DELETE" request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 404
+    And the response body should contain "session not found"
+    And the response header "x-envoy-upstream-service-time" should exist
+    And the response header "X-RateLimit-Limit" should not exist
+
+    When I use the MCP Client to send an initialize request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 429
+    And the JSON response field "error.code" should be "-32000"
+    And the response header "X-RateLimit-Quota" should be "mcp-methods-1-initialize"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+  # MRL #43: a body that is not valid JSON is refused by the policy itself with 400; the call never
+  # reaches the MCP server. The recorded error response holds the body
+  # {"error":{"code":-32700,"message":"Request body is not valid JSON"},"id":null,"jsonrpc":"2.0"}:
+  # the id is null because the policy could not read the client's id.
+  Scenario: mcp-ratelimit refuses a request body that is not valid JSON
+    Given I generate a unique resource name from "mcp-rl-broken-json" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-broken-json" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-broken-json" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-broken-json" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":1,"duration":"1h"}]}]}}] |
+    Then the response should be successful
+
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
+
+    When I send a "POST" request to "${CTX:mcpContext}/mcp" with body:
+      """
+      {"jsonrpc":"2.0","id":7,"method":"tools/call","params":
+      """
+    Then the response status code should be 400
+    And the response header "x-envoy-upstream-service-time" should not exist
+    And the response should match the expected error response "mcp-ratelimit-invalid-json"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
