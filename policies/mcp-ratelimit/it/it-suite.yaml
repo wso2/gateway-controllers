@@ -63,3 +63,42 @@ blocks:
       - name: mcp-ratelimit-validation
         features:
           - features/mcp_ratelimit_validation.feature
+
+  # The rate-limit headers, the algorithm and the Redis connection are mcp-ratelimit's system
+  # parameters, read from the gateway's configuration, so each setting below needs a gateway of its
+  # own (an overlay). They run on SQLite only: the counters do not depend on the database.
+  - name: mcp-ratelimit-headers-off
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/headers-off.toml
+      - name: testbench
+    runners:
+      - name: mcp-ratelimit-headers-off
+        features:
+          - features/mcp_ratelimit_headers_off.feature
+
+  - name: mcp-ratelimit-gcra
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/gcra.toml
+      - name: testbench
+    runners:
+      - name: mcp-ratelimit-gcra
+        features:
+          - features/mcp_ratelimit_gcra.feature
+
+  - name: mcp-ratelimit-redis-open
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/redis-unreachable-open.toml
+      - name: testbench
+    runners:
+      - name: mcp-ratelimit-redis-open
+        features:
+          - features/mcp_ratelimit_redis_open.feature

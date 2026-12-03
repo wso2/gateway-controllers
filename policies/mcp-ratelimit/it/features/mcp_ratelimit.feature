@@ -1098,3 +1098,56 @@ Feature: MCP proxies throttled by mcp-ratelimit
     And I authenticate using basic auth as "admin"
     And I delete the MCP proxy "${CTX:mcpName}"
     Then the response should be successful
+
+  # ---- The algorithm ---------------------------------------------------------------------------
+  #
+  # The algorithm is gateway configuration: mcp-ratelimit's system parameter "algorithm". This file
+  # runs on the default, the fixed window. mcp_ratelimit_gcra.feature runs the same limit on gcra.
+
+  # MRL #37: the limit is 3 add calls per 15s on the fixed window. Windows follow the clock, so the
+  # scenario first uses up the current window (it polls until a call is rejected), then waits for the
+  # next one (it polls until a call is allowed). That first allowed call is the first one in the new
+  # window, and it shows X-RateLimit-Remaining 2: the whole quota came back at once. The next two
+  # calls are allowed too, and the fourth is rejected. The polls run every 750 ms, so the new window
+  # has about 14 seconds left when the last four calls are sent.
+  Scenario: A fixed window gives the whole quota back at the start of the next window
+    Given I generate a unique resource name from "mcp-rl-fixed-window" and store it as "mcpName"
+    And I generate a unique value from "mcp-rl-fixed-window" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rl-fixed-window" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rl-fixed-window" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2025-06-18                |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
+      | spec.policies     | [{"name":"mcp-ratelimit","version":"v1","params":{"tools":[{"name":"add","limits":[{"limit":3,"duration":"15s"}]}]}}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status 405
+
+    When I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 429 with body:
+      """
+      {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
+      """
+    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
+      """
+      {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"add","arguments":{"a":40,"b":60}}}
+      """
+    Then the response header "X-RateLimit-Remaining" should be "2"
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "1"
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response should be successful
+    And the response header "X-RateLimit-Remaining" should be "0"
+    When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
+    Then the response status code should be 429
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
