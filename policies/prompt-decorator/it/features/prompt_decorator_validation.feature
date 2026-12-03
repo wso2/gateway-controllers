@@ -35,8 +35,8 @@ Feature: Prompt decorator configuration validation
   # mixed-case role (PD10) and the config given as a JSON string (PD15) are refused. A malformed
   # JSON string (PD16) is refused by the same type rule.
   #
-  # Not tested yet, waiting on the policy owner: whitespace-only text or content (PD06, PD11)
-  # deploys, and then every request to the API fails.
+  # Not tested: whitespace-only text or content (PD06, PD11) deploys, and then every request to
+  # the API fails (https://github.com/wso2/api-platform/issues/4545).
 
   Background:
     Given the gateway services are running
@@ -47,8 +47,8 @@ Feature: Prompt decorator configuration validation
   # API cannot be found afterwards.
   # The role examples (PD09, PD10) check only the start of the message. The full message ends
   # with the allowed roles in double quotes, and a step argument cannot contain double quotes.
-  # append accepts only the exact strings "true" and "false" in place of a boolean (see the next
-  # scenario), so "yes" and "TRUE" are refused.
+  # From gateway 1.2.0, append also accepts the exact strings "true" and "false" (see the next two
+  # scenarios), so "yes" and "TRUE" are refused.
   Scenario Outline: Reject an invalid prompt decorator configuration (<case>)
     Given I generate a unique value from "pd-invalid-<key>" and store it as "apiName"
     And I generate a unique API version from "pd-invalid-<key>" and store it as "apiVersion"

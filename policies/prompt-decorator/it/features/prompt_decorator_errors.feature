@@ -30,7 +30,7 @@ Feature: Prompt decorator request-time errors
   # decorated and reaches capture, which shows the policy is loaded and the route reaches capture.
   # It then sends the failing request once. Afterwards capture must still hold a decorated request:
   # a forwarded failing request would have replaced it with an undecorated one. PD47 is the one
-  # exception; its comment says why.
+  # exception.
   #
   # The scenarios wait on the valid request, not the failing one: while a route is new, the
   # gateway itself answers 500 until the policy is loaded, so a 500 alone does not show that the
@@ -272,10 +272,8 @@ Feature: Prompt decorator request-time errors
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/pd43/health" until status 404
 
   # PD47: The policy is on a GET operation, and the client sends a GET with no body. The policy
-  # still runs and rejects it with the same error as an empty body, and nothing reaches the
-  # backend. On gateway 1.2.0 a GET's body did not reach the policy either, so this scenario does
-  # not use a GET as the valid request. It sends the GET first, waiting for the policy's own
-  # error, and then uses a POST on the same path as the valid request.
+  # rejects it with the same error as an empty body, and nothing reaches the backend. The valid
+  # request is a POST on the same path, because a GET's body does not reach the policy.
   Scenario: Reject a GET request that has no body
     Given I generate a unique value from "pd-get-no-body" and store it as "apiName"
     And I generate a unique API version from "pd-get-no-body" and store it as "apiVersion"
