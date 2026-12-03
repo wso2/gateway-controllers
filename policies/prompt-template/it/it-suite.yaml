@@ -60,3 +60,6 @@ blocks:
       - name: prompt-template-scope
         features:
           - features/prompt_template_scope.feature
+      - name: prompt-template-lifecycle
+        features:
+          - features/prompt_template_lifecycle.feature
