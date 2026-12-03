@@ -72,6 +72,7 @@ resolves it:
 ```bash
 make it-workspace
 export GOWORK=$(git rev-parse --show-toplevel)/tests/it/it.work
+export APIP_IT_IMAGE_TESTBENCH=$(make -s it-testbench)
 cd policies/time-based-model-routing/it
 go test . -count=1 -timeout=40m -v -run TestIntegrationSuite -args -gateway-version=1.2.0
 ```
@@ -91,6 +92,8 @@ module, which the workspace does not list. Run `make it-workspace` again after a
 | `GATEWAY_POLICIES` | Comma-separated policies to build into the shared gateway. Defaults to every policy of the repository. |
 | `DB` | Limit the run to `sqlite`, `postgres` or `sqlserver`. All three run by default. |
 | `BLOCK_PARALLEL` | How many blocks run at the same time across all selected suites; a block starts as soon as another ends. Each block boots its own gateway, testbench and database, so size it to the machine. Default `12`, at least `1`. `make it` ignores the `parallel` of the suite files; a suite run directly with `go test` still uses it. |
+| `APIP_IT_IMAGE_TESTBENCH` | The testbench image the suites boot. Unset, `make it` builds one from api-platform `main` (see "The testbench"). |
+| `API_PLATFORM_DIR` | An api-platform checkout to build the testbench from, as it is on disk, instead of `main`. |
 | `IT_TIMELINE` | A file path. When set, the run writes how long each block took, when it started, which lane ran it, and the machine's CPU and RAM during the run, to that file as JSON. The workflow sets it and renders it into the run summary. |
 
 - `latest` is the gateway built from api-platform `main`; it can change between two runs, and its
@@ -278,24 +281,7 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   `make it-workspace` generates, joins `tests/it` and every `policies/<name>/it` module, so Go
   resolves the framework for a suite from `tests/it/go.mod`. To move every suite to another release, run
   `go get github.com/wso2/api-platform/tests/framework@vX.Y.Z` and `go mod tidy` in `tests/it`
-  (nowhere else), then run the suites. The testbench image,
-  `ghcr.io/wso2/api-platform/testbench:<version>`, follows that version: `tests/it/common/suite`
-  asks Go for the version the workspace resolves and sets it, and the image is pulled on the first
-  run. When the image cannot be pulled, build it from the pinned module's source, as the workflow's
-  "Provide the testbench image" step does:
-  `dir=$(cd tests/it && go list -m -f '{{.Dir}}' github.com/wso2/api-platform/tests/framework)`
-  then `docker build -f "$dir/testbench/Dockerfile" -t ghcr.io/wso2/api-platform/testbench:<version> "$dir"`.
-  Set `APIP_IT_IMAGE_TESTBENCH` to use any other image.
-- A change to the testbench does not need a new framework release. api-platform's "Tests Framework
-  Release" workflow has a `rebuild-testbench` mode that rebuilds the image of the latest release with
-  the current testbench code and pushes it under the same version tag, without a new git tag, so the
-  `go.mod` keeps resolving the same version and needs no change. A new framework release is rare
-  and is the only reason to move the pinned version.
-- Only the latest release is rebuilt, so keep the suites on the latest framework release: on an
-  older version the suites keep that version's image as it was.
-- A rebuild moves the tag. An image already on your machine is not replaced by itself, so
-  `docker pull ghcr.io/wso2/api-platform/testbench:<version>` to pick up a rebuild. The image built
-  from the module source, as above, has the testbench of the release, not of a later rebuild.
+  (nowhere else), then run the suites. A new framework release is the only reason to move it.
 - Keep the framework out of the suites' `go.mod` files. `go mod tidy` run inside a policy's `it`
   folder, outside the workspace, puts the line back, and it can then disagree with
   `tests/it/go.mod`; `make it-standards` runs `scripts/it/check-framework-pin.py`, which fails on
@@ -303,15 +289,44 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   copy `tests/it/it.work`, add the `replace` to the copy, point `GOWORK` at the copy and run `go test`
   yourself (the make targets always use the generated file).
 
+## The testbench
+
+- The testbench is the one container that serves every mock service the suites call. Its source
+  is in api-platform (`tests/framework/testbench`), and the suites always run it built from
+  api-platform `main`, not from a registry and not at the pinned framework version. A testbench
+  change reaches the suites once its api-platform pull request is merged: no framework release, no
+  image rebuild and no change here.
+- A change that needs more than the testbench still needs a framework release: a new mock service
+  or port (the framework's catalog lists the ports), new settings passed to the container, or new
+  framework steps.
+- `scripts/it/testbench-image.py` builds it. `make it` runs it when `APIP_IT_IMAGE_TESTBENCH` is
+  unset: it resolves api-platform `main`, builds the image and names it after a key of the
+  testbench's content (`apip-testbench:v1-<hash>`), and reuses an image of the same key already on
+  your machine. `make -s it-testbench` does the same and prints the image name.
+- To try a testbench change before it is merged, point `API_PLATFORM_DIR` at your api-platform
+  checkout: `make it` and `make it-testbench` then build the testbench of that checkout as it is
+  on disk, uncommitted changes included, as `apip-testbench:local`.
+- A suite run with `go test` needs `APIP_IT_IMAGE_TESTBENCH` set (see "Run the tests"); it stops
+  with a message that says so when it is not.
+- In the workflow, the "Prepare testbench image" job resolves `main` to one commit and builds the
+  image once for the whole run, and each gateway job loads that same image, so they test the same
+  testbench even when `main` moves during the run. The image is cached under its key: later runs
+  of the same pull request reuse it until the testbench changes, and a pull request can also use
+  one cached by a run on `main`. The run summary names the api-platform commit and whether the
+  image was reused.
+- The key covers `tests/framework/testbench` and the module's `go.mod` and `go.sum`, because the
+  testbench compiles only its own packages. The build fails when the testbench imports another
+  framework package; widen the key in the script before allowing such an import.
+
 ## Troubleshooting
 
-- `testbench/manifests/...: unauthorized` when a suite boots, followed by "executed NO scenarios":
-  the testbench image could not be pulled, so no block booted. Build it as described under "The
-  framework dependency", and check the tag in the message against the framework version in
-  `go.mod`.
+- `APIP_IT_IMAGE_TESTBENCH is not set` when a suite starts: it was run with `go test` without a
+  testbench image. `export APIP_IT_IMAGE_TESTBENCH=$(make -s it-testbench)`, as in "Run the tests".
+- `testbench image: ...` and no block runs: the testbench could not be built. The message names the
+  api-platform commit. A build that fails on `main` fails every run until api-platform is fixed;
+  `API_PLATFORM_DIR` lets you build from a checkout that works in the meantime.
 - A scenario that needs a recent testbench behaviour fails on your machine but passes in CI: your
-  local testbench image is older than the rebuilt one. `docker pull` it again, as described under
-  "The framework dependency".
+  `APIP_IT_IMAGE_TESTBENCH` names an older image. Unset it, or run `make -s it-testbench` again.
 - `updates to go.mod needed` or `no required module provides package ...tests/framework/...` in a
   suite's folder: Go ran outside the workspace, or the workspace file is missing or stale.
   `make it-workspace` and `export GOWORK=<repo>/tests/it/it.work`, as in "Run the tests", or use

@@ -96,56 +96,20 @@ func TestExcludedEverywhereLeavesOtherProblemsToTheRunner(t *testing.T) {
 		"a selection that names no block is an error for the runner to report")
 }
 
-func TestPinnedTestbenchImageFollowsTheFrameworkVersionTheWorkspaceResolves(t *testing.T) {
-	tests := []struct {
-		name      string
-		listing   string
-		want      string
-		wantFound bool
-	}{
-		{name: "a released framework",
-			listing: `{"Path":"github.com/wso2/api-platform/tests/framework","Version":"v0.1.0"}`,
-			want:    "ghcr.io/wso2/api-platform/testbench:0.1.0", wantFound: true},
-		{name: "a version replaced by another release of the framework",
-			listing: `{"Path":"github.com/wso2/api-platform/tests/framework","Version":"v0.4.2",` +
-				`"Replace":{"Path":"github.com/wso2/api-platform/tests/framework","Version":"v0.4.1"}}`,
-			want: "ghcr.io/wso2/api-platform/testbench:0.4.1", wantFound: true},
-		{name: "replaced by a local checkout",
-			listing: `{"Path":"github.com/wso2/api-platform/tests/framework","Version":"v0.1.0",` +
-				`"Replace":{"Path":"../framework","Dir":"/src/framework"}}`},
-		{name: "replaced by another module",
-			listing: `{"Path":"github.com/wso2/api-platform/tests/framework","Version":"v0.1.0",` +
-				`"Replace":{"Path":"github.com/fork/framework","Version":"v0.1.0"}}`},
-		{name: "an untagged revision",
-			listing: `{"Path":"github.com/wso2/api-platform/tests/framework","Version":"v0.1.1-0.20261014000000-abcdef123456"}`},
-		{name: "a pre-release",
-			listing: `{"Path":"github.com/wso2/api-platform/tests/framework","Version":"v0.2.0-rc1"}`},
-		{name: "no version", listing: `{"Path":"github.com/wso2/api-platform/tests/framework"}`},
-		{name: "output that is not a module", listing: "go: not a module"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			image, found := pinnedTestbenchImage([]byte(tt.listing))
-			require.Equal(t, tt.wantFound, found)
-			require.Equal(t, tt.want, image)
-		})
-	}
-}
-
-func TestPinTestbenchImageNamesTheReleaseTheModuleResolves(t *testing.T) {
+func TestTestbenchImageProblemExplainsHowToNameTheImage(t *testing.T) {
 	t.Setenv(testbench.EnvImageTestbench, "")
 
-	pinTestbenchImage()
+	problem := testbenchImageProblem()
 
-	require.Regexp(t, `^ghcr\.io/wso2/api-platform/testbench:\d+\.\d+\.\d+$`, os.Getenv(testbench.EnvImageTestbench))
+	require.Contains(t, problem, testbench.EnvImageTestbench+" is not set")
+	require.Contains(t, problem, "export "+testbench.EnvImageTestbench+"=$(make -s it-testbench)")
 }
 
-func TestPinTestbenchImageLeavesAnImageTheEnvironmentNames(t *testing.T) {
-	t.Setenv(testbench.EnvImageTestbench, "example.com/testbench:custom")
+func TestTestbenchImageProblemAcceptsAnImageTheEnvironmentNames(t *testing.T) {
+	t.Setenv(testbench.EnvImageTestbench, "apip-testbench:local")
 
-	pinTestbenchImage()
-
-	require.Equal(t, "example.com/testbench:custom", os.Getenv(testbench.EnvImageTestbench))
+	require.Empty(t, testbenchImageProblem())
+	require.Equal(t, "apip-testbench:local", os.Getenv(testbench.EnvImageTestbench))
 }
 
 func TestControllerPoliciesAreTheOnesTheControllerRequires(t *testing.T) {

@@ -35,10 +35,8 @@ jobs:
   coverage:
     name: Integration coverage (latest gateway)
     runs-on: ubuntu-24.04
-    # packages: read lets GITHUB_TOKEN pull the testbench image from GHCR.
     permissions:
       contents: read
-      packages: read
     steps:
       - name: Checkout gateway-controllers
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -60,30 +58,54 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        continue-on-error: true
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # The testbench is built from api-platform main, as in it.yml: the commit is resolved once
+      # and the image is cached under a key of the testbench's own content, so a run reuses it until
+      # the testbench changes. Runs on main save to main's cache, which every pull request can read.
+      - name: Resolve the api-platform commit
+        id: testbench
+        run: python3 scripts/it/testbench-image.py resolve --workdir "$RUNNER_TEMP/api-platform" >> "$GITHUB_OUTPUT"
 
-      # The same testbench image as it.yml: the one published with the framework release that
-      # tests/it/go.mod pins, built from the module's source when it cannot be pulled.
-      - name: Provide the testbench image
-        working-directory: tests/it
+      # A cache that cannot be read is treated as empty: the image is built instead.
+      - name: Restore the testbench image
+        id: restore
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/testbench/testbench.tar.gz
+          key: ${{ steps.testbench.outputs.key }}
+
+      - name: Build the testbench image
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: >-
+          python3 scripts/it/testbench-image.py build --workdir "$RUNNER_TEMP/api-platform"
+          --out "$RUNNER_TEMP/testbench/testbench.tar.gz"
+
+      - name: Save the testbench image
+        if: steps.restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/testbench/testbench.tar.gz
+          key: ${{ steps.testbench.outputs.key }}
+
+      - name: Load the testbench image
+        env:
+          SHA: ${{ steps.testbench.outputs.sha }}
+          KEY: ${{ steps.testbench.outputs.key }}
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          module=github.com/wso2/api-platform/tests/framework
-          go mod download "$module"
-          version="$(go list -m -f '{{.Version}}' "$module")"
-          image="ghcr.io/wso2/api-platform/testbench:${version#v}"
-          if docker pull "$image"; then
-            exit 0
-          fi
-          echo "::warning::Could not pull $image; building it from the pinned module source instead"
-          dir="$(go list -m -f '{{.Dir}}' "$module")"
-          docker build -f "$dir/testbench/Dockerfile" -t "$image" "$dir"
+          python3 scripts/it/testbench-image.py load "$RUNNER_TEMP/testbench/testbench.tar.gz"
+          {
+            echo "### Testbench"
+            echo
+            echo "Built from api-platform [\`${SHA:0:12}\`](https://github.com/wso2/api-platform/commit/$SHA), key \`$KEY\`."
+            if [[ "$CACHE_HIT" == "true" ]]; then
+              echo "The image was reused from the cache."
+            else
+              echo "The image was built: no cached image had this key."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Builds the latest gateway with every policy instrumented, runs every suite on SQLite and
       # fails if a block fails. The report and the upload below run either way: a failing block
@@ -92,6 +114,8 @@ jobs:
         shell: bash
         env:
           BLOCK_PARALLEL: ${{ inputs.block_parallel || vars.IT_BLOCK_PARALLEL }}
+          # The suites boot this image as the testbench; make it builds none when it is set.
+          APIP_IT_IMAGE_TESTBENCH: ${{ steps.testbench.outputs.image }}
         run: |
           set -euo pipefail
           # The value reaches the Makefile's shell commands, so only its shape gets in.

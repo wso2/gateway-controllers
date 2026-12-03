@@ -27,12 +27,10 @@
 package suite
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -81,61 +79,24 @@ type Config struct {
 
 // Main parses the suite flags and runs the tests. Call it from TestMain.
 func Main(m *testing.M, cfg Config) {
-	pinTestbenchImage()
+	if problem := testbenchImageProblem(); problem != "" {
+		fmt.Fprintln(os.Stderr, problem)
+		os.Exit(2)
+	}
 	suiterun.Main(m, options(cfg))
 }
 
-const (
-	testbenchRepository = "ghcr.io/wso2/api-platform/testbench"
-	frameworkModule     = "github.com/wso2/api-platform/tests/framework"
-)
-
-// releasedVersion matches a tagged release, not a pre-release or an untagged revision.
-var releasedVersion = regexp.MustCompile(`^v(\d+\.\d+\.\d+)$`)
-
-// pinTestbenchImage points the framework at the testbench image published with the framework
-// release the suites run on, unless the environment already names one. The framework chooses that
-// image from the module versions embedded in the running binary, and a binary built by `go test`
-// embeds none, so left alone it asks for an image that only a local build creates. The release is
-// the one the Go workspace resolves (`make it-workspace` generates it): a suite's own go.mod does
-// not name the framework, only tests/it/go.mod does.
-func pinTestbenchImage() {
+// testbenchImageProblem explains how to name the testbench image when the environment names none,
+// and returns "" when it does. The testbench is built from api-platform's source, never pulled
+// (scripts/it/testbench-image.py), so there is no image to fall back to: left unset, the framework
+// would ask for one that does not exist. make it and the workflows set it.
+func testbenchImageProblem() string {
 	if os.Getenv(testbench.EnvImageTestbench) != "" {
-		return
+		return ""
 	}
-	listing, err := exec.Command("go", "list", "-m", "-json", frameworkModule).Output()
-	if err != nil {
-		return
-	}
-	if image, ok := pinnedTestbenchImage(listing); ok {
-		os.Setenv(testbench.EnvImageTestbench, image)
-	}
-}
-
-// pinnedTestbenchImage returns the testbench image of the released framework that the output of
-// `go list -m -json` describes. A framework replaced with a local checkout or another module, or
-// at an untagged revision or a pre-release, has none: the framework then uses the image that
-// checkout builds.
-func pinnedTestbenchImage(listing []byte) (string, bool) {
-	var module struct {
-		Version string
-		Replace *struct{ Path, Version string }
-	}
-	if err := json.Unmarshal(listing, &module); err != nil {
-		return "", false
-	}
-	version := module.Version
-	if module.Replace != nil {
-		if module.Replace.Path != frameworkModule {
-			return "", false
-		}
-		version = module.Replace.Version
-	}
-	match := releasedVersion.FindStringSubmatch(version)
-	if match == nil {
-		return "", false
-	}
-	return testbenchRepository + ":" + match[1], true
+	return fmt.Sprintf("%[1]s is not set, so the suite has no testbench image to boot. Build one from "+
+		"api-platform and name it, from the repository root: export %[1]s=$(make -s it-testbench)",
+		testbench.EnvImageTestbench)
 }
 
 // Run executes the suite declared in it-suite.yaml in the working directory, which `go test` sets
