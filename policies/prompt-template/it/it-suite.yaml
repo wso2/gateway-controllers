@@ -45,3 +45,6 @@ blocks:
       - name: prompt-template
         features:
           - features/prompt_template.feature
+      - name: prompt-template-resolution
+        features:
+          - features/prompt_template_resolution.feature
