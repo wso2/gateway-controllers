@@ -516,8 +516,14 @@ func findQueryValue(rawPath, key string) (queryValue, error) {
 
 // scanQuery scans the &-separated key=value pairs of raw from offset start. Byte
 // ranges in the result are offsets into raw.
+//
+// Parsers differ on the details: some split on ';' too, some compare keys ignoring
+// case or surrounding spaces, some read "model[]" as "model". So every pair is also
+// split on ';' and compared the way any of them could; if they would find a model
+// this scan did not, the model is ambiguous.
 func scanQuery(raw string, start int, key string) (queryValue, error) {
 	var result queryValue
+	lenient := 0
 	for cursor := start; cursor <= len(raw); {
 		end := strings.IndexByte(raw[cursor:], '&')
 		if end < 0 {
@@ -526,28 +532,33 @@ func scanQuery(raw string, start int, key string) (queryValue, error) {
 			end += cursor
 		}
 		segment := raw[cursor:end]
-		rawKey, valueOffset := segment, len(segment)
-		if eq := strings.IndexByte(segment, '='); eq >= 0 {
-			rawKey, valueOffset = segment[:eq], eq+1
-		}
+		rawKey, rawValue, _ := strings.Cut(segment, "=")
 		decodedKey, err := url.QueryUnescape(rawKey)
 		if err != nil {
 			return queryValue{}, errMalformedModel
 		}
 		if decodedKey == key {
-			valueStart := cursor + valueOffset
 			// A parser that also splits on ';' reads only the part before it, which
 			// may be a model this check never sees.
-			if strings.IndexByte(raw[valueStart:end], ';') >= 0 {
+			if strings.IndexByte(rawValue, ';') >= 0 {
 				return queryValue{}, errAmbiguousModel
 			}
-			value, err := url.QueryUnescape(raw[valueStart:end])
+			value, err := url.QueryUnescape(rawValue)
 			if err != nil {
 				return queryValue{}, errMalformedModel
 			}
 			result.count++
 			if result.count == 1 {
-				result.decoded, result.start, result.end = value, valueStart, end
+				result.decoded, result.start, result.end = value, end-len(rawValue), end
+			}
+		}
+		for _, field := range strings.Split(segment, ";") {
+			name, _, _ := strings.Cut(field, "=")
+			if decoded, err := url.QueryUnescape(name); err == nil {
+				name = decoded
+			}
+			if keyVariant(name, key) {
+				lenient++
 			}
 		}
 		if end == len(raw) {
@@ -555,38 +566,25 @@ func scanQuery(raw string, start int, key string) (queryValue, error) {
 		}
 		cursor = end + 1
 	}
-	// Parsers differ on the details: some split on ';' too, some compare keys ignoring
-	// case or surrounding spaces, some read "model[]" as "model". If any of them would
-	// find a model this scan did not, the model is ambiguous.
-	if lenientKeyCount(raw[start:], key) != result.count {
+	if lenient != result.count {
 		return queryValue{}, errAmbiguousModel
 	}
 	return result, nil
 }
 
-// lenientKeyCount counts the pairs of a query string or form body whose key any common
-// parser could read as key.
-func lenientKeyCount(raw, key string) int {
-	count := 0
-	for _, segment := range strings.FieldsFunc(raw, func(r rune) bool { return r == '&' || r == ';' }) {
-		name, _, _ := strings.Cut(segment, "=")
-		if decoded, err := url.QueryUnescape(name); err == nil {
-			name = decoded
-		}
-		// The whole key is compared first, ignoring case and surrounding spaces, so a
-		// configured key that holds a '[' still matches its own variants.
-		if strings.EqualFold(strings.TrimSpace(name), key) {
-			count++
-			continue
-		}
-		if open := strings.IndexByte(name, '['); open >= 0 {
-			name = name[:open]
-		}
-		if strings.EqualFold(strings.TrimSpace(name), key) {
-			count++
-		}
+// keyVariant reports whether some parser reads a query, form or multipart field name
+// as key: the name itself, the name in another case or with surrounding spaces (form
+// binders such as ASP.NET's), or the name followed by a bracket suffix such as "[]" or
+// "[0]" (PHP, Rack, multer). The whole name is compared first, so a key that holds a
+// '[' still matches its own variants.
+func keyVariant(name, key string) bool {
+	if strings.EqualFold(strings.TrimSpace(name), key) {
+		return true
 	}
-	return count
+	if open := strings.IndexByte(name, '['); open >= 0 {
+		return strings.EqualFold(strings.TrimSpace(name[:open]), key)
+	}
+	return false
 }
 
 // --- Form bodies ---
@@ -670,9 +668,7 @@ func extractFromForm(kind formKind, boundary string, body []byte, key string) (s
 				return "", false, err
 			}
 			if name != key {
-				// Form binders such as ASP.NET's match field names ignoring case, and
-				// binders such as PHP's, Rack's or multer's read "model[]" as "model".
-				if formNameVariant(name, key) {
+				if keyVariant(name, key) {
 					return "", false, errAmbiguousModel
 				}
 				continue
@@ -723,19 +719,6 @@ func partName(part *multipart.Part) (string, error) {
 		return "", errMalformedModel
 	}
 	return params["name"], nil
-}
-
-// formNameVariant reports whether a multipart field name that is not exactly key is
-// read as key by some form binder: the same name in another case or with surrounding
-// spaces, or the name followed by a bracket suffix such as "[]" or "[0]".
-func formNameVariant(name, key string) bool {
-	if strings.EqualFold(strings.TrimSpace(name), key) {
-		return true
-	}
-	if open := strings.IndexByte(name, '['); open >= 0 {
-		return strings.EqualFold(strings.TrimSpace(name[:open]), key)
-	}
-	return false
 }
 
 // rewriteForm replaces the model field of a form body. A URL-encoded body changes
@@ -812,7 +795,8 @@ type payloadValue struct {
 	start, end int
 }
 
-// readPayload reads a JSON body strictly and returns the value at the JSONPath.
+// readPayload reads a JSON body strictly, in one pass, and returns the value at the
+// JSONPath.
 //
 // The body must be one JSON object of valid UTF-8 with nothing after it, that
 // encoding/json (what the transformers use) can decode: a number out of the float64
@@ -824,16 +808,15 @@ func readPayload(body []byte, segments []pathSegment) (payloadValue, error) {
 		return payloadValue{}, errMalformedModel
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
-	var payload map[string]any
-	if err := dec.Decode(&payload); err != nil || payload == nil {
-		return payloadValue{}, errMalformedModel
-	}
-	if _, err := dec.Token(); err != io.EOF {
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return payloadValue{}, errMalformedModel
 	}
 	var value payloadValue
-	if err := walkValue(json.NewDecoder(bytes.NewReader(body)), segments, &value); err != nil {
+	if err := walkContainer(dec, '{', segments, &value); err != nil {
 		return payloadValue{}, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return payloadValue{}, errMalformedModel
 	}
 	return value, nil
 }
@@ -877,10 +860,15 @@ func walkValue(dec *json.Decoder, remaining []pathSegment, found *payloadValue) 
 	if err != nil {
 		return errMalformedModel
 	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
+	if delim, ok := tok.(json.Delim); ok {
+		return walkContainer(dec, delim, remaining, found)
 	}
+	return nil
+}
+
+// walkContainer consumes the members or elements of the object or array whose opening
+// delimiter was just read, and its closing delimiter.
+func walkContainer(dec *json.Decoder, delim json.Delim, remaining []pathSegment, found *payloadValue) error {
 	switch delim {
 	case '{':
 		var seen map[string]struct{}
@@ -941,19 +929,25 @@ func walkValue(dec *json.Decoder, remaining []pathSegment, found *payloadValue) 
 }
 
 // walkChild consumes one member or element: the value at the end of the path is
-// recorded, a value on the path is walked, and any other value is skipped whole.
+// recorded, a value on the path is walked, and any other value is decoded the way the
+// transformers decode it, so a body they cannot read fails here too.
 func walkChild(dec *json.Decoder, child []pathSegment, target bool, found *payloadValue) error {
 	if len(child) > 0 {
 		return walkValue(dec, child, found)
 	}
+	if !target {
+		var skipped any
+		if err := dec.Decode(&skipped); err != nil {
+			return errMalformedModel
+		}
+		return nil
+	}
 	var raw json.RawMessage
-	if err := dec.Decode(&raw); err != nil {
+	if err := dec.Decode(&raw); err != nil || json.Unmarshal(raw, new(any)) != nil {
 		return errMalformedModel
 	}
-	if target {
-		end := int(dec.InputOffset())
-		*found = payloadValue{raw: raw, start: end - len(raw), end: end}
-	}
+	end := int(dec.InputOffset())
+	*found = payloadValue{raw: raw, start: end - len(raw), end: end}
 	return nil
 }
 

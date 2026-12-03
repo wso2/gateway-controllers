@@ -205,10 +205,9 @@ func (p *Policy) OnRequestBody(_ context.Context, reqCtx *policy.RequestContext,
 // multipart body is read from the field of the same name, so endpoints that upload
 // files are checked too.
 func (p *Policy) onPayload(req request, loc modelLocation) policy.RequestAction {
-	skippable := mayCarryNoModel(req.ctx.Method, req.ctx.Headers)
 	content := req.body
 	if len(bytes.TrimSpace(content)) == 0 {
-		return p.missing(req, locationPayload, skippable, nil)
+		return p.missing(req, locationPayload, req.skippable(false, true), nil)
 	}
 
 	// The body decides how it is read, not the Content-Type a client chose: anything
@@ -220,11 +219,10 @@ func (p *Policy) onPayload(req request, loc modelLocation) policy.RequestAction 
 			return p.missing(req, locationPayload, false, err)
 		}
 		if kind != formNone {
-			return p.onFormBody(req, loc, kind, boundary, skippable)
+			return p.onFormBody(req, loc, kind, boundary)
 		}
-		// Neither JSON nor a form. A text body, or one in an encoding the gateway did
-		// not decode, is not skipped: an upstream could still find a model in it.
-		return p.missing(req, locationPayload, skippable && opaqueBodySkippable(req.ctx.Headers), nil)
+		// Neither JSON nor a form, so the body was not searched for a model.
+		return p.missing(req, locationPayload, req.skippable(false, false), nil)
 	}
 
 	value, err := readPayload(content, loc.segments)
@@ -238,9 +236,7 @@ func (p *Policy) onPayload(req request, loc modelLocation) policy.RequestAction 
 		return p.missing(req, locationPayload, false, errMalformedModel)
 	}
 	if !present || strings.TrimSpace(requested) == "" {
-		// A JSON request without a model is skipped only for a method that carries
-		// no inference body.
-		return p.missing(req, locationPayload, isBodylessMethod(req.ctx.Method), nil)
+		return p.missing(req, locationPayload, req.skippable(true, true), nil)
 	}
 	return p.apply(req, locationPayload, requested, func(model string) (policy.UpstreamRequestModifications, error) {
 		body, err := value.splice(content, model)
@@ -250,7 +246,7 @@ func (p *Policy) onPayload(req request, loc modelLocation) policy.RequestAction 
 
 // onFormBody checks the model field of a URL-encoded or multipart body. A form
 // without the field (a file upload, for example) is a request without a model.
-func (p *Policy) onFormBody(req request, loc modelLocation, kind formKind, boundary string, skippable bool) policy.RequestAction {
+func (p *Policy) onFormBody(req request, loc modelLocation, kind formKind, boundary string) policy.RequestAction {
 	key := loc.formKey()
 	if key == "" {
 		return p.missing(req, locationPayload, false, errMalformedModel)
@@ -260,7 +256,7 @@ func (p *Policy) onFormBody(req request, loc modelLocation, kind formKind, bound
 		return p.missing(req, locationPayload, false, err)
 	}
 	if !found {
-		return p.missing(req, locationPayload, skippable, nil)
+		return p.missing(req, locationPayload, req.skippable(false, true), nil)
 	}
 	return p.apply(req, locationPayload, requested, func(model string) (policy.UpstreamRequestModifications, error) {
 		body, err := rewriteForm(kind, boundary, req.body, key, model)
@@ -293,10 +289,8 @@ func (p *Policy) onRequestLine(req request, loc modelLocation) policy.RequestAct
 			return *p.configurationError(req, causeWrongOrder, outcome{},
 				"the path has no model but the body names one: the transformer has not run yet, or the endpoint does not carry its model where the template says")
 		}
-		skippable := mayCarryNoModel(req.ctx.Method, req.ctx.Headers) &&
-			(!bodyIsJSON || isBodylessMethod(req.ctx.Method)) &&
-			(len(req.body) == 0 || opaqueBodySkippable(req.ctx.Headers))
-		return p.missing(req, loc.kind, skippable, nil)
+		// The body is not where the template puts the model, so it was not searched.
+		return p.missing(req, loc.kind, req.skippable(bodyIsJSON, false), nil)
 	}
 	if bodyModel.found && bodyModel.model != strings.TrimSpace(requested) {
 		return *p.invalidModel(req, locationPayload, "the body's model differs from the model in the "+string(loc.kind))
@@ -383,8 +377,7 @@ func (p *Policy) apply(req request, kind locationKind, requested string,
 		}
 		updateEffectiveModelKeys(req.meta, out.effective)
 	}
-	p.record(req.meta, out, out.decision())
-	mods.AnalyticsMetadata = analytics(out, out.decision())
+	mods.AnalyticsMetadata = decide(req.meta, out, out.decision())
 	return mods
 }
 
@@ -392,7 +385,7 @@ func (p *Policy) apply(req request, kind locationKind, requested string,
 // to send instead of forwarding, or nil with the outcome to apply.
 func (p *Policy) evaluate(req request, kind locationKind, rawRequested string) (outcome, *policy.ImmediateResponse) {
 	requested := strings.TrimSpace(rawRequested)
-	out := outcome{requested: requested, effective: rawRequested}
+	out := outcome{requested: requested, effective: requested}
 
 	if len(requested) > maxModelLength {
 		return out, p.invalidModel(req, kind, fmt.Sprintf("the requested model is longer than %d bytes", maxModelLength))
@@ -433,8 +426,7 @@ func (p *Policy) evaluate(req request, kind locationKind, rawRequested string) (
 // skippable.
 func (p *Policy) missing(req request, kind locationKind, skippable bool, reason error) policy.RequestAction {
 	if reason == nil && skippable && p.cfg.access.onMissingModel == missingModelSkip {
-		p.record(req.meta, outcome{}, decisionSkipped)
-		return policy.UpstreamRequestModifications{AnalyticsMetadata: analytics(outcome{}, decisionSkipped)}
+		return policy.UpstreamRequestModifications{AnalyticsMetadata: decide(req.meta, outcome{}, decisionSkipped)}
 	}
 	description := "the request does not carry a model"
 	if reason != nil {
@@ -443,26 +435,31 @@ func (p *Policy) missing(req request, kind locationKind, skippable bool, reason 
 	return *p.invalidModel(req, kind, description)
 }
 
+// reject records the decision and builds the response sent instead of forwarding.
+func reject(req request, out outcome, decision string, status int, body []byte, fault policy.FaultDetails) *policy.ImmediateResponse {
+	fault.Direction = policy.DirectionRequest
+	return &policy.ImmediateResponse{
+		StatusCode: status,
+		// A new map for every response: the kernel owns what it is given.
+		Headers:           map[string]string{"content-type": "application/json"},
+		Body:              body,
+		AnalyticsMetadata: decide(req.meta, out, decision),
+		IsFault:           true,
+		Fault:             &fault,
+	}
+}
+
 // invalidModel rejects a request whose model is missing, unreadable, ambiguous or too
 // long with 400 invalid_model. The fault code names where the model should have been.
 func (p *Policy) invalidModel(req request, kind locationKind, description string) *policy.ImmediateResponse {
-	p.record(req.meta, outcome{}, decisionInvalid)
 	slog.Debug("model-access-control: request rejected without a usable model",
 		append(req.logAttrs(), "reason", description)...)
-	return &policy.ImmediateResponse{
-		StatusCode:        statusInvalidModel,
-		Headers:           jsonHeaders(),
-		Body:              bodyInvalidModel,
-		AnalyticsMetadata: analytics(outcome{}, decisionInvalid),
-		IsFault:           true,
-		Fault: &policy.FaultDetails{
-			Code:        invalidModelFaultCode(kind),
-			Type:        policy.FaultTypeValidation,
-			Direction:   policy.DirectionRequest,
-			Message:     "The request does not specify a usable model.",
-			Description: description,
-		},
-	}
+	return reject(req, outcome{}, decisionInvalid, statusInvalidModel, bodyInvalidModel, policy.FaultDetails{
+		Code:        invalidModelFaultCode(kind),
+		Type:        policy.FaultTypeValidation,
+		Message:     "The request does not specify a usable model.",
+		Description: description,
+	})
 }
 
 func invalidModelFaultCode(kind locationKind) string {
@@ -477,30 +474,20 @@ func invalidModelFaultCode(kind locationKind) string {
 }
 
 func (p *Policy) denied(req request, out outcome, description string) *policy.ImmediateResponse {
-	p.record(req.meta, out, decisionDenied)
 	slog.Debug("model-access-control: requested model denied",
 		append(req.logAttrs(), "requestedModel", bound(out.requested), "mode", string(p.cfg.access.mode))...)
-	return &policy.ImmediateResponse{
-		StatusCode:        statusModelNotFound,
-		Headers:           jsonHeaders(),
-		Body:              bodyModelNotFound,
-		AnalyticsMetadata: analytics(out, decisionDenied),
-		IsFault:           true,
-		Fault: &policy.FaultDetails{
-			Code:        policy.FaultCodeAuthForbidden,
-			Type:        policy.FaultTypeAuthorization,
-			Direction:   policy.DirectionRequest,
-			Message:     "The requested model is not permitted.",
-			Description: description,
-		},
-	}
+	return reject(req, out, decisionDenied, statusModelNotFound, bodyModelNotFound, policy.FaultDetails{
+		Code:        policy.FaultCodeAuthForbidden,
+		Type:        policy.FaultTypeAuthorization,
+		Message:     "The requested model is not permitted.",
+		Description: description,
+	})
 }
 
 // configurationError rejects a request the policy cannot check or rewrite because of
 // how the gateway is set up. It is logged at ERROR once per route, cause and provider, then at
 // DEBUG, so a client cannot flood the log.
 func (p *Policy) configurationError(req request, cause string, out outcome, description string) *policy.ImmediateResponse {
-	p.record(req.meta, out, decisionError)
 	provider := requestProvider(req.meta)
 	attrs := append(req.logAttrs(), "route", p.route, "provider", provider, "cause", cause, "reason", description)
 	if _, logged := p.loggedFaults.LoadOrStore(cause+"\x00"+provider, struct{}{}); logged {
@@ -508,28 +495,27 @@ func (p *Policy) configurationError(req request, cause string, out outcome, desc
 	} else {
 		slog.Error("model-access-control: request could not be processed", attrs...)
 	}
-	return &policy.ImmediateResponse{
-		StatusCode:        statusConfigurationError,
-		Headers:           jsonHeaders(),
-		Body:              bodyConfigurationError,
-		AnalyticsMetadata: analytics(out, decisionError),
-		IsFault:           true,
-		Fault: &policy.FaultDetails{
-			Code:        policy.FaultCodeMediationFailed,
-			Type:        policy.FaultTypeMediation,
-			Direction:   policy.DirectionRequest,
-			Message:     "The request could not be processed.",
-			Description: description,
-		},
-	}
+	return reject(req, out, decisionError, statusConfigurationError, bodyConfigurationError, policy.FaultDetails{
+		Code:        policy.FaultCodeMediationFailed,
+		Type:        policy.FaultTypeMediation,
+		Message:     "The request could not be processed.",
+		Description: description,
+	})
 }
 
-// record publishes the per-request result for later policies.
-func (p *Policy) record(meta map[string]any, out outcome, decision string) {
+// decide publishes the per-request result for later policies and returns its
+// analytics metadata, with client-supplied names cut to maxLoggedModelLength.
+func decide(meta map[string]any, out outcome, decision string) map[string]any {
 	meta[MetadataRequestedModel] = out.requested
-	meta[MetadataEffectiveModel] = strings.TrimSpace(out.effective)
+	meta[MetadataEffectiveModel] = out.effective
 	meta[MetadataDecision] = decision
 	meta[MetadataMappingMatched] = out.fromMapping
+	return map[string]any{
+		analyticsDecision:       decision,
+		analyticsRequestedModel: bound(out.requested),
+		analyticsEffectiveModel: bound(out.effective),
+		analyticsMappingMatched: out.fromMapping,
+	}
 }
 
 // updateEffectiveModelKeys sets the model a transformer stored before this policy ran
@@ -541,20 +527,6 @@ func updateEffectiveModelKeys(meta map[string]any, model string) {
 			meta[key] = model
 		}
 	}
-}
-
-func analytics(out outcome, decision string) map[string]any {
-	return map[string]any{
-		analyticsDecision:       decision,
-		analyticsRequestedModel: bound(out.requested),
-		analyticsEffectiveModel: bound(strings.TrimSpace(out.effective)),
-		analyticsMappingMatched: out.fromMapping,
-	}
-}
-
-// jsonHeaders returns a new map for every response; the kernel owns what it is given.
-func jsonHeaders() map[string]string {
-	return map[string]string{"content-type": "application/json"}
 }
 
 // bound cuts a client-supplied model name to maxLoggedModelLength bytes on a UTF-8
@@ -587,31 +559,38 @@ func declaresBody(headers *policy.Headers) bool {
 	return false
 }
 
-// mayCarryNoModel reports whether a request is one onMissingModel: skip may forward:
-// a method that carries no inference body, or a body that is not JSON. A JSON request
-// without a model is never skipped, so skip cannot become a bypass. The callers
-// narrow this further for text bodies and bodies that parse as JSON.
-func mayCarryNoModel(method string, headers *policy.Headers) bool {
-	if isBodylessMethod(method) {
-		return true
+// skippable reports whether onMissingModel: skip may forward this request, which has
+// no model. Only a request that cannot carry one qualifies, so skip cannot become a
+// bypass:
+//   - the method carries no inference body (GET, HEAD, DELETE, OPTIONS), or the one
+//     Content-Type is not JSON;
+//   - a JSON body (bodyIsJSON) qualifies only with such a method;
+//   - a body the policy did not search for the model in full (searched is false) must
+//     not be text, or in an encoding the gateway left undecoded (1.2.0 decodes only
+//     gzip and br): an upstream could still find a model in it.
+func (r request) skippable(bodyIsJSON, searched bool) bool {
+	bodyless := isBodylessMethod(r.ctx.Method)
+	mediaType := singleMediaType(r.ctx.Headers)
+	if bodyIsJSON && !bodyless {
+		return false
 	}
-	mediaType := singleMediaType(headers)
-	return mediaType != "" && mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json")
+	if !searched && len(r.body) > 0 && (strings.HasPrefix(mediaType, "text/") || undecodedEncoding(r.ctx.Headers)) {
+		return false
+	}
+	return bodyless || (mediaType != "" && mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json"))
 }
 
-// opaqueBodySkippable reports whether a body that is neither JSON nor a form may be
-// skipped: not text, and not in an encoding the gateway left undecoded (1.2.0 decodes
-// only gzip and br), where a model could still be hidden.
-func opaqueBodySkippable(headers *policy.Headers) bool {
-	if isTextBody(headers) {
+// undecodedEncoding reports a Content-Encoding other than identity.
+func undecodedEncoding(headers *policy.Headers) bool {
+	if headers == nil {
 		return false
 	}
 	for _, value := range headers.Get("content-encoding") {
 		if enc := strings.ToLower(strings.TrimSpace(value)); enc != "" && enc != "identity" {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func isBodylessMethod(method string) bool {
@@ -643,11 +622,6 @@ func looksLikeJSON(body []byte) bool {
 }
 
 var utf8BOM = []byte("\xef\xbb\xbf")
-
-// isTextBody reports a text/* content type.
-func isTextBody(headers *policy.Headers) bool {
-	return strings.HasPrefix(singleMediaType(headers), "text/")
-}
 
 // singleMediaType returns the lower-cased media type of a single Content-Type header,
 // or "" when there is none or more than one.

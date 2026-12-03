@@ -88,9 +88,6 @@ type fallbackConfig struct {
 // the gateway controller merges provider-template values (requestModel, promptTokens
 // and so on) into the settings of a per-operation attachment.
 func parseConfig(params map[string]any) (*config, error) {
-	if params == nil {
-		return nil, fmt.Errorf("'models' is required")
-	}
 	access, err := parseAccess(params)
 	if err != nil {
 		return nil, err
@@ -274,54 +271,38 @@ func compileFullMatch(flags, pattern, field string) (*regexp.Regexp, error) {
 	return re, nil
 }
 
+// captureRef matches what regexp.Expand reads after a '$': "$$", "${...}" (also an
+// unterminated "${"), or the longest run of Unicode letters, digits and underscores,
+// which is empty for a lone '$'.
+var captureRef = regexp.MustCompile(`\$(\$|\{[^}]*\}?|[\p{L}\p{Nd}_]*)`)
+
 // validateExpansion rejects a replacement that could expand to an unusable model:
 // a reference to a capture group the expression does not define (Go expands it to
 // an empty string), an empty or unterminated ${}, or a replacement made only of
 // capture references that can all be empty. dynamic reports whether the replacement
 // inserts any capture group.
 func validateExpansion(re *regexp.Regexp, replacement, field string) (dynamic bool, err error) {
-	numGroups := re.NumSubexp()
-	names := map[string]struct{}{}
-	for _, name := range re.SubexpNames() {
-		if name != "" {
-			names[name] = struct{}{}
-		}
-	}
-
-	literal := false
-	for i := 0; i < len(replacement); i++ {
-		if replacement[i] != '$' {
-			if !unicode.IsSpace(rune(replacement[i])) {
-				literal = true
-			}
-			continue
-		}
-		if i+1 < len(replacement) && replacement[i+1] == '$' {
+	// Any text outside the references other than ASCII white space is literal.
+	literal := strings.Trim(captureRef.ReplaceAllString(replacement, ""), " \t\n\v\f\r") != ""
+	for _, match := range captureRef.FindAllStringSubmatch(replacement, -1) {
+		ref := match[1]
+		switch {
+		case ref == "" || ref == "$":
+			// "$$" and a lone '$' are kept literally by regexp.Expand.
 			literal = true
-			i++
 			continue
-		}
-		ref, next, braced, closed := readCaptureRef(replacement, i+1)
-		if braced && !closed {
-			return false, fmt.Errorf("'%s' has an unterminated '${'", field)
-		}
-		if ref == "" {
-			if braced {
+		case ref[0] == '{':
+			if !strings.HasSuffix(ref, "}") {
+				return false, fmt.Errorf("'%s' has an unterminated '${'", field)
+			}
+			if ref = ref[1 : len(ref)-1]; ref == "" {
 				return false, fmt.Errorf("'%s' has an empty capture reference '${}'", field)
 			}
-			// A lone '$' is kept literally by regexp.Expand.
-			literal = true
-			continue
 		}
-		i = next - 1
 		dynamic = true
-		if index := captureIndex(ref); index >= 0 {
-			if index > numGroups {
-				return false, fmt.Errorf("'%s' references capture group $%s, but the expression has %d group(s)", field, ref, numGroups)
-			}
-			continue
-		}
-		if _, ok := names[ref]; !ok {
+		if index := captureIndex(ref); index > re.NumSubexp() {
+			return false, fmt.Errorf("'%s' references capture group $%s, but the expression has %d group(s)", field, ref, re.NumSubexp())
+		} else if index < 0 && re.SubexpIndex(ref) < 0 {
 			return false, fmt.Errorf("'%s' references capture group '%s', which the expression does not define", field, ref)
 		}
 	}
@@ -332,31 +313,6 @@ func validateExpansion(re *regexp.Regexp, replacement, field string) (dynamic bo
 		return false, fmt.Errorf("'%s' can expand to an empty model name", field)
 	}
 	return dynamic, nil
-}
-
-// readCaptureRef reads the group name after a '$' at start, following the naming
-// rules of regexp.Expand: ${name}, or the longest run of Unicode letters, digits
-// and underscores.
-func readCaptureRef(s string, start int) (ref string, next int, braced, closed bool) {
-	if start >= len(s) {
-		return "", start, false, false
-	}
-	if s[start] == '{' {
-		end := strings.IndexByte(s[start:], '}')
-		if end < 0 {
-			return "", len(s), true, false
-		}
-		return s[start+1 : start+end], start + end + 1, true, true
-	}
-	i := start
-	for i < len(s) {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
-			break
-		}
-		i += size
-	}
-	return s[start:i], i, false, false
 }
 
 // captureIndex returns the group number a reference names, or -1 when regexp.Expand
@@ -431,15 +387,8 @@ func hasControl(value string) bool {
 //
 // A blank model is never permitted, whatever the mode.
 func (a accessConfig) permits(model string) bool {
-	trimmed := strings.TrimSpace(model)
-	if trimmed == "" {
-		return false
-	}
-	listed := a.lists(trimmed)
-	if a.mode == modeAllow {
-		return listed
-	}
-	return !listed
+	model = strings.TrimSpace(model)
+	return model != "" && a.lists(model) == (a.mode == modeAllow)
 }
 
 // lists reports whether the trimmed model is one of the models (ignoring case) or
