@@ -54,3 +54,6 @@ blocks:
       - name: prompt-template-missing
         features:
           - features/prompt_template_missing.feature
+      - name: prompt-template-jsonpath
+        features:
+          - features/prompt_template_jsonpath.feature
