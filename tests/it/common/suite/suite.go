@@ -95,7 +95,8 @@ func testbenchImageProblem() string {
 		return ""
 	}
 	return fmt.Sprintf("%[1]s is not set, so the suite has no testbench image to boot. Build one from "+
-		"api-platform and name it, from the repository root: export %[1]s=$(make -s it-testbench)",
+		"api-platform and name it, from the repository root: export %[1]s=$(make -s it-testbench). "+
+		"If that command printed an error, fix it first: it leaves %[1]s empty, which counts as unset.",
 		testbench.EnvImageTestbench)
 }
 

@@ -148,6 +148,13 @@ class ResolveTests(unittest.TestCase):
             with self.assertRaisesRegex(tbi.Failure, "did the testbench move"):
                 self.resolve(origin, tmp)
 
+    def test_a_git_failure_is_reported_as_itself_not_as_a_moved_testbench(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(tbi.Failure) as caught:
+                tbi.key_of_checkout(tmp)  # not a git repository
+            self.assertIn("exit code 128", str(caught.exception))
+            self.assertNotIn("did the testbench move", str(caught.exception))
+
     def test_checks_out_only_the_framework(self):
         with tempfile.TemporaryDirectory() as origin, tempfile.TemporaryDirectory() as tmp:
             api_platform(origin)

@@ -163,10 +163,19 @@ def fetch(workdir, repo_url=REPO_URL, ref=REF):
 def key_of_checkout(workdir):
     hashes = []
     for path in key_paths():
+        # With --verify --quiet, a path the commit lacks exits 1 without a message. Any other
+        # problem exits 128, and git prints its own message to stderr.
+        args = ["git", "-C", str(workdir), "rev-parse", "--verify", "--quiet", f"HEAD:{path}"]
         try:
-            hashes.append(run(["git", "-C", str(workdir), "rev-parse", f"HEAD:{path}"], capture=True))
-        except Failure as err:
-            raise Failure(f"api-platform has no {path} at this commit; did the testbench move?") from err
+            result = subprocess.run(args, text=True, stdout=subprocess.PIPE)
+        except FileNotFoundError as err:
+            raise Failure(f"git is not installed: {err}") from err
+        if result.returncode == 1:
+            raise Failure(f"api-platform has no {path} at this commit; did the testbench move?")
+        if result.returncode != 0:
+            raise Failure(f"could not read {path} in {workdir}: `{' '.join(args)}` failed "
+                          f"with exit code {result.returncode}")
+        hashes.append(result.stdout.strip())
     return cache_key(hashes)
 
 

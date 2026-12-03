@@ -50,7 +50,9 @@ so a policy developer never reads or changes api-platform. They are owned here a
 
 ## Run the tests
 
-You need Go, Docker and network access to GHCR. With Rancher Desktop or Colima, point the tools at
+You need Go, Docker and network access. The gateway images come from GHCR. The testbench build
+clones api-platform from GitHub and pulls its base images from Docker Hub and `gcr.io`. It also
+downloads Go modules through the Go module proxy. With Rancher Desktop or Colima, point the tools at
 the VM's socket first (Docker Desktop needs nothing):
 
 ```bash

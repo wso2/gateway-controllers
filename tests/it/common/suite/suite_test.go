@@ -103,6 +103,7 @@ func TestTestbenchImageProblemExplainsHowToNameTheImage(t *testing.T) {
 
 	require.Contains(t, problem, testbench.EnvImageTestbench+" is not set")
 	require.Contains(t, problem, "export "+testbench.EnvImageTestbench+"=$(make -s it-testbench)")
+	require.Contains(t, problem, "If that command printed an error, fix it first")
 }
 
 func TestTestbenchImageProblemAcceptsAnImageTheEnvironmentNames(t *testing.T) {
