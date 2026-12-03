@@ -1,0 +1,10 @@
+{
+  "name": "model-access-control",
+  "displayName": "Model Access Control",
+  "version": "0.8",
+  "provider": "Choreo Labs",
+  "categories": [
+    "AI"
+  ],
+  "description": "Allows or denies the requested LLM model, reading it where the provider's template says. A denied model is rejected with 404 model_not_found, or sent to a fallback model. Attach it after any router or transformer."
+}
