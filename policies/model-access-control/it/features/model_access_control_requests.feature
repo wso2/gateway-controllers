@@ -74,6 +74,7 @@ Feature: Model access control on request bodies
       | top-level array      | [{"model":"gpt-4o"}]                             |
       | number out of range  | {"model":"gpt-4o","temperature":1e1000}          |
       | control character    | {"model":"gpt\u0001-4o","messages":[]}           |
+      | invisible character  | {"model":"gpt-4o\u200b","messages":[]}           |
 
   Scenario: Encoded, mislabelled and binary bodies
     # Invalid UTF-8 and a byte order mark: rejected.

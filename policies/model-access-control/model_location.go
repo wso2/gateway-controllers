@@ -109,7 +109,7 @@ func parseModelLocation(raw any) (modelLocation, error) {
 		}
 		loc.identifier = strings.ToLower(identifier)
 	case locationQuery:
-		if hasControl(identifier) || strings.ContainsAny(identifier, "&=#?") {
+		if hasControlOrInvisible(identifier) || strings.ContainsAny(identifier, "&=#?") {
 			return modelLocation{}, fmt.Errorf("'requestModel.identifier' must be a query parameter name, got %q", identifier)
 		}
 	case locationPath:

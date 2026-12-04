@@ -81,8 +81,11 @@ type fallbackConfig struct {
 	model    string
 }
 
-// parseConfig validates the policy settings. Every error here fails the deployment
-// instead of surfacing on the first request.
+// parseConfig validates the policy settings. The gateway checks only the schema at
+// deploy time, so an error here does not fail the deployment: the route gets no
+// policy chain, and the gateway answers 500 to every request on it. Errors are kept
+// for settings the policy cannot run with (a regular expression that does not
+// compile, for example), never for ones it can safely read another way.
 //
 // Only the policy's own settings are read. Any other key, at any level, is ignored:
 // the gateway controller merges provider-template values (requestModel, promptTokens
@@ -151,11 +154,10 @@ func parseModels(raw any) (map[string]struct{}, error) {
 		if err != nil {
 			return nil, err
 		}
-		key := normalizeKey(value)
-		if _, exists := models[key]; exists {
-			return nil, fmt.Errorf("'%s' repeats an earlier model (names are compared ignoring case)", field)
-		}
-		models[key] = struct{}{}
+		// Names that differ only in case or outer spaces are one model. They are not
+		// an error: the gateway checks only the schema at deploy time, so an error here
+		// would take the route down instead of failing the deployment.
+		models[normalizeKey(value)] = struct{}{}
 	}
 	return models, nil
 }
@@ -345,7 +347,7 @@ func nonBlankString(raw any, field string) (string, error) {
 }
 
 // modelName reads a configured model name: listed, fallback or mapping target. It
-// must be valid UTF-8 without control characters or U+FFFD, and at most
+// must be valid UTF-8 without control or invisible characters or U+FFFD, and at most
 // maxModelLength characters. These are the rules evaluate applies to a requested
 // model, so every configured name can be requested.
 func modelName(raw any, field string) (string, error) {
@@ -353,8 +355,8 @@ func modelName(raw any, field string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if hasControl(value) || !utf8.ValidString(value) || strings.ContainsRune(value, utf8.RuneError) {
-		return "", fmt.Errorf("'%s' must be valid UTF-8 without control characters or U+FFFD", field)
+	if hasControlOrInvisible(value) || !utf8.ValidString(value) || strings.ContainsRune(value, utf8.RuneError) {
+		return "", fmt.Errorf("'%s' must be valid UTF-8 without control or invisible characters or U+FFFD", field)
 	}
 	if tooLong(value) {
 		return "", fmt.Errorf("'%s' must be at most %d characters, got %d", field, maxModelLength, utf8.RuneCountInString(value))
@@ -362,9 +364,15 @@ func modelName(raw any, field string) (string, error) {
 	return value, nil
 }
 
-func hasControl(value string) bool {
+// hasControlOrInvisible reports a control character, or a character that is
+// invisible when shown: a format character (U+200B zero width space, U+200D, U+FEFF,
+// bidirectional marks, tag characters), a variation selector, or another default
+// ignorable code point (U+034F, U+3164 and others). No model name holds one, and a
+// name with one looks the same as a listed name while it is a different string, so
+// a deny list would miss it.
+func hasControlOrInvisible(value string) bool {
 	for _, r := range value {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
 			return true
 		}
 	}
@@ -425,7 +433,7 @@ func (f *fallbackConfig) resolve(trimmed string) fallbackResult {
 			continue
 		}
 		expanded := strings.TrimSpace(string(pm.re.ExpandString(nil, pm.to, trimmed, idx)))
-		if expanded == "" || hasControl(expanded) || tooLong(expanded) {
+		if expanded == "" || hasControlOrInvisible(expanded) || tooLong(expanded) {
 			return fallbackResult{found: true, fromMapping: true, unusable: true}
 		}
 		return fallbackResult{model: expanded, found: true, fromMapping: true, dynamic: pm.dynamic}

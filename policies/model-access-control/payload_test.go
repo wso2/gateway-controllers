@@ -48,6 +48,37 @@ func TestPayload_DenyList(t *testing.T) {
 	unchanged(t, run(p, openai(`{"model":"gpt-4o"}`).context()))
 }
 
+// A model with an invisible character is not a listed name, so a deny list would
+// forward it while it looks like a denied one. It is rejected in every mode, raw or
+// as a JSON escape, and never sent to a fallback.
+func TestPayload_InvisibleCharacters(t *testing.T) {
+	deny := mustPolicy(t, map[string]any{"mode": "deny", "models": []any{"gpt-4"}})
+	allow := mustPolicy(t, with(allowList("gpt-4"), "fallback", map[string]any{"model": "gpt-4"}))
+	invisible := []rune{
+		0x00ad, 0x034f, 0x061c, 0x115f, 0x180e, 0x200b, 0x200d, 0x200e, 0x202e,
+		0x2060, 0x2064, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0xe0067, 0xe0100,
+	}
+	for _, r := range invisible {
+		bodies := []string{`{"model":"gpt-4` + string(r) + `"}`}
+		if r <= 0xffff {
+			bodies = append(bodies, fmt.Sprintf(`{"model":"gpt-4%su%04x"}`, "\\", r))
+		}
+		for _, body := range bodies {
+			for name, p := range map[string]*Policy{"deny": deny, "allow": allow} {
+				action := run(p, openai(body).context())
+				if resp, ok := action.(policy.ImmediateResponse); !ok || resp.StatusCode != statusInvalidModel {
+					t.Fatalf("%s U+%04X %q: %+v, want 400", name, r, body, action)
+				}
+				rejectedAt(t, action, locationPayload)
+			}
+		}
+	}
+	// Positive controls: visible names still pass or are denied as before.
+	unchanged(t, run(deny, openai(`{"model":"gpt-4o"}`).context()))
+	rejected(t, run(deny, openai(`{"model":"gpt-4"}`).context()), 404)
+	unchanged(t, run(allow, openai(`{"model":"gpt-4"}`).context()))
+}
+
 // A fallback changes only the bytes of the model value: key order, spacing, escapes,
 // large numbers and other "model" keys deeper in the body stay as the client sent them.
 func TestPayload_FallbackSplicesOnlyTheModelValue(t *testing.T) {

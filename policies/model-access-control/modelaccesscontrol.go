@@ -121,8 +121,11 @@ var (
 	_ policy.RequestPolicy = (*Policy)(nil)
 )
 
-// GetPolicy parses, validates and compiles the configuration, so a bad configuration
-// fails the deployment rather than the first request.
+// GetPolicy parses, validates and compiles the configuration once, when the gateway
+// builds the route's policy chain. The gateway checks only the schema at deploy time,
+// so a configuration refused here is still deployed: the route then has no policy
+// chain, and the gateway answers 500 to every request on it. The reason is logged at
+// ERROR below.
 func GetPolicy(metadata policy.PolicyMetadata, params map[string]any) (policy.Policy, error) {
 	return newPolicy(metadata, params, policy.GetLazyResourceStoreInstance())
 }
@@ -396,11 +399,12 @@ func (p *Policy) evaluate(req request, kind locationKind, rawRequested string) (
 	if tooLong(requested) {
 		return out, p.invalidModel(req, kind, fmt.Sprintf("the requested model is longer than %d characters", maxModelLength))
 	}
-	// No model name holds a control character or invalid UTF-8 (which a JSON decoder
-	// turns into U+FFFD). Such a name is not on any list, so a deny rule would let it
-	// through, while an upstream that strips or truncates it could read a denied model.
-	if hasControl(requested) || !utf8.ValidString(requested) || strings.ContainsRune(requested, utf8.RuneError) {
-		return out, p.invalidModel(req, kind, "the requested model contains control characters or invalid UTF-8")
+	// No model name holds a control or invisible character or invalid UTF-8 (which a
+	// JSON decoder turns into U+FFFD). Such a name is not on any list, so a deny rule
+	// would let it through, while an upstream that strips or truncates it could read a
+	// denied model.
+	if hasControlOrInvisible(requested) || !utf8.ValidString(requested) || strings.ContainsRune(requested, utf8.RuneError) {
+		return out, p.invalidModel(req, kind, "the requested model contains control or invisible characters or invalid UTF-8")
 	}
 
 	if p.cfg.access.permits(requested) {
@@ -428,8 +432,8 @@ func (p *Policy) evaluate(req request, kind locationKind, rawRequested string) (
 }
 
 // missing handles a request whose model cannot be established. skippable is true only
-// for a request that cannot carry a model; an ambiguous or unreadable model is never
-// skippable.
+// for a request that carries no model where this policy can see it (see skippable);
+// an ambiguous or unreadable model is never skippable.
 func (p *Policy) missing(req request, kind locationKind, skippable bool, reason error) policy.RequestAction {
 	if reason == nil && skippable && p.cfg.access.onMissingModel == missingModelSkip {
 		return policy.UpstreamRequestModifications{AnalyticsMetadata: decide(req.meta, outcome{}, decisionSkipped)}
@@ -571,8 +575,9 @@ func declaresBody(headers *policy.Headers) bool {
 }
 
 // skippable reports whether onMissingModel: skip may forward this request, which has
-// no model. Only a request that cannot carry one qualifies, so skip cannot become a
-// bypass:
+// no model. It qualifies only in the cases below. The provider may still apply its
+// default model to a skipped request (a form without a model field, for example), as
+// the docs say:
 //   - the method carries no inference body (GET, HEAD, DELETE, OPTIONS), or the one
 //     Content-Type is not JSON;
 //   - a JSON body (bodyIsJSON) qualifies only with such a method;

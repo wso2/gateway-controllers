@@ -47,7 +47,7 @@ parameters:
       title: On Missing Model
       type: string
       x-wso2-policy-advanced-param: true
-      description: What to do with a request that has no model. skip forwards only requests that cannot carry one.
+      description: What to do with a request that has no model. skip forwards bodyless, binary and form requests that have none, unchecked.
       enum: [deny, skip]
       default: deny
     fallback:

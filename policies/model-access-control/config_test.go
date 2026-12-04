@@ -39,6 +39,21 @@ func TestParseConfig_Defaults(t *testing.T) {
 	}
 }
 
+// Names that differ only in case or outer spaces are one model, not a deploy error:
+// the gateway would deploy the error and then answer 500 on the route.
+func TestParseConfig_RepeatedNamesCountOnce(t *testing.T) {
+	cfg, err := parseConfig(map[string]any{"models": []any{"gpt-4o", "GPT-4O", " gpt-4o ", "o1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.access.models) != 2 {
+		t.Fatalf("models = %v, want gpt-4o and o1 once each", cfg.access.models)
+	}
+	p := mustPolicy(t, map[string]any{"models": []any{"gpt-4o", "GPT-4O"}})
+	unchanged(t, run(p, openai(`{"model":"Gpt-4o"}`).context()))
+	rejected(t, run(p, openai(`{"model":"o1"}`).context()), 404)
+}
+
 // Only the policy's own settings are read: template values merged in by the controller,
 // and any other key at any level, are ignored.
 func TestParseConfig_IgnoresUnknownKeys(t *testing.T) {
@@ -80,13 +95,16 @@ func TestParseConfig_Errors(t *testing.T) {
 		"mode other":             {"mode": "other", "models": []any{"a"}},
 		"mode in another case":   {"mode": "DENY", "models": []any{"a"}},
 		"mode not a string":      {"mode": 1, "models": []any{"a"}},
-		"repeat ignoring case":   {"models": []any{"gpt-4o", "GPT-4O"}},
 		"blank name":             {"models": []any{"  "}},
 		"name not a string":      {"models": []any{1}},
 		"name over 1024 bytes":   {"models": []any{strings.Repeat("a", 1025)}},
 		"control character":      {"models": []any{"a\tb"}},
 		"invalid UTF-8":          {"models": []any{"a\xffb"}},
 		"U+FFFD in a name":       {"models": []any{"a\uFFFDb"}},
+		"zero width space":       {"models": []any{"gpt-4o" + string(rune(0x200b))}},
+		"variation selector":     {"models": []any{"a" + string(rune(0xfe0f))}},
+		"invisible in fallback":  {"models": []any{"a"}, "fallback": map[string]any{"model": "b" + string(rune(0x2060))}},
+		"invisible in a target":  {"models": []any{"a"}, "fallback": mappings("x", "y"+string(rune(0xfeff)))},
 		"U+FFFD in a fallback":   {"models": []any{"a"}, "fallback": map[string]any{"model": "\uFFFD"}},
 		"bad modelPatterns RE2":  {"models": []any{"a"}, "modelPatterns": []any{"("}},
 		"modelPatterns not list": {"models": []any{"a"}, "modelPatterns": "a.*"},
