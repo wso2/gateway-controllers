@@ -10,8 +10,9 @@ The framework itself stays pinned in tests/it/go.mod.
 One commit of api-platform main is resolved once and every build of a run uses it, so the jobs of
 a run test the same testbench even when main moves while they run. The image is named after a key
 computed from what goes into it: the git hashes of tests/framework/testbench (which holds the
-Dockerfile) and of the module's go.mod and go.sum. A commit that changes nothing there gives the
-same key, so a cached image of that key is still the right one.
+Dockerfile) and of the module's go.mod and go.sum, and a hash of this script, which decides how
+the image is built and saved. A commit that changes none of these gives the same key, so a cached
+image of that key is still the right one.
 
 The key holds because the testbench binary compiles only packages under testbench/. The build
 checks this and fails when the testbench imports another package of the framework module, whose
@@ -46,8 +47,6 @@ FRAMEWORK_DIR = "tests/framework"
 TESTBENCH_DIR = FRAMEWORK_DIR + "/testbench"
 DOCKERFILE = "testbench/Dockerfile"  # relative to FRAMEWORK_DIR, the build context
 MODULE = "github.com/wso2/api-platform/tests/framework"
-# Changing what the key covers changes this, so a cached image of the old definition is not reused.
-KEY_VERSION = "v1"
 IMAGE_REPOSITORY = "apip-testbench"
 LOCAL_IMAGE = IMAGE_REPOSITORY + ":local"
 
@@ -82,12 +81,18 @@ def key_paths():
     return [TESTBENCH_DIR, FRAMEWORK_DIR + "/go.mod", FRAMEWORK_DIR + "/go.sum"]
 
 
+def recipe_digest():
+    """A hash of this script. It decides how the image is built and saved, so it is in the key."""
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
 def cache_key(hashes):
     """The key of an image built from content with these git hashes, one per key_paths() entry."""
     if len(hashes) != len(key_paths()):
         raise ValueError(f"expected {len(key_paths())} hashes, got {len(hashes)}")
-    text = "\n".join(f"{path} {digest}" for path, digest in zip(key_paths(), hashes))
-    return f"testbench-{KEY_VERSION}-" + hashlib.sha256(text.encode()).hexdigest()[:20]
+    lines = [f"{path} {digest}" for path, digest in zip(key_paths(), hashes)]
+    lines.append(f"recipe {recipe_digest()}")
+    return "testbench-" + hashlib.sha256("\n".join(lines).encode()).hexdigest()[:20]
 
 
 def image_for(key):
@@ -146,7 +151,7 @@ def check_imports(testbench_dir, commit):
         raise Failure(
             f"the testbench at api-platform {commit} imports framework packages outside "
             f"testbench/, which the image key does not cover ({listed}). Add their folders to "
-            f"key_paths() in scripts/it/testbench-image.py and raise KEY_VERSION."
+            f"key_paths() in scripts/it/testbench-image.py."
         )
 
 

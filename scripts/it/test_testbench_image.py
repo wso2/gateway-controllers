@@ -48,20 +48,29 @@ def commit_change(root, relative, text):
 
 
 class KeyTests(unittest.TestCase):
-    def test_the_key_depends_on_every_hash_and_names_its_version(self):
+    def test_the_key_depends_on_every_hash(self):
         key = tbi.cache_key(["a", "b", "c"])
-        self.assertRegex(key, r"^testbench-v1-[0-9a-f]{20}$")
+        self.assertRegex(key, r"^testbench-[0-9a-f]{20}$")
         self.assertEqual(key, tbi.cache_key(["a", "b", "c"]))
         self.assertNotEqual(key, tbi.cache_key(["a", "b", "d"]))
         self.assertNotEqual(key, tbi.cache_key(["x", "b", "c"]))
+
+    def test_the_key_changes_with_the_script(self):
+        key = tbi.cache_key(["a", "b", "c"])
+        original = tbi.recipe_digest
+        try:
+            tbi.recipe_digest = lambda: "a changed script"
+            self.assertNotEqual(key, tbi.cache_key(["a", "b", "c"]))
+        finally:
+            tbi.recipe_digest = original
 
     def test_the_key_needs_one_hash_per_path(self):
         with self.assertRaises(ValueError):
             tbi.cache_key(["a", "b"])
 
     def test_the_image_is_a_local_name_derived_from_the_key(self):
-        self.assertEqual("apip-testbench:v1-0123456789abcdef0123",
-                         tbi.image_for("testbench-v1-0123456789abcdef0123"))
+        self.assertEqual("apip-testbench:0123456789abcdef0123",
+                         tbi.image_for("testbench-0123456789abcdef0123"))
 
 
 class ImportTests(unittest.TestCase):
@@ -95,7 +104,7 @@ class ImportTests(unittest.TestCase):
     def test_the_import_check_fails_with_a_way_forward(self):
         with tempfile.TemporaryDirectory() as tmp:
             write(tmp, "server.go", f'package testbench\n\nimport "{MODULE}/core/catalog"\n')
-            with self.assertRaisesRegex(tbi.Failure, r"abc123.*server\.go imports .*core/catalog.*KEY_VERSION"):
+            with self.assertRaisesRegex(tbi.Failure, r"abc123.*server\.go imports .*core/catalog.*key_paths"):
                 tbi.check_imports(tmp, "abc123")
             write(tmp, "server.go", 'package testbench\n\nimport "fmt"\n')
             tbi.check_imports(tmp, "abc123")

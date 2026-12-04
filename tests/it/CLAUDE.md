@@ -303,7 +303,7 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   framework steps.
 - `scripts/it/testbench-image.py` builds it. `make it` runs it when `APIP_IT_IMAGE_TESTBENCH` is
   unset: it resolves api-platform `main`, builds the image and names it after a key of the
-  testbench's content (`apip-testbench:v1-<hash>`), and reuses an image of the same key already on
+  testbench's content (`apip-testbench:<hash>`), and reuses an image of the same key already on
   your machine. `make -s it-testbench` does the same and prints the image name.
 - To try a testbench change before it is merged, point `API_PLATFORM_DIR` at your api-platform
   checkout: `make it` and `make it-testbench` then build the testbench of that checkout as it is
@@ -316,9 +316,10 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   of the same pull request reuse it until the testbench changes, and a pull request can also use
   one cached by a run on `main`. The run summary names the api-platform commit and whether the
   image was reused.
-- The key covers `tests/framework/testbench` and the module's `go.mod` and `go.sum`, because the
-  testbench compiles only its own packages. The build fails when the testbench imports another
-  framework package; widen the key in the script before allowing such an import.
+- The key covers `tests/framework/testbench`, the module's `go.mod` and `go.sum`, and the script
+  itself, so a change to how the script builds the image also gives a new key. The testbench
+  compiles only its own packages. The build fails when the testbench imports another framework
+  package; widen the key in the script before allowing such an import.
 
 ## Troubleshooting
 
