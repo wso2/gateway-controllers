@@ -217,6 +217,14 @@ func TestLimitsCountCharacters(t *testing.T) {
 	padded.body = strings.Replace(multipart.body, name, "  "+name+"  ", 1)
 	unchanged(t, run(p, padded.context()))
 	unchanged(t, run(p, openai(`{"model":"  `+name+`  "}`).context()))
+	// 1,024 four-byte characters and a trailing space are more than
+	// utf8.UTFMax*maxModelLength bytes, but the trimmed name is within the limit.
+	wide := strings.Repeat(string(rune(0x1F600)), maxModelLength) // 4096 bytes
+	pw := mustPolicy(t, allowList(wide))
+	wideForm := multipart
+	wideForm.body = strings.Replace(multipart.body, name, wide+" ", 1)
+	unchanged(t, run(pw, wideForm.context()))
+	unchanged(t, run(pw, openai(`{"model":"`+wide+` "}`).context()))
 
 	for field, params := range map[string]map[string]any{
 		"models":        allowList(name + "é"),
