@@ -61,6 +61,7 @@ func newPolicySteps(topo *frameworkruntime.Topology) *policySteps {
 // behaviour, and give it a unit test in steps_test.go.
 func (s *policySteps) register(sc *godog.ScenarioContext) {
 	sc.Step(`^the JWT "([^"]*)" should verify against the JWK Set "([^"]*)"$`, s.jwtShouldVerify)
+	sc.Step(`^the JWT "([^"]*)" should verify against a key in the JWK Set "([^"]*)"$`, s.jwtShouldVerifyWithAnyKey)
 	sc.Step(`^the JWT "([^"]*)" should not verify against the JWK Set "([^"]*)" once its claims are altered$`, s.alteredJWTShouldNotVerify)
 	sc.Step(`^the JWT "([^"]*)" (header|claim) "([^"]*)" should (be|contain) "([^"]*)"$`, s.jwtMemberShouldMatch)
 	sc.Step(`^the JWT "([^"]*)" (header|claim) "([^"]*)" should not exist$`, s.jwtMemberShouldNotExist)
@@ -191,6 +192,30 @@ func (s *policySteps) jwtShouldVerify(ctx context.Context, tokenKey, setKey stri
 		return err
 	}
 	return verifyJWT(token, keys)
+}
+
+// jwtShouldVerifyWithAnyKey is for a gateway whose signing key depends on its release. A JWT with
+// a kid is verified with that key. A JWT without one is verified when any key of the set with the
+// JWT's alg accepts it.
+func (s *policySteps) jwtShouldVerifyWithAnyKey(ctx context.Context, tokenKey, setKey string) error {
+	token, err := s.resolveJWT(ctx, tokenKey)
+	if err != nil {
+		return err
+	}
+	keys, err := s.resolveJWKSet(ctx, setKey)
+	if err != nil {
+		return err
+	}
+	if kid, _ := token.header["kid"].(string); kid != "" {
+		return verifyJWT(token, keys)
+	}
+	alg, _ := token.header["alg"].(string)
+	for _, key := range keys {
+		if key.Alg == alg && verifySignature(key, alg, []byte(token.signingInput), token.signature) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("JWT %q has no kid and no key of alg %q in JWK Set %q verifies it", tokenKey, alg, setKey)
 }
 
 // alteredJWTShouldNotVerify keeps the signature and changes one claim. A verifier that accepts the

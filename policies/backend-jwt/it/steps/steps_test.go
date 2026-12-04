@@ -473,3 +473,36 @@ func TestJWTClaimShouldBeJSON(t *testing.T) {
 		t.Error("an invalid expected value passed")
 	}
 }
+
+func TestJWTShouldVerifyWithAnyKey(t *testing.T) {
+	policy := newRSASigner(t, "RS256", "policy")
+	gateway := newECSigner(t, "ES256", "gateway", elliptic.P256())
+	other := newRSASigner(t, "RS256", "other")
+	set := jwkSet(t, policy.jwk(t), gateway.jwk(t))
+	steps := newPolicySteps(nil)
+	check := func(token string) error {
+		ctx := scenario(map[string]any{"jwt": token, "set": set})
+		return steps.jwtShouldVerifyWithAnyKey(ctx, "jwt", "set")
+	}
+
+	noKid := func(s signer) string {
+		return s.sign(t, map[string]any{"alg": s.alg, "typ": "JWT"}, baseClaims())
+	}
+	for name, token := range map[string]string{
+		"policy key, no kid":  noKid(policy),
+		"gateway key, no kid": noKid(gateway),
+		"gateway key, kid":    gateway.token(t, baseClaims()),
+	} {
+		if err := check(token); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, token := range map[string]string{
+		"unknown key, no kid": noKid(other),
+		"unknown key, kid":    other.token(t, baseClaims()),
+	} {
+		if check(token) == nil {
+			t.Errorf("%s: verified against a set that lacks its key", name)
+		}
+	}
+}

@@ -27,8 +27,12 @@ import (
 	"github.com/wso2/gateway-controllers/policies/backend-jwt/it/steps"
 )
 
-// jwt-auth authenticates the caller whose identity backend-jwt forwards.
-var config = suite.Config{Register: steps.Register, Companions: []string{"jwt-auth"}}
+// jwt-auth, api-key-auth and basic-auth authenticate the caller whose identity backend-jwt
+// forwards.
+var config = suite.Config{
+	Register:   steps.Register,
+	Companions: []string{"jwt-auth", "api-key-auth", "basic-auth"},
+}
 
 func TestMain(m *testing.M) {
 	suite.Main(m, config)
