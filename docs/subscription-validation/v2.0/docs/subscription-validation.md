@@ -31,7 +31,7 @@ This policy uses a single-level configuration model where all parameters are con
 At runtime the policy behaves as follows:
 
 1. It first attempts to read the subscription token from `subscriptionKeyHeader`.
-2. If no header token is present and `subscriptionKeyCookie` is non-empty, it attempts to read the token from the named cookie.
+2. If no header token is present and `subscriptionKeyCookie` is non-empty, it attempts to read the token from the named cookie. A value in double quotes (`sub-key="tok-1"`) is read without them.
 3. If no token is present, it uses the application id that an earlier policy recorded in the `x-wso2-application-id` metadata.
 4. The token or application is validated against the subscription store for the target API. If no active subscription is found, the request is rejected with `403`.
 5. On success the token header (or cookie) is removed from the upstream request and the subscription is recorded in the request metadata.

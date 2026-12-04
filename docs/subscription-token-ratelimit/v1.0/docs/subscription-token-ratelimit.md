@@ -82,7 +82,7 @@ The policy delegates counting to the `advanced-ratelimit` engine and takes the s
 |-----------|------|----------|---------|-------------|
 | `algorithm` | string | No | `"fixed-window"` | `"fixed-window"` (a counter per window) or `"gcra"` (smooth limiting). |
 | `backend` | string | No | `"memory"` | `"memory"` counts per gateway replica; `"redis"` counts across replicas exactly; `"redis-local-async"` counts locally and reconciles with Redis asynchronously (bounded overshoot). |
-| `redis` | object | No | - | Redis connection (`host`, `port`, `username`, `password`, `db`, `keyPrefix`, `failureMode`, `connectionTimeout`, `readTimeout`, `writeTimeout`, `poolSize`, `tls.*`), as for `advanced-ratelimit`. With `failureMode` `open` (default) requests pass when Redis is unavailable; with `closed` they are rejected. |
+| `redis` | object | No | - | Redis connection (`host`, `port`, `username`, `password`, `db`, `keyPrefix`, `failureMode`, `connectionTimeout`, `readTimeout`, `writeTimeout`, `poolSize`, `tls.*`), as for `advanced-ratelimit`. With `failureMode` `open` (default) requests pass when Redis is unavailable. With `closed`, a request whose condition has `onExceed: reject` is rejected with `429`, also when Redis can't be reached while the limiter is first set up; with `onExceed: allow` it passes. |
 | `memory` | object | No | - | In-memory storage (`maxEntries`, `cleanupInterval`). |
 | `local` | object | No | - | `redis-local-async` tuning (`syncInterval`, `flushWorkers`, `maxPipelineCommands`, `maxLocalEntries`). |
 

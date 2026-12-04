@@ -189,3 +189,48 @@ func TestDelegateCacheKeyNamesTheCondition(t *testing.T) {
 		t.Fatalf("conditions %q and %q share a delegate cache key", a.ID, b.ID)
 	}
 }
+
+// redisAt returns system params for a Redis at a port nothing listens on, so building a limiter
+// fails to reach it.
+func redisAt(t *testing.T, failureMode string) map[string]interface{} {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, portText, _ := net.SplitHostPort(ln.Addr().String())
+	_ = ln.Close()
+	port, _ := strconv.Atoi(portText)
+	return map[string]interface{}{
+		"backend": "redis",
+		"redis": map[string]interface{}{
+			"host": host, "port": float64(port), "failureMode": failureMode,
+			"connectionTimeout": "200ms", "readTimeout": "200ms", "writeTimeout": "200ms",
+		},
+	}
+}
+
+// TestLimiterBuildFailureFollowsFailureMode: when the limiter can't be built because Redis is
+// unreachable, failureMode closed rejects a call whose condition rejects and lets it through with
+// onExceed allow; failureMode open lets it through.
+func TestLimiterBuildFailureFollowsFailureMode(t *testing.T) {
+	storeTemplate(t, "openai", openAISpec())
+	build := func(mode string) *SubscriptionTokenRateLimitPolicy {
+		p, err := GetPolicy(policy.PolicyMetadata{RouteName: "chat-" + mode, APIName: t.Name()}, redisAt(t, mode))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.(*SubscriptionTokenRateLimitPolicy)
+	}
+	closed := build("closed")
+	resp, ok := call(t, closed, "sub-1", "openai", tokenConditions(100, "total", "reject"), usageBody).(policy.ImmediateResponse)
+	if !ok || resp.StatusCode != 429 || string(resp.Body) != `{"error":"rate_limit_unavailable","message":"Subscription limit could not be checked"}` {
+		t.Fatalf("closed, reject: got %#v", resp)
+	}
+	if isBlocked(call(t, closed, "sub-2", "openai", tokenConditions(100, "total", "allow"), usageBody)) {
+		t.Fatal("closed, allow: the call must pass")
+	}
+	if isBlocked(call(t, build("open"), "sub-1", "openai", tokenConditions(100, "total", "reject"), usageBody)) {
+		t.Fatal("open: the call must pass")
+	}
+}

@@ -189,3 +189,51 @@ func TestDelegateCacheKeyNamesTheCondition(t *testing.T) {
 		t.Fatalf("conditions %q and %q share a delegate cache key", a.ID, b.ID)
 	}
 }
+
+// redisAt returns system params for a Redis at a port nothing listens on, so building a limiter
+// fails to reach it.
+func redisAt(t *testing.T, failureMode string) map[string]interface{} {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, portText, _ := net.SplitHostPort(ln.Addr().String())
+	_ = ln.Close()
+	port, _ := strconv.Atoi(portText)
+	return map[string]interface{}{
+		"backend": "redis",
+		"redis": map[string]interface{}{
+			"host": host, "port": float64(port), "failureMode": failureMode,
+			"connectionTimeout": "200ms", "readTimeout": "200ms", "writeTimeout": "200ms",
+		},
+	}
+}
+
+// TestLimiterBuildFailureFollowsFailureMode: when the limiter can't be built because Redis is
+// unreachable, failureMode closed rejects a tool call whose condition rejects, as a JSON-RPC error;
+// with onExceed allow, or failureMode open, the call passes.
+func TestLimiterBuildFailureFollowsFailureMode(t *testing.T) {
+	build := func(mode string) *SubscriptionToolRateLimitPolicy {
+		p, err := GetPolicy(policy.PolicyMetadata{RouteName: "mcp-" + mode, APIName: t.Name()}, redisAt(t, mode))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.(*SubscriptionToolRateLimitPolicy)
+	}
+	send := func(p *SubscriptionToolRateLimitPolicy, onExceed string) policy.RequestHeaderAction {
+		return p.OnRequestHeaders(context.Background(), modernRequest(t, "sub-1", toolConditions(5, onExceed), "tools/call"), nil)
+	}
+	closed := build("closed")
+	resp, ok := send(closed, "reject").(policy.ImmediateResponse)
+	if !ok || resp.StatusCode != 429 || !strings.Contains(string(resp.Body), `"jsonrpc":"2.0"`) ||
+		!strings.Contains(string(resp.Body), "Subscription limit could not be checked") {
+		t.Fatalf("closed, reject: got %#v", resp)
+	}
+	if _, blocked := send(closed, "allow").(policy.ImmediateResponse); blocked {
+		t.Fatal("closed, allow: the call must pass")
+	}
+	if _, blocked := send(build("open"), "reject").(policy.ImmediateResponse); blocked {
+		t.Fatal("open: the call must pass")
+	}
+}

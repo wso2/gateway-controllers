@@ -809,3 +809,32 @@ func decodeConditions(t *testing.T, raw interface{}) []policyenginev1.Subscripti
 	}
 	return out
 }
+
+func TestGetCookieValueUnquotes(t *testing.T) {
+	for _, tc := range []struct{ header, want string }{
+		{`sub-key=tok-1`, "tok-1"},
+		{`sub-key="tok-1"`, "tok-1"},
+		{`other=x; sub-key="tok-1"; more=y`, "tok-1"},
+		{`sub-key=""`, ""},
+		{`sub-key="tok-1`, `"tok-1`},
+		{`sub-key=tok-1"`, `tok-1"`},
+		{`other=x`, ""},
+	} {
+		h := policy.NewHeaders(map[string][]string{"Cookie": {tc.header}})
+		if got := getCookieValue(h, "sub-key"); got != tc.want {
+			t.Errorf("Cookie %q: got %q, want %q", tc.header, got, tc.want)
+		}
+	}
+}
+
+func TestOnRequestHeaders_AllowsQuotedTokenFromCookie(t *testing.T) {
+	store := newStore([]policyenginev1.SubscriptionData{
+		{APIId: "api-1", SubscriptionToken: policyenginev1.HashSubscriptionToken("tok-1"), Status: "ACTIVE"},
+	})
+	cfg := defaultCfg()
+	cfg.SubscriptionKeyCookie = "sub-key"
+	p := newPolicy(cfg, store)
+	action := p.OnRequestHeaders(context.Background(), headerCtxWithCookie("api-1", `"tok-1"`, "sub-key"), make(map[string]interface{}))
+	assertSuccess(t, action)
+	assertCookieStripped(t, action, "sub-key")
+}

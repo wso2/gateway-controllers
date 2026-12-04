@@ -379,6 +379,15 @@ func conditionsJSON(conditions []policyenginev1.SubscriptionCondition) string {
 	return string(b)
 }
 
+// unquoteCookieValue removes the double quotes a cookie value may be sent in (RFC 6265, section 4.1.1).
+// A value with a quote at one end only is returned as it is, and won't match a subscription.
+func unquoteCookieValue(v string) string {
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		return v[1 : len(v)-1]
+	}
+	return v
+}
+
 // getCookieValue parses the Cookie header and returns the value for the given cookie name.
 // Returns empty string if the cookie is not found or Cookie header is missing.
 func getCookieValue(headers *policy.Headers, name string) string {
@@ -402,7 +411,7 @@ func getCookieValue(headers *policy.Headers, name string) string {
 			}
 			cookieName := strings.TrimSpace(part[:idx])
 			if strings.EqualFold(cookieName, name) {
-				return strings.TrimSpace(part[idx+1:])
+				return unquoteCookieValue(strings.TrimSpace(part[idx+1:]))
 			}
 		}
 	}

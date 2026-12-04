@@ -189,3 +189,58 @@ func TestDelegateCacheKeyNamesTheCondition(t *testing.T) {
 		t.Fatalf("conditions %q and %q share a delegate cache key", a.ID, b.ID)
 	}
 }
+
+// redisAt returns system params for a Redis at a port nothing listens on, so building a limiter
+// fails to reach it.
+func redisAt(t *testing.T, failureMode string) map[string]interface{} {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, portText, _ := net.SplitHostPort(ln.Addr().String())
+	_ = ln.Close()
+	port, _ := strconv.Atoi(portText)
+	return map[string]interface{}{
+		"backend": "redis",
+		"redis": map[string]interface{}{
+			"host": host, "port": float64(port), "failureMode": failureMode,
+			"connectionTimeout": "200ms", "readTimeout": "200ms", "writeTimeout": "200ms",
+		},
+	}
+}
+
+// TestLimiterBuildFailureFollowsFailureMode: when the limiter can't be built because Redis is
+// unreachable, failureMode closed rejects a request whose condition rejects, without a quota status,
+// and lets it through with onExceed allow. failureMode open lets it through either way.
+func TestLimiterBuildFailureFollowsFailureMode(t *testing.T) {
+	closed := newPolicy(t, "build-closed", redisAt(t, "closed"))
+	resp := assertThrottled(t, send(closed, reqCtx(t, "sub-1", "plan-1", cond(5, "reject"))))
+	if got := string(resp.Body); got != `{"error":"rate_limit_unavailable","message":"Subscription limit could not be checked"}` {
+		t.Fatalf("body = %s", got)
+	}
+	if len(resp.AnalyticsMetadata) != 0 || resp.Headers["X-RateLimit-Limit"] != "" {
+		t.Fatalf("a limiter that couldn't be built must not report a quota: %#v", resp)
+	}
+	assertAllowed(t, send(closed, reqCtx(t, "sub-1", "plan-2", cond(5, "allow"))), 1)
+
+	open := newPolicy(t, "build-open", redisAt(t, "open"))
+	assertAllowed(t, send(open, reqCtx(t, "sub-1", "plan-1", cond(5, "reject"))), 1)
+}
+
+func TestFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		params map[string]interface{}
+		want   bool
+	}{
+		{nil, false},
+		{map[string]interface{}{"backend": "memory", "redis": map[string]interface{}{"failureMode": "closed"}}, false},
+		{map[string]interface{}{"backend": "redis", "redis": map[string]interface{}{"failureMode": "open"}}, false},
+		{map[string]interface{}{"backend": "redis"}, false},
+		{map[string]interface{}{"backend": "redis", "redis": map[string]interface{}{"failureMode": "closed"}}, true},
+	} {
+		if got := failsClosed(tc.params); got != tc.want {
+			t.Errorf("failsClosed(%v) = %v, want %v", tc.params, got, tc.want)
+		}
+	}
+}

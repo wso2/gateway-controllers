@@ -144,6 +144,12 @@ func (p *SubscriptionToolRateLimitPolicy) limit(ctx context.Context, reqCtx *pol
 		return ratelimit.GetPolicy(delegateMetadata(p.metadata, slot), delegateParams(ec, nil, p.systemParams))
 	})
 	if err != nil {
+		if ec.Reject && failsClosed(p.systemParams) {
+			slog.Warn("subscription-tool-ratelimit: failed to build limiter; failureMode is closed, rejecting",
+				"error", err, "planId", plan.PlanID)
+			resp := toJSONRPC(unavailableResponse(), requestID, reqCtx.DownstreamHeaders())
+			return &resp, nil
+		}
 		slog.Warn("subscription-tool-ratelimit: failed to build limiter; not limiting", "error", err, "planId", plan.PlanID)
 		return nil, nil
 	}

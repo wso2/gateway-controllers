@@ -291,7 +291,9 @@ type delegateCache struct {
 }
 
 // get returns the cached delegate for key, building it once. Building one for a slot that had
-// another key drops that key's delegate; requests already holding it still finish with it.
+// another key drops that key's delegate. A request that chose the dropped delegate no longer finds it
+// in its response phase, so its tokens are not counted; they would go to the old limits' counters,
+// which nothing reads once the plan's limits have changed.
 func (c *delegateCache) get(slot, key string, build func() (policy.Policy, error)) (policy.Policy, error) {
 	if d, ok := c.delegates.Load(key); ok {
 		return d.(policy.Policy), nil
@@ -589,5 +591,34 @@ func describeWindow(d time.Duration) string {
 		return plural(int64(d/time.Minute), "minute")
 	default:
 		return d.String()
+	}
+}
+
+// failsClosed reports whether a limiter that can't be built must reject the request: its store is
+// Redis and redis.failureMode is closed, as advanced-ratelimit treats Redis being unavailable.
+func failsClosed(systemParams map[string]interface{}) bool {
+	if backend, _ := systemParams["backend"].(string); backend != "redis" {
+		return false
+	}
+	redis, _ := systemParams["redis"].(map[string]interface{})
+	mode, _ := redis["failureMode"].(string)
+	return mode == "closed"
+}
+
+// unavailableResponse is the rejection when the limiter can't be built and failureMode is closed.
+// It answers as advanced-ratelimit does when Redis fails in closed mode: 429, without rate-limit
+// headers, as the quota's status is unknown.
+func unavailableResponse() policy.ImmediateResponse {
+	return policy.ImmediateResponse{
+		StatusCode: http.StatusTooManyRequests,
+		Headers:    map[string]string{"Content-Type": "application/json"},
+		Body:       []byte(`{"error":"rate_limit_unavailable","message":"Subscription limit could not be checked"}`),
+		IsFault:    true,
+		Fault: &policy.FaultDetails{
+			Code:      policy.FaultCodeThrottledSubscription,
+			Type:      policy.FaultTypeThrottling,
+			Direction: policy.DirectionRequest,
+			Message:   "Subscription limit could not be checked",
+		},
 	}
 }

@@ -116,6 +116,11 @@ func (p *SubscriptionTokenRateLimitPolicy) OnRequestHeaders(ctx context.Context,
 		return ratelimit.GetPolicy(delegateMetadata(p.metadata, slot), delegateParams(ec, costExtraction, p.systemParams))
 	})
 	if err != nil {
+		if ec.Reject && failsClosed(p.systemParams) {
+			slog.Warn("subscription-token-ratelimit: failed to build limiter; failureMode is closed, rejecting",
+				"error", err, "planId", plan.PlanID)
+			return unavailableResponse()
+		}
 		slog.Warn("subscription-token-ratelimit: failed to build limiter; not limiting", "error", err, "planId", plan.PlanID)
 		return nil
 	}
