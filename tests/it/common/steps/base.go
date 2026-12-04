@@ -2086,7 +2086,9 @@ func (b *Base) jsonFieldIsDoc(ctx context.Context, field string, want *godog.Doc
 // the JSON in the doc string. The doc string can contain ${CTX:...} values. They are pasted in
 // as-is, so a value used inside a JSON string must not contain quotes, backslashes or line
 // breaks. Both sides are parsed before comparing, so spacing, key order inside objects and number
-// format (1 vs 1.0) don't matter, but array order and every value do. Use it for objects and
+// format (1 vs 1.0) don't matter, but array order and every value do. Like the other JSON steps,
+// it decodes numbers as float64, so integers above 2^53 (9007199254740992), or decimals with more
+// than about 15 significant digits, may compare equal when they differ. Use it for objects and
 // arrays: "should be:" can't compare those, because it turns them into Go's own text format, not
 // JSON.
 func (b *Base) jsonFieldEqualsJSON(ctx context.Context, field string, want *godog.DocString) error {
