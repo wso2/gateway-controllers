@@ -126,6 +126,38 @@ func TestMetadataAndAnalytics(t *testing.T) {
 	}
 }
 
+// deniedStatusCode changes only the status of a denied model that has no fallback:
+// the body and the fault stay those of the 404, and every other answer is unchanged.
+func TestDeniedStatusCode(t *testing.T) {
+	p := mustPolicy(t, with(with(allowList("gpt-4o"), "deniedStatusCode", 403.0),
+		"fallback", mappings("legacy-.*", "gpt-4o")))
+	unchanged(t, run(p, openai(`{"model":"gpt-4o"}`).context()))
+	ctx := openai(`{"model":"o1"}`).context()
+	resp := deniedWith(t, run(p, ctx), 403)
+	if resp.AnalyticsMetadata[analyticsDecision] != decisionDenied || ctx.Metadata[MetadataDecision] != decisionDenied {
+		t.Errorf("denied: analytics %v metadata %v", resp.AnalyticsMetadata, ctx.Metadata)
+	}
+	// A mapping still replaces a denied model, and a request without a model is still a 400.
+	if mods := forwarded(t, run(p, openai(`{"model":"legacy-1"}`).context())); string(mods.Body) != `{"model":"gpt-4o"}` {
+		t.Errorf("mapped body = %s", mods.Body)
+	}
+	rejectedAt(t, run(p, openai(`{"messages":[]}`).context()), locationPayload)
+
+	// A target built from a capture group that is not permitted is denied with the
+	// configured status; one that expands to nothing is still a 500.
+	dynamic := mustPolicy(t, with(with(allowList("a"), "deniedStatusCode", 451.0), "fallback", mappings("x-(.*)", "$1")))
+	deniedWith(t, run(dynamic, openai(`{"model":"x-b"}`).context()), 451)
+	rejected(t, run(dynamic, openai(`{"model":"x-"}`).context()), 500)
+
+	// Deny mode, and a model in the path: the same status. 400 keeps the model_not_found
+	// body and the authorization fault, so it is not an invalid_model answer.
+	deny := mustPolicy(t, map[string]any{"mode": "deny", "models": []any{"gpt-4"}, "deniedStatusCode": 400.0})
+	deniedWith(t, run(deny, openai(`{"model":"gpt-4"}`).context()), 400)
+	unchanged(t, run(deny, openai(`{"model":"gpt-4o"}`).context()))
+	path := mustPolicy(t, with(allowList("a"), "deniedStatusCode", 403.0))
+	deniedWith(t, run(path, bedrock(claudeV2, converseBody).context()), 403)
+}
+
 func TestBound(t *testing.T) {
 	if got := bound(strings.Repeat("a", 127) + "éx"); got != strings.Repeat("a", 127) {
 		t.Errorf("bound cut inside a rune: %q", got)

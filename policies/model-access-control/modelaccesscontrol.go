@@ -71,6 +71,8 @@ const (
 // Statuses follow what OpenAI and Anthropic return themselves: 404 for a model the
 // caller cannot use (unknown and restricted look the same, so the response does not
 // confirm that a restricted model exists), 400 for a request without a usable model.
+// deniedStatusCode can replace the 404 with another client error; the body stays the
+// same.
 const (
 	statusModelNotFound      = 404
 	statusInvalidModel       = 400
@@ -492,7 +494,7 @@ func invalidModelFaultCode(kind locationKind) string {
 func (p *Policy) denied(req request, out outcome, description string) *policy.ImmediateResponse {
 	slog.Debug("model-access-control: requested model denied",
 		append(req.logAttrs(), "requestedModel", bound(out.requested), "mode", string(p.cfg.access.mode))...)
-	return reject(req, out, decisionDenied, statusModelNotFound, bodyModelNotFound, policy.FaultDetails{
+	return reject(req, out, decisionDenied, p.cfg.deniedStatus, bodyModelNotFound, policy.FaultDetails{
 		Code:        policy.FaultCodeAuthForbidden,
 		Type:        policy.FaultTypeAuthorization,
 		Message:     "The requested model is not permitted.",

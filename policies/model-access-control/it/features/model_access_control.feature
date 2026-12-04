@@ -247,6 +247,45 @@ Feature: Model access control
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
 
+  Scenario: deniedStatusCode changes the status of a denied model
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion          | ${CTX:gatewaySpecVersion}                  |
+      | name                | ${CTX:providerName}                        |
+      | displayName         | ${CTX:providerDisplayName}                 |
+      | version             | ${CTX:providerVersion}                     |
+      | template            | openai                                     |
+      | spec.context        | ${CTX:providerContext}                     |
+      | spec.upstream.url   | ${CTX:captureUpstream}/${CTX:providerName} |
+      | accessControl.mode  | allow_all                                  |
+      | spec.globalPolicies | [{"name":"model-access-control","version":"v0","params":{"models":["gpt-4o"],"deniedStatusCode":403}}] |
+    Then the response status code should be 201
+
+    # Wait for the route: before it is deployed the gateway answers 404, and only the
+    # deployed route answers 400 for a request without a model.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 400 with body:
+      """
+      {"messages":[]}
+      """
+
+    # Denied: 403 with the same body as the default 404, and the provider is not called.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"model":"o1","messages":[{"role":"user","content":"denied"}]}
+      """
+    Then the response should match the expected error response "model-access-control-denied-403"
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/chat/completions"
+    Then the response status code should be 204
+
+    # A listed model passes.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"model":"gpt-4o","messages":[{"role":"user","content":"listed"}]}
+      """
+    Then the response status code should be 200
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
   Scenario Outline: A configuration the policy cannot use is refused at deploy time
     When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
       | apiVersion          | ${CTX:gatewaySpecVersion}                  |
@@ -270,3 +309,5 @@ Feature: Model access control
       | empty fallback           | {"models":["gpt-4o"],"fallback":{}}                                  |
       | mapping without a target | {"models":["gpt-4o"],"fallback":{"mappings":[{"fromPattern":"x"}]}}  |
       | provider routing setting | {"models":["gpt-4o"],"fallback":{"model":"a","provider":"other"}}    |
+      | denied status below 400  | {"models":["gpt-4o"],"deniedStatusCode":399}                         |
+      | denied status 5xx        | {"models":["gpt-4o"],"deniedStatusCode":500}                         |

@@ -186,6 +186,22 @@ func forwarded(t *testing.T, action policy.RequestAction) policy.UpstreamRequest
 
 func rejected(t *testing.T, action policy.RequestAction, status int) policy.ImmediateResponse {
 	t.Helper()
+	want, ok := rejections[status]
+	if !ok {
+		t.Fatalf("no expected rejection for status %d", status)
+	}
+	return rejectedAs(t, action, status, want)
+}
+
+// deniedWith asserts a denied model rejected with a configured deniedStatusCode: the
+// status changes, the fault and the body are those of the default 404.
+func deniedWith(t *testing.T, action policy.RequestAction, status int) policy.ImmediateResponse {
+	t.Helper()
+	return rejectedAs(t, action, status, rejections[statusModelNotFound])
+}
+
+func rejectedAs(t *testing.T, action policy.RequestAction, status int, want rejection) policy.ImmediateResponse {
+	t.Helper()
 	resp, ok := action.(policy.ImmediateResponse)
 	if !ok {
 		t.Fatalf("action = %T %+v, want a %d response", action, action, status)
@@ -196,10 +212,6 @@ func rejected(t *testing.T, action policy.RequestAction, status int) policy.Imme
 	if !resp.IsFault || resp.Fault == nil || resp.Fault.Direction != policy.DirectionRequest {
 		t.Fatalf("fault = %+v, want a request fault", resp.Fault)
 	}
-	want, ok := rejections[status]
-	if !ok {
-		t.Fatalf("no expected rejection for status %d", status)
-	}
 	if !want.codes[resp.Fault.Code] || resp.Fault.Type != want.faultType {
 		t.Fatalf("fault code %q, type %q, want type %q and a code in %v", resp.Fault.Code, resp.Fault.Type, want.faultType, want.codes)
 	}
@@ -209,13 +221,16 @@ func rejected(t *testing.T, action policy.RequestAction, status int) policy.Imme
 	return resp
 }
 
-// rejections is the fixed fault and body of each rejection status. A 400 names where
-// the model should have been: the body, a header, or the path or query string.
-var rejections = map[int]struct {
+// rejection is the fixed fault and body of a rejection.
+type rejection struct {
 	codes     map[string]bool
 	faultType string
 	body      []byte
-}{
+}
+
+// rejections is the rejection of each default status. A 400 names where the model
+// should have been: the body, a header, or the path or query string.
+var rejections = map[int]rejection{
 	statusModelNotFound: {
 		codes:     map[string]bool{policy.FaultCodeAuthForbidden: true},
 		faultType: policy.FaultTypeAuthorization,

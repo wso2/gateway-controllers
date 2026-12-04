@@ -26,6 +26,7 @@ Attach it **after** every router and transformer, and before any policy that sig
 - Works after `openai-to-*` transformers: on AWS Bedrock and Gemini it checks the model in the path the transformer built.
 - Picks the template of the provider a router selected (`selected_provider`), else the route's provider.
 - Fallback for a denied model: ordered mappings (regular expressions with capture groups), then one fallback model.
+- A configurable status for a denied model (`404` by default).
 - Rewrites only the model: the bytes of the JSON value, the URL-encoded form field, the header, the query value or the path segment. Everything else is forwarded as the client sent it. A multipart body is written again with the same boundary: the data of every other part is kept, and part headers are written in canonical form.
 - Fails closed: a request whose model cannot be read the way the provider reads it is rejected, never forwarded unchecked.
 - Requests with no model (for example `GET /models` or a file upload) can be forwarded with `onMissingModel: skip`.
@@ -42,6 +43,7 @@ Attach it **after** every router and transformer, and before any policy that sig
 | `modelPatterns` | string array | No | - | More models, as RE2 regular expressions that must match the whole name, at most 50. Matching ignores case; start a pattern with `(?-i)` to make it case-sensitive. |
 | `onMissingModel` | string | No | `deny` | What to do with a request that has no model. `deny` rejects it with 400. `skip` forwards some of these requests unchecked (see Notes). |
 | `fallback` | object | No | - | Sends a denied model to another model instead of rejecting it. Set `model`, `mappings` or both. |
+| `deniedStatusCode` | integer | No | `404` | HTTP status for a denied model that has no fallback, from 400 to 499. The response body stays `model_not_found`. Other rejections keep their status. |
 
 `fallback` fields:
 
@@ -171,7 +173,7 @@ A request with `x-provider: anthropic` goes to `anthropic-provider`, which must 
 
 ### Error responses
 
-A denied model, with no fallback (`404`):
+A denied model, with no fallback (`404`, or the status set in `deniedStatusCode`):
 
 ```json
 {"error":{"message":"The model does not exist or you do not have access to it.","type":"invalid_request_error","param":"model","code":"model_not_found"}}
@@ -193,7 +195,7 @@ No response names a model, a fallback or a provider.
 
 | Status | Fault code | Fault type |
 |--------|------------|------------|
-| 404 | `FaultCodeAuthForbidden` | authorization |
+| 404 (or `deniedStatusCode`) | `FaultCodeAuthForbidden` | authorization |
 | 400 (body) | `FaultCodeInvalidRequestBody` | validation |
 | 400 (header) | `FaultCodeInvalidRequestHeader` | validation |
 | 400 (query or path) | `FaultCodeInvalidRequestURI` | validation |

@@ -20,6 +20,7 @@ package modelaccesscontrol
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode"
@@ -50,12 +51,21 @@ const (
 // maxModels bounds the listed model names.
 const maxModels = 100
 
+// A denied model with no fallback gets statusModelNotFound unless deniedStatusCode
+// sets another status. Only client errors are allowed.
+const (
+	minDeniedStatus = 400
+	maxDeniedStatus = 499
+)
+
 // config is the parsed, validated and compiled policy configuration. It is built once
 // in GetPolicy and never written afterwards, so one instance can serve concurrent
 // requests.
 type config struct {
 	access   accessConfig
 	fallback *fallbackConfig
+	// deniedStatus is the status of a denied model that has no fallback.
+	deniedStatus int
 }
 
 type accessConfig struct {
@@ -99,7 +109,11 @@ func parseConfig(params map[string]any) (*config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &config{access: access, fallback: fallback}, nil
+	deniedStatus, err := parseDeniedStatus(params["deniedStatusCode"])
+	if err != nil {
+		return nil, err
+	}
+	return &config{access: access, fallback: fallback, deniedStatus: deniedStatus}, nil
 }
 
 func parseAccess(params map[string]any) (accessConfig, error) {
@@ -134,6 +148,20 @@ func parseAccess(params map[string]any) (accessConfig, error) {
 		cfg.onMissingModel = missingModelAction(action)
 	}
 	return cfg, nil
+}
+
+// parseDeniedStatus reads deniedStatusCode: a whole number from 400 to 499. Anything
+// else is an error. The gateway does not apply schema defaults, so a missing value is
+// statusModelNotFound.
+func parseDeniedStatus(raw any) (int, error) {
+	if raw == nil {
+		return statusModelNotFound, nil
+	}
+	status, ok := raw.(float64) // the policy engine passes JSON numbers as float64
+	if !ok || status != math.Trunc(status) || status < minDeniedStatus || status > maxDeniedStatus {
+		return 0, fmt.Errorf("'deniedStatusCode' must be an integer from %d to %d", minDeniedStatus, maxDeniedStatus)
+	}
+	return int(status), nil
 }
 
 func parseModels(raw any) (map[string]struct{}, error) {

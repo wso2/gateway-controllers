@@ -6,5 +6,5 @@
   "categories": [
     "AI"
   ],
-  "description": "Allows or denies the requested LLM model, reading it where the provider's template says. A denied model is rejected with 404 model_not_found, or sent to a fallback model. Attach it after any router or transformer."
+  "description": "Allows or denies the requested LLM model, reading it where the provider's template says. A denied model is rejected with model_not_found (404 by default), or sent to a fallback model. Attach it after any router or transformer."
 }

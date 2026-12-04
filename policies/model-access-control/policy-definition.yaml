@@ -2,15 +2,15 @@ name: model-access-control
 version: v0.8.0
 displayName: Model Access Control
 description: |
-  Allows or denies the requested LLM model. A denied model is rejected (404)
-  or sent to a fallback model. Attach this policy after any router or
+  Allows or denies the requested LLM model. A denied model is rejected (404
+  by default) or sent to a fallback model. Attach this policy after any router or
   transformer. Add transformers as policies, not through a provider's
   transformer field.
 
 parameters:
   type: object
   additionalProperties: false
-  x-wso2-policy-property-order: [mode, models, modelPatterns, onMissingModel, fallback]
+  x-wso2-policy-property-order: [mode, models, modelPatterns, onMissingModel, fallback, deniedStatusCode]
   required:
     - models
   properties:
@@ -91,6 +91,14 @@ parameters:
                 minLength: 1
                 maxLength: 1024
                 pattern: '\S'
+    deniedStatusCode:
+      title: Denied Status Code
+      type: integer
+      x-wso2-policy-advanced-param: true
+      description: HTTP status for a denied model that has no fallback. The response body stays model_not_found.
+      minimum: 400
+      maximum: 499
+      default: 404
 
 systemParameters:
   type: object

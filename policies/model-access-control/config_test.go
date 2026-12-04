@@ -20,6 +20,7 @@ package modelaccesscontrol
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -31,8 +32,9 @@ func TestParseConfig_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.access.mode != modeAllow || cfg.access.onMissingModel != missingModelDeny || cfg.fallback != nil {
-		t.Fatalf("cfg = %+v, want allow, deny on missing, no fallback", cfg)
+	if cfg.access.mode != modeAllow || cfg.access.onMissingModel != missingModelDeny || cfg.fallback != nil ||
+		cfg.deniedStatus != 404 {
+		t.Fatalf("cfg = %+v, want allow, deny on missing, no fallback, 404 for a denied model", cfg)
 	}
 	if _, ok := cfg.access.models["gpt-4o"]; !ok {
 		t.Fatalf("models = %v, want the trimmed lower-case key", cfg.access.models)
@@ -123,6 +125,13 @@ func TestParseConfig_Errors(t *testing.T) {
 		"to with unknown name":   {"models": []any{"a"}, "fallback": mappings("x-(.*)", "y-${v}")},
 		"to with empty ${}":      {"models": []any{"a"}, "fallback": mappings("x-(.*)", "y-${}")},
 		"to unterminated ${":     {"models": []any{"a"}, "fallback": mappings("x-(.*)", "y-${1")},
+		"denied status 399":      {"models": []any{"a"}, "deniedStatusCode": 399.0},
+		"denied status 500":      {"models": []any{"a"}, "deniedStatusCode": 500.0},
+		"denied status fraction": {"models": []any{"a"}, "deniedStatusCode": 403.5},
+		"denied status NaN":      {"models": []any{"a"}, "deniedStatusCode": math.NaN()},
+		"denied status infinite": {"models": []any{"a"}, "deniedStatusCode": math.Inf(1)},
+		"denied status a string": {"models": []any{"a"}, "deniedStatusCode": "abc"},
+		"denied status bool":     {"models": []any{"a"}, "deniedStatusCode": true},
 	}
 	for name, params := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -130,6 +139,17 @@ func TestParseConfig_Errors(t *testing.T) {
 				t.Fatal("want a deploy error")
 			}
 		})
+	}
+}
+
+// deniedStatusCode accepts every client error. The policy engine passes JSON numbers
+// as float64.
+func TestParseConfig_DeniedStatusCode(t *testing.T) {
+	for _, status := range []float64{400, 403, 451, 499} {
+		cfg, err := parseConfig(map[string]any{"models": []any{"a"}, "deniedStatusCode": status})
+		if err != nil || cfg.deniedStatus != int(status) {
+			t.Errorf("deniedStatusCode %v: cfg %+v, err %v", status, cfg, err)
+		}
 	}
 }
 
