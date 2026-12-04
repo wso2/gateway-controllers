@@ -1,0 +1,14 @@
+{
+  "body": {
+    "error": {
+      "code": -32020,
+      "message": "Mcp-Method header is required"
+    },
+    "id": null,
+    "jsonrpc": "2.0"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 400
+}
