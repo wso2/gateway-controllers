@@ -301,10 +301,26 @@ component_management:
       name: set-headers
       paths:
         - policies/set-headers/**
+    - component_id: subscription-request-ratelimit
+      name: subscription-request-ratelimit
+      paths:
+        - policies/subscription-request-ratelimit/**
+    - component_id: subscription-token-ratelimit
+      name: subscription-token-ratelimit
+      paths:
+        - policies/subscription-token-ratelimit/**
+    - component_id: subscription-tool-ratelimit
+      name: subscription-tool-ratelimit
+      paths:
+        - policies/subscription-tool-ratelimit/**
     - component_id: subscription-validation
       name: subscription-validation
       paths:
-        - policies/subscription-validation/**
+        - policies/subscription-validation/*.go
+    - component_id: subscription-validation-v2
+      name: subscription-validation-v2
+      paths:
+        - policies/subscription-validation/v2/**
     - component_id: time-based-model-routing
       name: time-based-model-routing
       paths:
