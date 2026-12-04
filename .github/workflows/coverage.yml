@@ -92,10 +92,15 @@ jobs:
         env:
           SHA: ${{ steps.testbench.outputs.sha }}
           KEY: ${{ steps.testbench.outputs.key }}
+          IMAGE: ${{ steps.testbench.outputs.image }}
           CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          python3 scripts/it/testbench-image.py load "$RUNNER_TEMP/testbench/testbench.tar.gz"
+          image="$(python3 scripts/it/testbench-image.py load "$RUNNER_TEMP/testbench/testbench.tar.gz")"
+          if [[ "$image" != "$IMAGE" ]]; then
+            echo "::error::The testbench archive holds $image, not $IMAGE"
+            exit 1
+          fi
           {
             echo "### Testbench"
             echo
