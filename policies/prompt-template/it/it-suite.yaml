@@ -63,3 +63,6 @@ blocks:
       - name: prompt-template-lifecycle
         features:
           - features/prompt_template_lifecycle.feature
+      - name: prompt-template-chains
+        features:
+          - features/prompt_template_chains.feature
