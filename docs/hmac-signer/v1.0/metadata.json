@@ -1,0 +1,11 @@
+{
+  "name": "hmac-signer",
+  "displayName": "HMAC Signer",
+  "version": "1.0.0",
+  "provider": "Choreo Labs",
+  "categories": [
+    "Security",
+    "Transformation"
+  ],
+  "description": "Computes an HMAC-SHA256/SHA512 signature over the buffered request body using a gateway-managed signing key. Injects the digest as a configurable upstream header."
+}
