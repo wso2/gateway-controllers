@@ -83,11 +83,12 @@ class ImportTests(unittest.TestCase):
             '\t"net/http" // the server\n'
             '\t_ "embed"\n'
             '\tlog "log/slog"\n'
+            '\t`strings`\n'
             ')\n\n'
             'func main() {}\n'
             'var s = "import \\"not/this\\""\n'
         )
-        self.assertEqual(["fmt", "net/http", "embed", "log/slog"], tbi.import_paths(source))
+        self.assertEqual(["fmt", "net/http", "embed", "log/slog", "strings"], tbi.import_paths(source))
 
     def test_flags_framework_packages_outside_the_testbench_in_non_test_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -104,10 +105,26 @@ class ImportTests(unittest.TestCase):
     def test_the_import_check_fails_with_a_way_forward(self):
         with tempfile.TemporaryDirectory() as tmp:
             write(tmp, "server.go", f'package testbench\n\nimport "{MODULE}/core/catalog"\n')
-            with self.assertRaisesRegex(tbi.Failure, r"abc123.*server\.go imports .*core/catalog.*key_paths"):
+            with self.assertRaisesRegex(tbi.Failure, r"abc123.*server\.go imports .*core/catalog.*KEY_DIRS"):
                 tbi.check_imports(tmp, "abc123")
             write(tmp, "server.go", 'package testbench\n\nimport "fmt"\n')
             tbi.check_imports(tmp, "abc123")
+
+    def test_a_backquoted_framework_import_is_flagged_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(tmp, "server.go", f'package testbench\n\nimport `{MODULE}/core/catalog`\n')
+            self.assertEqual([("server.go", f"{MODULE}/core/catalog")], tbi.foreign_imports(tmp))
+
+    def test_a_folder_added_to_the_key_may_be_imported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(tmp, "server.go", f'package testbench\n\nimport "{MODULE}/core/util/testpki"\n')
+            self.assertEqual(1, len(tbi.foreign_imports(tmp)))
+            original = tbi.KEY_DIRS
+            try:
+                tbi.KEY_DIRS = original + ["tests/framework/core/util/testpki"]
+                self.assertEqual([], tbi.foreign_imports(tmp))
+            finally:
+                tbi.KEY_DIRS = original
 
 
 class LoadTests(unittest.TestCase):

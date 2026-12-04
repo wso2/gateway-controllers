@@ -318,8 +318,8 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   image was reused.
 - The key covers `tests/framework/testbench`, the module's `go.mod` and `go.sum`, and the script
   itself, so a change to how the script builds the image also gives a new key. The testbench
-  compiles only its own packages. The build fails when the testbench imports another framework
-  package; widen the key in the script before allowing such an import.
+  compiles only its own packages. The build fails when it imports another framework package. To
+  allow one, add its folder to `KEY_DIRS` in the script, which widens both the key and the check.
 
 ## Troubleshooting
 

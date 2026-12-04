@@ -14,9 +14,10 @@ Dockerfile) and of the module's go.mod and go.sum, and a hash of this script, wh
 the image is built and saved. A commit that changes none of these gives the same key, so a cached
 image of that key is still the right one.
 
-The key holds because the testbench binary compiles only packages under testbench/. The build
-checks this and fails when the testbench imports another package of the framework module, whose
-changes the key would miss; widen the key in key_paths() before allowing such an import.
+The key holds because the testbench binary compiles only packages under the folders in KEY_DIRS.
+The build checks this and fails when the testbench imports another package of the framework
+module, whose changes the key would miss; add its folder to KEY_DIRS before allowing such an
+import.
 
 Commands (progress goes to stderr; values go to stdout):
   resolve --workdir DIR   Fetch the commit (folder listings only, no file contents) into DIR and
@@ -47,10 +48,14 @@ FRAMEWORK_DIR = "tests/framework"
 TESTBENCH_DIR = FRAMEWORK_DIR + "/testbench"
 DOCKERFILE = "testbench/Dockerfile"  # relative to FRAMEWORK_DIR, the build context
 MODULE = "github.com/wso2/api-platform/tests/framework"
+# The folders whose content decides the image. The testbench may import framework packages only
+# from these, so the key sees every change to the code it compiles.
+KEY_DIRS = [TESTBENCH_DIR]
+KEY_FILES = [FRAMEWORK_DIR + "/go.mod", FRAMEWORK_DIR + "/go.sum"]
 IMAGE_REPOSITORY = "apip-testbench"
 LOCAL_IMAGE = IMAGE_REPOSITORY + ":local"
 
-IMPORT_LINE_RE = re.compile(r'^\s*(?:[A-Za-z_.][\w.]*\s+)?"([^"]+)"')
+IMPORT_LINE_RE = re.compile(r'^\s*(?:[A-Za-z_.][\w.]*\s+)?(?:"([^"]+)"|`([^`]+)`)')
 LOADED_RE = re.compile(r"^Loaded image:\s*(\S+)\s*$", re.MULTILINE)
 
 
@@ -77,8 +82,8 @@ def run(args, cwd=None, capture=False):
 
 
 def key_paths():
-    """The paths whose content decides the image, relative to the repository root."""
-    return [TESTBENCH_DIR, FRAMEWORK_DIR + "/go.mod", FRAMEWORK_DIR + "/go.sum"]
+    """The api-platform paths whose content decides the image, relative to its root."""
+    return KEY_DIRS + KEY_FILES
 
 
 def recipe_digest():
@@ -103,43 +108,49 @@ def image_for(key):
 def import_paths(source):
     """The import paths of one Go source file."""
     paths, in_block = [], False
+
+    def add(text):
+        match = IMPORT_LINE_RE.match(text)
+        if match:
+            paths.append(match.group(1) or match.group(2))
+
     for raw in source.splitlines():
         line = raw.split("//", 1)[0].strip()
         if in_block:
             if line.startswith(")"):
                 in_block = False
                 continue
-            match = IMPORT_LINE_RE.match(line)
-            if match:
-                paths.append(match.group(1))
+            add(line)
         elif line.startswith("import"):
             rest = line[len("import"):].strip()
             if rest.startswith("("):
                 in_block = True
-                match = IMPORT_LINE_RE.match(rest[1:])
-                if match:
-                    paths.append(match.group(1))
+                add(rest[1:])
             else:
-                match = IMPORT_LINE_RE.match(rest)
-                if match:
-                    paths.append(match.group(1))
+                add(rest)
         elif line.startswith(("func ", "type ", "var ", "const ")):
             break  # imports come before any declaration
     return paths
 
 
+def allowed_packages():
+    """The framework package paths the testbench may import: those under the folders in KEY_DIRS."""
+    return [MODULE + "/" + folder.removeprefix(FRAMEWORK_DIR + "/") for folder in KEY_DIRS]
+
+
 def foreign_imports(testbench_dir):
-    """(file, import) pairs where the testbench's non-test code imports a framework package outside it."""
+    """(file, import) pairs where the testbench's non-test code imports a framework package that
+    is outside the folders in KEY_DIRS."""
     root = Path(testbench_dir)
-    own = MODULE + "/testbench"
+    allowed = allowed_packages()
     found = []
     for path in sorted(root.rglob("*.go")):
         if path.name.endswith("_test.go"):
             continue
         for imported in import_paths(path.read_text(encoding="utf-8")):
             in_module = imported == MODULE or imported.startswith(MODULE + "/")
-            in_testbench = imported == own or imported.startswith(own + "/")
-            if in_module and not in_testbench:
+            in_key = any(imported == a or imported.startswith(a + "/") for a in allowed)
+            if in_module and not in_key:
                 found.append((str(path.relative_to(root)), imported))
     return found
 
@@ -149,9 +160,9 @@ def check_imports(testbench_dir, commit):
     if found:
         listed = "; ".join(f"{name} imports {imported}" for name, imported in found)
         raise Failure(
-            f"the testbench at api-platform {commit} imports framework packages outside "
-            f"testbench/, which the image key does not cover ({listed}). Add their folders to "
-            f"key_paths() in scripts/it/testbench-image.py."
+            f"the testbench at api-platform {commit} imports framework packages that the image "
+            f"key does not cover ({listed}). Add their folders to KEY_DIRS in "
+            f"scripts/it/testbench-image.py, which widens both the key and this check."
         )
 
 
