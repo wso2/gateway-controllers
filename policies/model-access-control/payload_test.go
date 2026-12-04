@@ -94,6 +94,54 @@ func TestPayload_FallbackSplicesOnlyTheModelValue(t *testing.T) {
 	if mods.Path != nil || mods.HeadersToSet != nil {
 		t.Fatalf("mods = %+v, want only the body changed", mods)
 	}
+
+	// A target with a quote, a backslash and HTML characters is written as one JSON
+	// string, with no HTML escaping.
+	target := `q"uote\<&>`
+	odd := mustPolicy(t, with(allowList(target), "fallback", map[string]any{"model": target}))
+	mods = forwarded(t, run(odd, openai(`{"model":"gpt-4o","x":1}`).context()))
+	if want := `{"model":"q\"uote\\<&>","x":1}`; string(mods.Body) != want {
+		t.Fatalf("body = %s, want %s", mods.Body, want)
+	}
+}
+
+// The model the policy reads is the one encoding/json, which the transformers use,
+// reads from the same body.
+func TestReadPayload_AgreesWithEncodingJSON(t *testing.T) {
+	for _, body := range []string{
+		`{"model":"a"}`,
+		`{ "model" : "a" , "x" : [1, {"model":"b"}] }`,
+		`{"a":{"model":1},"model":"b"}`,
+		`{"model":"gpt\u002d4o"}`,
+		`{"model":"a\/b"}`,
+		`{"model":"\ud83d\ude00"}`,
+		`{"model":"x","n":12345678901234567890}`,
+		`{"model":null}`,
+		`{}`,
+	} {
+		value, err := readPayload([]byte(body), topLevelModel)
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(body), &payload); err != nil {
+			t.Fatalf("%s: encoding/json: %v", body, err)
+		}
+		model, present, isString := value.stringValue()
+		want, wantPresent := payload["model"].(string)
+		if !isString || present != wantPresent || model != want {
+			t.Errorf("%s: read %q (present %v), encoding/json %q (present %v)", body, model, present, want, wantPresent)
+		}
+	}
+	// A body encoding/json cannot decode is refused, the model value included.
+	for _, body := range []string{`{"model":1e999}`, `{"model":"a","t":1e1000}`, `{"model":"a"} x`} {
+		if json.Unmarshal([]byte(body), new(map[string]any)) == nil {
+			t.Fatalf("%s: encoding/json accepts it", body)
+		}
+		if _, err := readPayload([]byte(body), topLevelModel); err == nil {
+			t.Errorf("%s: the reader accepts a body encoding/json refuses", body)
+		}
+	}
 }
 
 func TestPayload_FallbackOrder(t *testing.T) {
@@ -165,6 +213,8 @@ func TestPayload_InvalidBodies(t *testing.T) {
 			"top-level array":     `[{"model":"gpt-4o"}]`,
 			"invalid UTF-8":       "{\"model\":\"gpt-4o\",\"x\":\"\xff\"}",
 			"number out of range": `{"model":"gpt-4o","temperature":1e1000}`,
+			"model out of range":  `{"model":1e999}`,
+			"lone surrogate":      `{"model":"gpt-4o\ud800"}`,
 			"byte order mark":     "\xef\xbb\xbf{\"model\":\"gpt-4o\"}",
 			"UTF-16 body":         "\xff\xfe{\x00}\x00",
 			"long model":          fmt.Sprintf(`{"model":%q}`, strings.Repeat("a", 1025)),

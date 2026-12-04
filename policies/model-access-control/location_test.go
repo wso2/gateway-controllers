@@ -69,9 +69,13 @@ func TestBedrock_PathModel(t *testing.T) {
 	// Native calls keep the API context; the policy reads past it.
 	native := req{provider: "bedrock", path: "/ctx/model/" + novaLite + "/converse-stream", body: converseBody}
 	unchanged(t, run(p, native.context()))
+	// The model is read percent-decoded, as Bedrock reads it: %61 is "a".
+	unchanged(t, run(p, req{provider: "bedrock", path: "/model/%61mazon.nova-lite-v1:0/converse", body: converseBody}.context()))
+	rejected(t, run(p, req{provider: "bedrock", path: "/model/%61nthropic.claude-v2/converse", body: converseBody}.context()), 404)
 
 	fb := bedrockPolicy(t, novaMicro)
 	for path, want := range map[string]string{
+		"/model/%61nthropic.claude-v2/converse":             "/model/" + novaMicro + "/converse",
 		"/model/" + claudeV2 + "/converse":                  "/model/" + novaMicro + "/converse",
 		"/model/" + claudeV2 + "/converse-stream":           "/model/" + novaMicro + "/converse-stream",
 		"/ctx/model/" + claudeV2 + "/invoke?x=1":            "/ctx/model/" + novaMicro + "/invoke?x=1",
