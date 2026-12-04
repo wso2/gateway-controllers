@@ -106,7 +106,7 @@ const (
 	causeRewrite    = "rewrite"
 )
 
-// Policy holds the compiled settings and the template cache; every per-request value
+// Policy holds the compiled settings and the template resolver; every per-request value
 // lives in the request context, so one instance serves concurrent requests.
 type Policy struct {
 	cfg       *config

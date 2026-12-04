@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -51,7 +50,6 @@ type templateStore interface {
 // providerTemplate is the parsed model location of one provider's template: the base
 // requestModel and the resource mappings that override it.
 type providerTemplate struct {
-	version  uint64
 	base     modelLocation
 	mappings []resourceLocation
 }
@@ -63,16 +61,14 @@ type resourceLocation struct {
 	location *modelLocation
 }
 
-// templateResolver finds the model location of the provider a request goes to. Parsed
-// templates are cached per provider and reused while the store version is unchanged.
+// templateResolver finds the model location of the provider a request goes to. It
+// reads and parses the provider's template from the store on every request.
 type templateResolver struct {
 	store templateStore
-	mu    sync.RWMutex
-	cache map[string]*providerTemplate
 }
 
 func newTemplateResolver(store templateStore) *templateResolver {
-	return &templateResolver{store: store, cache: map[string]*providerTemplate{}}
+	return &templateResolver{store: store}
 }
 
 // errNoTemplate is a request whose provider or template cannot be found.
@@ -106,29 +102,14 @@ const maxTemplateLoads = 3
 
 func (r *templateResolver) template(provider string) (*providerTemplate, error) {
 	for range maxTemplateLoads {
-		version := r.store.Version()
-		r.mu.RLock()
-		cached := r.cache[provider]
-		r.mu.RUnlock()
-		if cached != nil && cached.version == version {
-			return cached, nil
-		}
-
 		// The mapping and the template are two lookups. A store change between them
 		// can pair a mapping with a template set that no longer has its template, so
 		// the result counts only when the version did not move while they ran.
+		version := r.store.Version()
 		tmpl, err := r.load(provider)
-		if r.store.Version() != version {
-			continue
+		if r.store.Version() == version {
+			return tmpl, err
 		}
-		if err != nil {
-			return nil, err
-		}
-		tmpl.version = version
-		r.mu.Lock()
-		r.cache[provider] = tmpl
-		r.mu.Unlock()
-		return tmpl, nil
 	}
 	// The store changed during every load, so the mapping and the template may come
 	// from different versions. Fail closed: the request gets a configuration error.

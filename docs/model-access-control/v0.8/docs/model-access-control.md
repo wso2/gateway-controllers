@@ -202,7 +202,7 @@ No response names a model, a fallback or a provider.
 ## How it Works
 
 1. **Provider.** `selected_provider` when a router set it, else `provider_name`. On a proxy, `provider_name` is the primary provider.
-2. **Template.** The provider's template, from the gateway's template store. The parsed location is cached until the store changes.
+2. **Template.** The provider's template, from the gateway's template store.
 3. **Location.** The template's `requestModel`, or the `requestModel` of the resource mapping that matches the current path (without the API context). An exact resource beats a wildcard, and a longer one beats a shorter one. Matching is case-sensitive, as in the gateway; a path that picks another mapping when case or percent-encoding is ignored gets 400.
 4. **Read.** The model is read from the request as it is now, after every earlier policy. The policy runs in the request body phase.
 5. **Decide.** A permitted model passes unchanged. A denied model goes to the first matching mapping, then `fallback.model`, else 404.

@@ -94,7 +94,7 @@ func TestRequestProvider(t *testing.T) {
 	}
 }
 
-func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
+func TestTemplateResolver_FollowsStoreChanges(t *testing.T) {
 	store := &countingStore{LazyResourceStore: newStore(t, map[string]map[string]any{"p": openaiSpec})}
 	r := newTemplateResolver(store)
 	for range 3 {
@@ -103,8 +103,8 @@ func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
 			t.Fatalf("locationFor = %+v, %v", got, err)
 		}
 	}
-	if store.lookups != 2 {
-		t.Fatalf("lookups = %d, want 2 (one load, then cached)", store.lookups)
+	if store.lookups != 6 {
+		t.Fatalf("lookups = %d, want 6 (one load per request)", store.lookups)
 	}
 
 	// A provider redeployed with another template is read again.
@@ -113,18 +113,15 @@ func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
 		t.Fatalf("after a template change, kind = %q, want pathParam", got.kind)
 	}
 
-	// A change made while the lookups run makes the same request load again, and the
-	// result is cached.
+	// A change made while the lookups run makes the same request load again.
 	putTemplate(t, store.LazyResourceStore, "p", "p", headerSpec)
 	store.during = func() { putTemplate(t, store.LazyResourceStore, "p", "p", openaiSpec) }
 	before := store.lookups
-	for range 2 {
-		if got, err := r.locationFor("p", "/x"); err != nil || got.kind != locationPayload {
-			t.Fatalf("locationFor = %+v, %v, want the template stored during the lookups", got, err)
-		}
+	if got, err := r.locationFor("p", "/x"); err != nil || got.kind != locationPayload {
+		t.Fatalf("locationFor = %+v, %v, want the template stored during the lookups", got, err)
 	}
 	if store.lookups-before != 4 {
-		t.Fatalf("lookups = %d, want 4: one load during the change, one again, then cached", store.lookups-before)
+		t.Fatalf("lookups = %d, want 4: one load during the change, then one again", store.lookups-before)
 	}
 
 	// A redeploy that moves the provider to a new template and removes the old one
@@ -140,7 +137,7 @@ func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
 		t.Fatalf("locationFor = %+v, %v, want the new template", got, err)
 	}
 
-	// A store that changes during every load fails closed, and nothing is cached.
+	// A store that changes during every load fails closed.
 	calls := 0
 	var churn func()
 	churn = func() {
@@ -156,12 +153,6 @@ func TestTemplateResolver_CacheFollowsStoreVersion(t *testing.T) {
 	store.during = nil
 	if calls != 2*maxTemplateLoads {
 		t.Fatalf("hook calls = %d, want %d (two lookups per load)", calls, 2*maxTemplateLoads)
-	}
-	r.mu.RLock()
-	_, cached := r.cache["c"]
-	r.mu.RUnlock()
-	if cached {
-		t.Fatal("a result loaded while the store changed was cached")
 	}
 	if got, err := r.locationFor("c", "/x"); err != nil || got.kind != locationPayload {
 		t.Fatalf("after the store settles, locationFor = %+v, %v", got, err)
