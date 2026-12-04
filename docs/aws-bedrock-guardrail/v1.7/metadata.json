@@ -1,0 +1,11 @@
+{
+  "name": "aws-bedrock-guardrail",
+  "displayName": "Amazon Bedrock Guardrails",
+  "version": "1.7",
+  "provider": "Choreo Labs",
+  "categories": [
+    "Guardrails",
+    "AI"
+  ],
+  "description": "Validates request or response body content against Amazon Bedrock Guardrails.\nSupports content filtering, topic detection, word filtering, and PII detection/masking.\nSelects the guardrail and AWS identity per attachment, with gateway-level allowlists for regions, guardrails, roles and credential modes.\nExtracts content with JSONPath, including fallback paths for a route that carries several formats.\nSupports streamed LLM responses and MCP Server-Sent Events, and separate configuration for the request and response phases."
+}
