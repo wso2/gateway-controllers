@@ -97,6 +97,20 @@ blocks:
         features:
           - features/backend_jwt_claims.feature
 
+  # backend-jwt sends unsigned JWTs (algorithm NONE), and the gateway has no signing key. The
+  # algorithm is gateway configuration, so it needs a block of its own.
+  - name: backend-jwt-unsigned
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/unsigned.toml
+      - name: testbench
+    runners:
+      - name: backend-jwt-unsigned
+        features:
+          - features/backend_jwt_unsigned.feature
+
   # A policy-level ES256 key signs, with no gateway signing key, and the token cache holds one token
   # (overlays/ec-policy-key.toml).
   - name: backend-jwt-ec-policy-key
