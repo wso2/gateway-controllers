@@ -54,6 +54,7 @@ jobs:
           python3 scripts/it/test_check_framework_pin.py
           python3 scripts/it/test_generate_workspace.py
           python3 scripts/it/test_render_timeline.py
+          python3 scripts/it/test_testbench_image.py
           python3 scripts/coverage/test_summarize_coverage.py
           python3 scripts/coverage/test_own_suite_profile.py
           make validate-codecov-config
@@ -90,16 +91,92 @@ jobs:
           POLICIES: ${{ needs.detect.outputs.policies }}
         run: make it-standards POLICIES="$POLICIES"
 
-  integration-test:
-    name: Gateway Integration (${{ matrix.gateway_version }})
+  # The testbench, the container of mock services every suite calls, is built from api-platform
+  # main, not pulled from a registry, so a testbench change reaches the suites once it is merged.
+  # This job resolves main to one commit and builds that commit's testbench once for the whole
+  # run; the gateway jobs load the same image, even when main moves while they run. The image is
+  # cached under a key of the testbench's own content (see scripts/it/testbench-image.py), so later
+  # runs of this pull request reuse it until the testbench changes. A pull request reads its own
+  # cache and main's, not other pull requests'. It waits for the policy selection, so a run with
+  # no suite to execute builds nothing.
+  testbench:
+    name: Prepare testbench image
     needs: detect
     if: needs.detect.outputs.has_tests == 'true'
     runs-on: ubuntu-24.04
-    # Job-level permissions replace the workflow's, so contents is repeated. packages: read lets
-    # GITHUB_TOKEN pull the testbench image from GHCR.
+    outputs:
+      image: ${{ steps.resolve.outputs.image }}
+    steps:
+      - name: Checkout gateway-controllers
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Resolve the api-platform commit
+        id: resolve
+        run: python3 scripts/it/testbench-image.py resolve --workdir "$RUNNER_TEMP/api-platform" >> "$GITHUB_OUTPUT"
+
+      # A cache that cannot be read is treated as empty: the image is built instead.
+      - name: Restore the testbench image
+        id: restore
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/testbench/testbench.tar.gz
+          key: ${{ steps.resolve.outputs.key }}
+
+      - name: Build the testbench image
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: >-
+          python3 scripts/it/testbench-image.py build --workdir "$RUNNER_TEMP/api-platform"
+          --out "$RUNNER_TEMP/testbench/testbench.tar.gz"
+
+      - name: Save the testbench image
+        if: steps.restore.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ runner.temp }}/testbench/testbench.tar.gz
+          key: ${{ steps.resolve.outputs.key }}
+
+      - name: Upload the testbench image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: testbench-image
+          path: ${{ runner.temp }}/testbench/testbench.tar.gz
+          if-no-files-found: error
+          # The archive is gzip-compressed already.
+          compression-level: 0
+          retention-days: 1
+          # "Re-run all jobs" uploads again in the same run. Artifacts cannot change once
+          # uploaded, so the earlier attempt's artifact is replaced.
+          overwrite: true
+
+      - name: Summarize the testbench
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+          KEY: ${{ steps.resolve.outputs.key }}
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          {
+            echo "### Testbench"
+            echo
+            echo "Built from api-platform [\`${SHA:0:12}\`](https://github.com/wso2/api-platform/commit/$SHA), key \`$KEY\`."
+            if [[ "$CACHE_HIT" == "true" ]]; then
+              echo "The image was reused from the cache."
+            else
+              echo "The image was built: no cached image had this key."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  integration-test:
+    name: Gateway Integration (${{ matrix.gateway_version }})
+    needs: [detect, testbench]
+    if: needs.detect.outputs.has_tests == 'true'
+    runs-on: ubuntu-24.04
+    # Job-level permissions replace the workflow's, so contents is repeated.
     permissions:
       contents: read
-      packages: read
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -138,37 +215,28 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
-      # Pulling a private GHCR image needs credentials; docker pull sends none unless logged in.
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        continue-on-error: true
+      # The image the testbench job built for this run. Every gateway job loads the same one; a job
+      # that cannot get it fails rather than build its own, which could test another commit.
+      - name: Download the testbench image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          name: testbench-image
+          path: ${{ runner.temp }}/testbench
+
+      - name: Load the testbench image
+        env:
+          EXPECTED: ${{ needs.testbench.outputs.image }}
+        run: |
+          set -euo pipefail
+          image="$(python3 gateway-controllers/scripts/it/testbench-image.py load "$RUNNER_TEMP/testbench/testbench.tar.gz")"
+          if [[ "$image" != "$EXPECTED" ]]; then
+            echo "::error::The testbench archive holds $image, not $EXPECTED"
+            exit 1
+          fi
 
       # One run per gateway version builds the gateway once, from every policy of the repository on
       # the base images of that version, then executes the suite of every selected policy in turn
       # against that build and fails if any of them fails.
-      # The suites run on the testbench image published with the framework release that
-      # tests/it/go.mod pins, the one version every suite shares. Pull it
-      # when this repository can, and otherwise build the image from the pinned module's source,
-      # which has the testbench of the release, not of a later rebuild of its published image.
-      - name: Provide the testbench image
-        working-directory: gateway-controllers/tests/it
-        run: |
-          set -euo pipefail
-          module=github.com/wso2/api-platform/tests/framework
-          go mod download "$module"
-          version="$(go list -m -f '{{.Version}}' "$module")"
-          image="ghcr.io/wso2/api-platform/testbench:${version#v}"
-          if docker pull "$image"; then
-            exit 0
-          fi
-          echo "::warning::Could not pull $image; building it from the pinned module source instead"
-          dir="$(go list -m -f '{{.Dir}}' "$module")"
-          docker build -f "$dir/testbench/Dockerfile" -t "$image" "$dir"
-
       - name: Run the integration suites of the selected policies
         working-directory: gateway-controllers
         shell: bash
@@ -178,6 +246,8 @@ jobs:
           POLICIES: ${{ needs.detect.outputs.policies }}
           BLOCK_PARALLEL: ${{ inputs.block_parallel || vars.IT_BLOCK_PARALLEL }}
           IT_TIMELINE: ${{ github.workspace }}/it-timeline-${{ matrix.gateway_version }}.json
+          # The suites boot this image as the testbench; make it builds none when it is set.
+          APIP_IT_IMAGE_TESTBENCH: ${{ needs.testbench.outputs.image }}
           # Set on the coverage leg only: builds the gateway with every policy instrumented and
           # collects the counters of the runs there.
           IT_COVERAGE_DIR: ${{ matrix.coverage && 'coverage/raw' || '' }}

@@ -14,9 +14,9 @@ canonical resource templates and the code that runs a suite. They began as copie
 steps and are owned here, so a policy's tests never need api-platform's step code. The framework
 itself, a Go module published by api-platform, supplies the engine that boots the containers. One
 version of it serves every suite and is written once, in `tests/it/go.mod`; the suites' own `go.mod`
-files do not name it (see the framework dependency in [CLAUDE.md](CLAUDE.md)). Its testbench image
-is pulled from GHCR on the first run, and is rebuilt under the same version tag when the testbench
-changes.
+files do not name it (see the framework dependency in [CLAUDE.md](CLAUDE.md)). The testbench, the
+container of mock services, is built from api-platform `main` instead, so a testbench change
+reaches the suites once it is merged (see the testbench in [CLAUDE.md](CLAUDE.md)).
 
 **[CLAUDE.md](CLAUDE.md) is the guide**: how to run the tests, how to add tests to a policy that
 has none, how to write scenarios and steps, and what a pull request runs.
