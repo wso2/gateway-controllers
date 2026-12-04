@@ -28,10 +28,11 @@ import (
 )
 
 // jwt-auth, api-key-auth and basic-auth authenticate the caller whose identity backend-jwt
-// forwards.
+// forwards. request-rewrite changes the path before backend-jwt runs.
 var config = suite.Config{
-	Register:   steps.Register,
-	Companions: []string{"jwt-auth", "api-key-auth", "basic-auth"},
+	Register:         steps.Register,
+	RegisterWithBase: steps.RegisterWithBase,
+	Companions:       []string{"jwt-auth", "api-key-auth", "basic-auth", "request-rewrite"},
 }
 
 func TestMain(m *testing.M) {

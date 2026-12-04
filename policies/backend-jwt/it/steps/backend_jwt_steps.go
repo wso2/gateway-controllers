@@ -72,6 +72,7 @@ func (s *policySteps) register(sc *godog.ScenarioContext) {
 	sc.Step(`^I load the JWK Set from "([^"]*)" and store it as "([^"]*)"$`, s.loadJWKSet)
 	sc.Step(`^the JWT "([^"]*)" should (verify|not verify) against the only key in the JWK Set "([^"]*)"$`, s.jwtShouldVerifyWithOnlyKey)
 	sc.Step(`^the JWT "([^"]*)" claim "([^"]*)" should be the JSON:$`, s.jwtClaimShouldBeJSON)
+	sc.Step(`^the JWT "([^"]*)" should have been issued after the JWT "([^"]*)"$`, s.issuedAfter)
 }
 
 var b64url = base64.RawURLEncoding
