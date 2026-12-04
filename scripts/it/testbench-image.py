@@ -105,8 +105,41 @@ def image_for(key):
     return f"{IMAGE_REPOSITORY}:{key.removeprefix('testbench-')}"
 
 
+def strip_comments(source):
+    """Go source with its comments blanked out. Strings and line breaks are kept, so the import
+    lines stay where they were and text inside a comment is never read as an import."""
+    out, i, n = [], 0, len(source)
+    while i < n:
+        two = source[i:i + 2]
+        if two == "//":
+            end = source.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
+        elif two == "/*":
+            end = source.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append("".join(ch if ch == "\n" else " " for ch in source[i:end]))
+            i = end
+        elif source[i] in "\"'`":
+            quote, end = source[i], i + 1
+            while end < n and source[end] != quote:
+                if quote != "`" and source[end] == "\\":
+                    end += 1  # skip the escaped character
+                elif quote != "`" and source[end] == "\n":
+                    break  # an unterminated string ends at the line
+                end += 1
+            end = min(end + 1, n)
+            out.append(source[i:end])
+            i = end
+        else:
+            out.append(source[i])
+            i += 1
+    return "".join(out)
+
+
 def import_paths(source):
-    """The import paths of one Go source file."""
+    """The import paths of one Go source file, ignoring anything inside comments."""
     paths, in_block = [], False
 
     def add(text):
@@ -114,8 +147,8 @@ def import_paths(source):
         if match:
             paths.append(match.group(1) or match.group(2))
 
-    for raw in source.splitlines():
-        line = raw.split("//", 1)[0].strip()
+    for raw in strip_comments(source).splitlines():
+        line = raw.strip()
         if in_block:
             if line.startswith(")"):
                 in_block = False

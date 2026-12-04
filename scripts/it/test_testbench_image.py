@@ -90,6 +90,35 @@ class ImportTests(unittest.TestCase):
         )
         self.assertEqual(["fmt", "net/http", "embed", "log/slog", "strings"], tbi.import_paths(source))
 
+    def test_ignores_imports_inside_comments(self):
+        source = (
+            '/*\n * Copyright, see http://www.apache.org/licenses/LICENSE-2.0\n */\n\n'
+            'package echo\n\n'
+            '/*\nimport "github.com/x/commented"\n*/\n'
+            '// import "github.com/x/line-comment"\n'
+            'import (\n'
+            '\t/* "github.com/x/inline" */ "fmt"\n'
+            '\t"net/url" // a "quoted" note\n'
+            ')\n'
+        )
+        self.assertEqual(["fmt", "net/url"], tbi.import_paths(source))
+
+    def test_a_comment_opener_inside_a_line_comment_hides_no_import(self):
+        source = (
+            'package echo\n\n'
+            '// paths look like /api/* here\n'
+            f'import "{MODULE}/core/catalog"\n\n'
+            'var glob = "*/"\n'
+        )
+        self.assertEqual([f"{MODULE}/core/catalog"], tbi.import_paths(source))
+
+    def test_a_commented_framework_import_is_not_flagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(tmp, "server.go", f'package testbench\n\n/*\nimport "{MODULE}/core/catalog"\n*/\nimport "fmt"\n')
+            self.assertEqual([], tbi.foreign_imports(tmp))
+            write(tmp, "server.go", f'package testbench\n\nimport "{MODULE}/core/catalog"\n')
+            self.assertEqual([("server.go", f"{MODULE}/core/catalog")], tbi.foreign_imports(tmp))
+
     def test_flags_framework_packages_outside_the_testbench_in_non_test_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             write(tmp, "server.go", f'package testbench\n\nimport "{MODULE}/testbench/services/echo"\n')
