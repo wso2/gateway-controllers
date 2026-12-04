@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1822,6 +1822,9 @@ var serviceEndpoints = map[string]struct {
 	// The stateless MCP server (port 3009), addressed directly so a scenario can compare what
 	// the gateway serves with what the server itself serves.
 	"mcp": {component: "testbench", endpoint: "mcp"},
+	// The Microsoft Entra ID mock, addressed like jev: the tenant a scenario names is its
+	// partition, so token request counts are scoped to the scenario.
+	"entra": {component: "testbench", endpoint: "entra"},
 	// Metrics live on a DIFFERENT compose service from the one tests normally address —
 	// controller metrics on the controller, policy-engine metrics on the runtime — which the
 	// component contract resolves via Endpoint.Service. No base path: a scrape is not an API.
