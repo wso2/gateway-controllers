@@ -181,6 +181,16 @@ type PolicyConfig struct {
 	// {{ metadata["<key>"] }}. Has no effect in static mode.
 	TokenMetadataKey string
 
+	// ProxyURL, when non-empty, routes all token endpoint requests through the
+	// given HTTP/HTTPS proxy. Applies in dynamic mode only.
+	// If the proxy requires authentication, credentials are embedded in the URL
+	// (http://user:pass@host:port) or supplied via proxyUsername/proxyPassword params
+	// and merged at GetPolicy time.
+	ProxyURL string
+	// ProxyTLSInsecureSkipVerify disables TLS certificate verification for HTTPS
+	// proxy connections. For test/dev environments only — do not use in production.
+	ProxyTLSInsecureSkipVerify bool
+
 	Mode validationMode
 
 	// SubscriptionKeyHeader is the header name that subscription-validation reads
@@ -642,9 +652,30 @@ func GetPolicy(
 	}
 	p := &ClientSecretBasicPolicy{cfg: cfg}
 	if cfg.Mode == modeDynamic {
+		transport := http.RoundTripper(sharedTransport)
+		if cfg.ProxyURL != "" {
+			// A proxy URL is set — build a per-instance transport so the proxy is applied
+			// only to this policy instance. The shared transport must not be mutated.
+			proxyURL, _ := url.Parse(cfg.ProxyURL) // already validated in buildConfig
+			proxyTransport := &http.Transport{
+				Proxy:               http.ProxyURL(proxyURL),
+				MaxIdleConns:        sharedTransportMaxConns * 2,
+				MaxIdleConnsPerHost: sharedTransportMaxConns,
+				MaxConnsPerHost:     sharedTransportMaxConns,
+				IdleConnTimeout:     90 * time.Second,
+			}
+			if cfg.ProxyTLSInsecureSkipVerify {
+				// ProxyConnectHeader TLS config governs the proxy connection itself (HTTPS proxy);
+				// TLSClientConfig governs the TLS tunnel to the target (the token endpoint).
+				// Setting InsecureSkipVerify on TLSClientConfig covers both via the same field.
+				proxyCfg, _ := csbBuildTLSConfig(true, "", "", "", "", true)
+				proxyTransport.TLSClientConfig = proxyCfg
+			}
+			transport = proxyTransport
+		}
 		p.httpClient = &http.Client{
 			Timeout:   cfg.TokenTimeout,
-			Transport: sharedTransport,
+			Transport: transport,
 		}
 
 		backend := getStringParam(params, "failureBackend", "memory")
@@ -831,6 +862,31 @@ func buildConfig(params map[string]interface{}) (PolicyConfig, error) {
 		}
 		cfg.TokenEndpoint = ep
 		cfg.Mode = modeDynamic
+
+		if proxy := stringParam(params, "proxy"); proxy != "" {
+			parsedProxy, err := url.ParseRequestURI(proxy)
+			if err != nil {
+				return cfg, fmt.Errorf("client-secret-basic: proxy %q is not a valid URL: %w", proxy, err)
+			}
+			if s := parsedProxy.Scheme; s != "http" && s != "https" {
+				return cfg, fmt.Errorf("client-secret-basic: proxy scheme %q is not supported — use http or https", s)
+			}
+			// Merge optional proxyUsername/proxyPassword onto the URL so they are not
+			// stored as separate fields (the transport reads Userinfo from the parsed URL).
+			proxyUser := stringParam(params, "proxyUsername")
+			proxyPass := stringParam(params, "proxyPassword")
+			if proxyUser != "" {
+				parsedProxy.User = url.UserPassword(proxyUser, proxyPass)
+			}
+			cfg.ProxyURL = parsedProxy.String()
+			if getBoolParam(params, "proxyTLSInsecureSkipVerify", false) {
+				if parsedProxy.Scheme == "https" {
+					slog.Warn("client-secret-basic: proxy TLS certificate verification is disabled; do not use in production",
+						"proxy", parsedProxy.Host)
+				}
+				cfg.ProxyTLSInsecureSkipVerify = true
+			}
+		}
 		return cfg, nil
 	}
 

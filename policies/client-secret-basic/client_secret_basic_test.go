@@ -23,8 +23,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1433,5 +1435,132 @@ func TestSharedCacheHonorsReadingAPIMaxCacheTTL(t *testing.T) {
 	}
 	if dl := implA.cacheEffectiveDeadline(entry.(validationEntry)); time.Now().After(dl) {
 		t.Error("API A's cache entry should still be valid under its maxCacheTTL=1h")
+	}
+}
+
+// ── Proxy configuration tests ─────────────────────────────────────────────────
+
+// TestGetPolicy_Dynamic_ValidProxy_Accepted verifies a well-formed http proxy URL is accepted.
+func TestGetPolicy_Dynamic_ValidProxy_Accepted(t *testing.T) {
+	srv := fakeTokenServer(http.StatusOK, 3600)
+	defer srv.Close()
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"tokenEndpoint": srv.URL,
+		"proxy":         "http://proxy.example.com:3128",
+	})
+	if err != nil {
+		t.Fatalf("expected no error for valid proxy URL, got: %v", err)
+	}
+}
+
+// TestGetPolicy_Dynamic_HTTPSProxy_Accepted verifies an https proxy URL is accepted.
+func TestGetPolicy_Dynamic_HTTPSProxy_Accepted(t *testing.T) {
+	srv := fakeTokenServer(http.StatusOK, 3600)
+	defer srv.Close()
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"tokenEndpoint": srv.URL,
+		"proxy":         "https://proxy.example.com:3128",
+	})
+	if err != nil {
+		t.Fatalf("expected no error for https proxy URL, got: %v", err)
+	}
+}
+
+// TestGetPolicy_Dynamic_ProxyWithCredentials_Accepted verifies proxyUsername/proxyPassword
+// are merged into the proxy URL without error.
+func TestGetPolicy_Dynamic_ProxyWithCredentials_Accepted(t *testing.T) {
+	srv := fakeTokenServer(http.StatusOK, 3600)
+	defer srv.Close()
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"tokenEndpoint": srv.URL,
+		"proxy":         "http://proxy.example.com:3128",
+		"proxyUsername": "proxyuser",
+		"proxyPassword": "proxypass",
+	})
+	if err != nil {
+		t.Fatalf("expected no error for proxy with credentials, got: %v", err)
+	}
+}
+
+// TestGetPolicy_Dynamic_InvalidProxyScheme_ReturnsError verifies that unsupported
+// proxy schemes (e.g. socks5) are rejected at deploy time.
+func TestGetPolicy_Dynamic_InvalidProxyScheme_ReturnsError(t *testing.T) {
+	srv := fakeTokenServer(http.StatusOK, 3600)
+	defer srv.Close()
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"tokenEndpoint": srv.URL,
+		"proxy":         "socks5://proxy.example.com:1080",
+	})
+	if err == nil {
+		t.Fatal("expected error for unsupported proxy scheme, got nil")
+	}
+	if !strings.Contains(err.Error(), "not supported") {
+		t.Errorf("expected 'not supported' in error, got: %v", err)
+	}
+}
+
+// TestGetPolicy_Dynamic_MalformedProxy_ReturnsError verifies that a non-URL proxy
+// value is rejected at deploy time.
+func TestGetPolicy_Dynamic_MalformedProxy_ReturnsError(t *testing.T) {
+	srv := fakeTokenServer(http.StatusOK, 3600)
+	defer srv.Close()
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"tokenEndpoint": srv.URL,
+		"proxy":         "not a url",
+	})
+	if err == nil {
+		t.Fatal("expected error for malformed proxy URL, got nil")
+	}
+}
+
+// TestGetPolicy_Dynamic_ProxyForwardsTokenRequest verifies that token requests
+// are actually routed through the proxy when one is configured.
+func TestGetPolicy_Dynamic_ProxyForwardsTokenRequest(t *testing.T) {
+	tokenSrv := fakeTokenServer(http.StatusOK, 3600)
+	defer tokenSrv.Close()
+
+	// A minimal HTTP proxy that just forwards the request directly (CONNECT not needed
+	// since the token server is plain HTTP). We record that at least one request arrived.
+	proxied := make(chan struct{}, 1)
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied <- struct{}{}
+		// Forward the request to the token server.
+		resp, err := http.DefaultTransport.RoundTrip(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vs := range resp.Header {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		io.Copy(w, resp.Body)
+	}))
+	defer proxySrv.Close()
+
+	p, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"tokenEndpoint": tokenSrv.URL,
+		"proxy":         proxySrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("GetPolicy failed: %v", err)
+	}
+
+	reqCtx := newReqCtx(map[string]string{
+		"Authorization": basicAuthHeader("testclient", "testpass"),
+	})
+	result := p.(policy.RequestHeaderPolicy).OnRequestHeaders(context.Background(), reqCtx, nil)
+	if imm, ok := result.(policy.ImmediateResponse); ok {
+		t.Errorf("expected pass-through, got immediate response %d", imm.StatusCode)
+	}
+
+	select {
+	case <-proxied:
+		// good
+	default:
+		t.Error("proxy was not contacted: token request did not go through the proxy")
 	}
 }

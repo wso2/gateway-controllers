@@ -108,6 +108,48 @@ parameters:
       minLength: 1
       maxLength: 2048
 
+    proxy:
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: |
+        HTTP or HTTPS proxy URL for token endpoint requests (dynamic mode).
+        Supports both http:// and https:// schemes. When the proxy requires
+        authentication, embed credentials in the URL (http://user:pass@host:port)
+        or supply them separately via proxyUsername and proxyPassword.
+        Example: "http://proxy.corp.example.com:3128"
+      minLength: 1
+      maxLength: 2048
+      pattern: "^https?://"
+
+    proxyUsername:
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: |
+        Username for proxy authentication (dynamic mode). Used together with
+        proxyPassword. Credentials are merged into the proxy URL at deploy time.
+        Ignored when proxy is not set.
+      minLength: 1
+      maxLength: 256
+
+    proxyPassword:
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: |
+        Password for proxy authentication (dynamic mode). Used together with
+        proxyUsername. Use a gateway secret reference for this value.
+        Ignored when proxy is not set.
+      minLength: 1
+      maxLength: 4096
+
+    proxyTLSInsecureSkipVerify:
+      type: boolean
+      x-wso2-policy-advanced-param: true
+      description: |
+        Disable TLS certificate verification for HTTPS proxy connections
+        (dynamic mode). For test and development environments only —
+        do not enable in production. Ignored when proxy is not set.
+      default: false
+
     tokenRequestTimeout:
       type: string
       x-wso2-policy-advanced-param: true
