@@ -148,6 +148,9 @@ jobs:
           # The archive is gzip-compressed already.
           compression-level: 0
           retention-days: 1
+          # "Re-run all jobs" uploads again in the same run. Artifacts cannot change once
+          # uploaded, so the earlier attempt's artifact is replaced.
+          overwrite: true
 
       - name: Summarize the testbench
         env:
