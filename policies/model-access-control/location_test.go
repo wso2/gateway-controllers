@@ -159,7 +159,7 @@ func TestWrongOrder(t *testing.T) {
 // transformer that runs later builds the path from the body's model.
 func TestPathAndBodyModel(t *testing.T) {
 	p := bedrockPolicy(t, "")
-	rejected(t, run(p, bedrock(novaLite, `{"model":"`+claudeV2+`"}`).context()), 400)
+	rejectedAt(t, run(p, bedrock(novaLite, `{"model":"`+claudeV2+`"}`).context()), locationPayload)
 	unchanged(t, run(p, bedrock(novaLite, `{"model":" `+novaLite+` "}`).context()))
 	for _, body := range []string{
 		`{"model":"` + novaLite + `","model":"` + claudeV2 + `"}`,
@@ -235,7 +235,7 @@ func TestHeaderAndQueryLocations(t *testing.T) {
 	}
 	rejectedAt(t, run(p, custom("/ctx/v1/chat", nil, `{"x":1}`).context()), locationHeader)
 	// The body's model must match the header's (L3); a fallback rewrites both.
-	rejectedAt(t, run(p, custom("/ctx/v1/chat", map[string][]string{"x-model": {"a"}}, `{"model":"b"}`).context()), locationPayload)
+	rejectedAt(t, run(p, custom("/ctx/v1/chat", map[string][]string{"x-model": {"a"}}, `{"model":"b"}`).context()), locationHeader)
 	mods = forwarded(t, run(p, custom("/ctx/v1/chat", map[string][]string{"x-model": {"b"}}, `{"model":"b"}`).context()))
 	if mods.HeadersToSet["x-model"] != "fb" || string(mods.Body) != `{"model":"fb"}` {
 		t.Errorf("header and body rewrite = %+v %s", mods, mods.Body)

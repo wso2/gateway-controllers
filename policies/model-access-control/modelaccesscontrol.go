@@ -302,7 +302,13 @@ func (p *Policy) onRequestLine(req request, loc modelLocation) policy.RequestAct
 		return p.missing(req, loc.kind, req.skippable(bodyIsJSON, false), nil)
 	}
 	if bodyModel.found && bodyModel.model != strings.TrimSpace(requested) {
-		return *p.invalidModel(req, locationPayload, "the body's model differs from the model in the "+string(loc.kind))
+		// A header that contradicts the body has its own fault code. A path or query
+		// model is usable, so there it is the body that does not fit.
+		kind := locationPayload
+		if loc.kind == locationHeader {
+			kind = locationHeader
+		}
+		return *p.invalidModel(req, kind, "the body's model differs from the model in the "+string(loc.kind))
 	}
 
 	return p.apply(req, loc.kind, requested, func(model string) (policy.UpstreamRequestModifications, error) {
