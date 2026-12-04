@@ -17,8 +17,8 @@
 # --------------------------------------------------------------------
 
 # The integration suite of the mcp-auth policy. Feature paths are relative to this directory. Give a
-# runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release newer
-# than the oldest one tested.
+# runner a tags entry, such as "gateway-version>1.2.0", only when its scenarios apply to some of the
+# gateway releases tested, not to all of them.
 
 suite: mcp-auth
 
@@ -68,6 +68,17 @@ blocks:
       - name: mcp-auth-validation
         features:
           - features/mcp_auth_validation.feature
+      # MAN #31: gateway 1.2.0 rejects an unknown top-level mcp-auth parameter, a known issue of
+      # that release, while 1.1.0 and latest accept it as intended. The next two runners together
+      # run the file on every release except 1.2.0.
+      - name: mcp-auth-unknown-parameter
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_auth_unknown_parameter.feature
+      - name: mcp-auth-unknown-parameter-pre-1-2-0
+        tags: "gateway-version<1.2.0"
+        features:
+          - features/mcp_auth_unknown_parameter.feature
 
   - name: mcp-auth-gateway-host
     parallel: 1

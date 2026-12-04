@@ -17,8 +17,8 @@
 # --------------------------------------------------------------------
 
 # The integration suite of the mcp-authz policy. Feature paths are relative to this directory. Give
-# a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release
-# newer than the oldest one tested.
+# a runner a tags entry, such as "gateway-version>1.2.0", only when its scenarios apply to some of
+# the gateway releases tested, not to all of them.
 
 suite: mcp-authz
 
@@ -43,10 +43,31 @@ blocks:
         overlay: overlays/mcp-jwt-auth.toml
       - name: testbench
     runners:
+      # No gateway tag: the scenarios send handshake-style requests, and every MCP proxy builds its
+      # upstream URL with ${CTX:gatewayMCPUpstreamPath}, so they run on 1.1.0, 1.2.0 and latest.
       - name: mcp-authz-policy
-        tags: "gateway-version>1.2.0"
         features:
           - features/mcp_authz.feature
+      # Gateways 1.1.0 and 1.2.0 have no MCP resolver, so mcp-authz reads the tool from the body
+      # even when the request names another tool in Mcp-Name. Latest decides from the headers
+      # instead (mcp_authz_latest_gateway.feature), so this scenario runs on 1.2.0 and older only.
+      - name: mcp-authz-without-resolver
+        tags: "gateway-version<=1.2.0"
+        features:
+          - features/mcp_authz_without_resolver.feature
+      # Gateways 1.1.0 and 1.2.0 accept an MCP proxy only with specVersion 2025-06-18 or 2025-11-25,
+      # have no MCP resolver, and neither run an API's fault policies nor record a policy's fault in
+      # analytics. So the 2026-07-28 and fault-policy scenarios need a newer gateway.
+      - name: mcp-authz-latest-gateway
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_authz_latest_gateway.feature
       - name: mcp-authz
         features:
           - features/mcp_authz_error_compatibility.feature
+      # No gateway tag: the scenarios send handshake-style requests and build their upstream URL
+      # with ${CTX:gatewayMCPUpstreamPath}, so they run on 1.1.0, 1.2.0 and latest. The block's
+      # runners take turns (parallel: 1), which the runtime-log check of MAZ #6 relies on.
+      - name: mcp-authz-validation
+        features:
+          - features/mcp_authz_validation.feature

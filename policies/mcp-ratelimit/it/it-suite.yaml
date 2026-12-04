@@ -42,11 +42,63 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
+      # No gateway tag: every scenario sends handshake-era requests and runs on gateways 1.1.0, 1.2.0
+      # and latest.
       - name: mcp-ratelimit-policy
-        tags: "gateway-version>1.2.0"
         features:
           - features/mcp_ratelimit.feature
+      # Gateway 1.2.0 refuses an MCP proxy with specVersion 2026-07-28, has no operation resolver,
+      # and neither runs an API's fault policies nor records a policy's fault in analytics; 1.1.0 is
+      # older still. So the 2026-07-28 and fault-policy scenarios need a newer gateway.
+      - name: mcp-ratelimit-latest-gateway
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_ratelimit_latest_gateway.feature
+      # No gateway tag: the recorded 429 is the same on gateways 1.1.0, 1.2.0 and latest.
       - name: mcp-ratelimit
-        tags: "gateway-version>=1.2.0"
         features:
           - features/mcp_ratelimit_error_compatibility.feature
+      # No gateway tag: the deploy-time checks and the duration forms give the same answers on
+      # gateways 1.1.0, 1.2.0 and latest.
+      - name: mcp-ratelimit-validation
+        features:
+          - features/mcp_ratelimit_validation.feature
+
+  # The rate-limit headers, the algorithm and the Redis connection are mcp-ratelimit's system
+  # parameters, read from the gateway's configuration, so each setting below needs a gateway of its
+  # own (an overlay). They run on SQLite only: the counters do not depend on the database.
+  - name: mcp-ratelimit-headers-off
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/headers-off.toml
+      - name: testbench
+    runners:
+      - name: mcp-ratelimit-headers-off
+        features:
+          - features/mcp_ratelimit_headers_off.feature
+
+  - name: mcp-ratelimit-gcra
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/gcra.toml
+      - name: testbench
+    runners:
+      - name: mcp-ratelimit-gcra
+        features:
+          - features/mcp_ratelimit_gcra.feature
+
+  - name: mcp-ratelimit-redis-open
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/redis-unreachable-open.toml
+      - name: testbench
+    runners:
+      - name: mcp-ratelimit-redis-open
+        features:
+          - features/mcp_ratelimit_redis_open.feature
