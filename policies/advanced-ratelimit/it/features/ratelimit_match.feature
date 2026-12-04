@@ -142,3 +142,51 @@ Feature: Advanced rate limit conditional quotas
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
+
+  Scenario: Each quota counts only requests matching its own pattern, against its own limit
+    Given I generate a unique value from "arl-match-per-customer" and store it as "apiName"
+    And I generate a unique API version from "arl-match-per-customer" and store it as "apiVersion"
+    And I generate a unique API context from "/arl-match-per-customer" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                   |
+      | spec.displayName       | ${CTX:apiName}                   |
+      | spec.version           | ${CTX:apiVersion}                |
+      | spec.context           | ${CTX:apiContext}/$version       |
+      | spec.upstream.main.url | http://testbench:3000            |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/resource","policies":[{"name":"advanced-ratelimit","version":"v1","params":{"quotas":[{"name":"customer-abc","limits":[{"limit":2,"duration":"1h"}],"keyExtraction":[{"type":"header","key":"X-App-ID","match":{"type":"regex","value":"^abc-.*$"}}]},{"name":"customer-xyz","limits":[{"limit":3,"duration":"1h"}],"keyExtraction":[{"type":"header","key":"X-App-ID","match":{"type":"regex","value":"^xyz-.*$"}}]}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    # Only customer-abc applies to abc-1, with its limit of 2.
+    When I set header "X-App-ID" to "abc-1"
+    And I send 2 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "2"
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 429
+
+    # Only customer-xyz applies to xyz-1, with its limit of 3. Its bucket is untouched by
+    # customer-abc's exhausted one.
+    When I set header "X-App-ID" to "xyz-1"
+    And I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "3"
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 429
+
+    # customer-xyz's traffic did not refill customer-abc's bucket.
+    When I set header "X-App-ID" to "abc-1"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 429
+
+    # A value matching neither pattern bypasses both quotas.
+    When I set header "X-App-ID" to "internal-app"
+    And I send 6 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should not exist
+    And I clear all headers
+    And I authenticate using basic auth as "admin"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
