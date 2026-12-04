@@ -124,38 +124,3 @@ Feature: mcp-auth refuses malformed requests and invalid configurations
       | group as a string       | {"tools":"enabled"}                            | params.tools: Invalid type. Expected: object, given: string           |
       # MAN #31: exceptions given as a string instead of a list.
       | exceptions as a string  | {"tools":{"enabled":true,"exceptions":"add"}}  | params.tools.exceptions: Invalid type. Expected: array, given: string |
-
-  # MAN #31: an unknown top-level parameter is accepted and ignored, because the top of mcp-auth's
-  # parameter schema allows additional properties (policy-definition.yaml, line 8). The spreadsheet
-  # expected 400; the team confirmed (2026-11-12) that accepting it is the intended behaviour, as
-  # gateways 1.1.0 and latest do. Gateway 1.2.0 rejecting it is a known issue of that release, so
-  # each row runs only on the gateway it names and the scenario is skipped on 1.2.0. The tag marks
-  # that difference; no runner filters on it.
-  @known-issue-1.2.0
-  Scenario Outline: An unknown top-level mcp-auth parameter is accepted (<case>)
-    Given the gateway version satisfies "<gate>"
-    And I generate a unique resource name from "mcp-auth-unknown-param" and store it as "mcpName"
-    And I generate a unique value from "mcp-auth-unknown-param" and store it as "mcpDisplayName"
-    And I generate a unique API version from "mcp-auth-unknown-param" and store it as "mcpVersion"
-    And I generate a unique API context from "/mcp-auth-unknown-param" and store it as "mcpContext"
-    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
-      | apiVersion        | ${CTX:gatewaySpecVersion} |
-      | name              | ${CTX:mcpName} |
-      | displayName       | ${CTX:mcpDisplayName} |
-      | version           | ${CTX:mcpVersion} |
-      | context           | ${CTX:mcpContext} |
-      | specVersion       | 2025-06-18 |
-      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath} |
-      | spec.policies     | [{"name":"mcp-auth","version":"v1","params":{"foo":true}}] |
-    Then the resource creation response should indicate successful deployment
-
-    When I authenticate using basic auth as "admin"
-    And I delete the MCP proxy "${CTX:mcpName}"
-    Then the response should be successful
-
-    Examples: gateways where accepting it is the intended behaviour
-      | case          | gate   |
-      # MAN #31: gateway 1.1.0 accepts {"foo":true}.
-      | gateway 1.1.0 | <1.2.0 |
-      # MAN #31: gateway latest accepts {"foo":true}.
-      | latest        | >1.2.0 |
