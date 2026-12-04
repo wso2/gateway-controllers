@@ -305,6 +305,9 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   unset: it resolves api-platform `main`, builds the image and names it after a key of the
   testbench's content (`apip-testbench:<hash>`), and reuses an image of the same key already on
   your machine. `make -s it-testbench` does the same and prints the image name.
+- Resolving api-platform `main` needs network access, even when the image is already on your
+  machine. To run without it, set `APIP_IT_IMAGE_TESTBENCH` to an image you already built
+  (`docker images apip-testbench` lists them).
 - To try a testbench change before it is merged, point `API_PLATFORM_DIR` at your api-platform
   checkout: `make it` and `make it-testbench` then build the testbench of that checkout as it is
   on disk, uncommitted changes included, as `apip-testbench:local`.
@@ -329,7 +332,10 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   api-platform commit. A build that fails on `main` fails every run until api-platform is fixed;
   `API_PLATFORM_DIR` lets you build from a checkout that works in the meantime.
 - A scenario that needs a recent testbench behaviour fails on your machine but passes in CI: your
-  `APIP_IT_IMAGE_TESTBENCH` names an older image. Unset it, or run `make -s it-testbench` again.
+  `APIP_IT_IMAGE_TESTBENCH` names an older image. Unset it for `make it`, or run
+  `export APIP_IT_IMAGE_TESTBENCH=$(make -s it-testbench)` again for `go test`.
+- `unknown flag: --load` when the testbench builds: the build needs BuildKit, the default since
+  Docker 23. Upgrade Docker, or unset `DOCKER_BUILDKIT=0` if you set it.
 - `updates to go.mod needed` or `no required module provides package ...tests/framework/...` in a
   suite's folder: Go ran outside the workspace, or the workspace file is missing or stale.
   `make it-workspace` and `export GOWORK=<repo>/tests/it/it.work`, as in "Run the tests", or use
