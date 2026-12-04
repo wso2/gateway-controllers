@@ -1,0 +1,75 @@
+name: mtls-enforcement
+version: v1.0.0
+description: |
+  Requires the caller to present a client certificate, and rejects the request
+  before authentication or the backend if none is there. Intended for APIs that
+  are mutual-TLS by rule, such as Open Banking, where a caller who was never
+  entitled to open the connection should be turned away before any token work
+  is done.
+
+  The certificate arrives by one of two routes, selected by
+  transportCertAsHeaderEnabled:
+
+    true   in a HEADER, placed there by a TLS-terminating proxy in front of the
+           gateway. It is parsed, and the request is rejected if the header is
+           absent or will not parse.
+    false  on the TLS CONNECTION itself. The request is rejected if no client
+           certificate was presented, and -- unless requireValidPeerCert is
+           turned off -- if the gateway did not report a positive verification
+           verdict.
+
+  Rejections return 401 with the Open Banking error shape, and carry a stable
+  MTE-<n> error code naming the check that failed:
+
+    MTE-101  header mode: the certificate header is missing
+    MTE-102  header mode: the certificate header will not parse
+    MTE-201  connection mode: no client certificate was presented
+    MTE-202  connection mode: the certificate did not pass verification
+    MTE-901  the policy is misconfigured
+
+parameters:
+  type: object
+  additionalProperties: false
+  properties:
+    transportCertAsHeaderEnabled:
+      type: boolean
+      description: >-
+        True when a proxy in front of the gateway terminates TLS and forwards
+        the client certificate in a header. False when the gateway terminates
+        TLS itself and the certificate is on the connection.
+      default: false
+
+    transportCertHeaderName:
+      type: string
+      description: >-
+        Name of the header carrying the certificate. Required when
+        transportCertAsHeaderEnabled is true; ignored otherwise. Matching is
+        case-insensitive, as HTTP header names are.
+      example: "x-wso2-mutual-auth-cert"
+
+    isClientCertificateEncoded:
+      type: boolean
+      description: >-
+        Describes the header's encoding. False means a PEM body whose line
+        breaks were flattened to spaces in transit. True means a base64
+        certificate, optionally URL-encoded and optionally still PEM-wrapped.
+      default: false
+
+    requireValidPeerCert:
+      type: boolean
+      description: >-
+        Connection mode only. When true (the default) the gateway must have
+        reported a positive verification verdict for the client certificate; a
+        missing verdict counts as a failure. The gateway's TLS listener does not
+        close a connection whose client certificate failed verification -- it
+        reports the verdict and leaves the decision to a policy, so a
+        certificate can be present and invalid. Set false to accept mere
+        presence.
+      default: true
+
+  required: []
+
+systemParameters:
+  type: object
+  additionalProperties: false
+  properties: {}
