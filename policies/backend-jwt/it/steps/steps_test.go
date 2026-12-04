@@ -429,3 +429,47 @@ func TestLoadJWKSet(t *testing.T) {
 		}
 	})
 }
+
+func TestJWTClaimShouldBeJSON(t *testing.T) {
+	gw := newRSASigner(t, "RS256", "gw")
+	claims := baseClaims()
+	claims["roles"] = []string{"A", "B"}
+	claims["org"] = map[string]any{"id": "o1"}
+	claims["amount"] = 1.5
+	claims["active"] = true
+	claims["as_string"] = `["A","B"]`
+	ctx := scenario(map[string]any{"jwt": gw.token(t, claims)})
+	steps := newPolicySteps(nil)
+	check := func(name, want string) error {
+		return steps.jwtClaimShouldBeJSON(ctx, "jwt", name, &godog.DocString{Content: want})
+	}
+
+	for name, want := range map[string]string{
+		"roles":     `["A","B"]`,
+		"org":       `{"id":"o1"}`,
+		"amount":    `1.5`,
+		"active":    `true`,
+		"as_string": `"[\"A\",\"B\"]"`,
+		"sub":       `"test-user"`,
+	} {
+		if err := check(name, want); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, want := range map[string]string{
+		"roles":     `"[\"A\",\"B\"]"`, // the JSON-encoded string is not the array
+		"as_string": `["A","B"]`,       // and the array is not the string
+		"amount":    `"1.5"`,
+		"active":    `"true"`,
+		"org":       `{"id":"o2"}`,
+		"missing":   `1`,
+		"roles ":    `["A","B"]`,
+	} {
+		if err := check(name, want); err == nil {
+			t.Errorf("%s = %s passed", name, want)
+		}
+	}
+	if err := check("roles", `not json`); err == nil {
+		t.Error("an invalid expected value passed")
+	}
+}

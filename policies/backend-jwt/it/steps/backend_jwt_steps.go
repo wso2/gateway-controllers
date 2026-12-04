@@ -29,10 +29,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -68,6 +70,7 @@ func (s *policySteps) register(sc *godog.ScenarioContext) {
 	sc.Step(`^the JWK Set "([^"]*)" should publish only public "([^"]*)" keys for "([^"]*)" signing$`, s.jwkSetShouldPublishPublicKeys)
 	sc.Step(`^I load the JWK Set from "([^"]*)" and store it as "([^"]*)"$`, s.loadJWKSet)
 	sc.Step(`^the JWT "([^"]*)" should (verify|not verify) against the only key in the JWK Set "([^"]*)"$`, s.jwtShouldVerifyWithOnlyKey)
+	sc.Step(`^the JWT "([^"]*)" claim "([^"]*)" should be the JSON:$`, s.jwtClaimShouldBeJSON)
 }
 
 var b64url = base64.RawURLEncoding
@@ -495,6 +498,35 @@ func (s *policySteps) jwtShouldVerifyWithOnlyKey(ctx context.Context, tokenKey, 
 		return fmt.Errorf("JWT %q does not verify against the only key in JWK Set %q: %w", tokenKey, setKey, verifyErr)
 	case outcome == "not verify" && verifyErr == nil:
 		return fmt.Errorf("JWT %q verified against the only key in JWK Set %q", tokenKey, setKey)
+	}
+	return nil
+}
+
+// jwtClaimShouldBeJSON compares a claim with a JSON value, so an array, an object, a number or a
+// boolean is held to its type: the array ["a","b"] differs from the string "[\"a\",\"b\"]", and
+// the number 1.5 from the string "1.5".
+func (s *policySteps) jwtClaimShouldBeJSON(ctx context.Context, tokenKey, name string, doc *godog.DocString) error {
+	token, err := s.resolveJWT(ctx, tokenKey)
+	if err != nil {
+		return err
+	}
+	got, ok := token.claims[name]
+	if !ok {
+		return fmt.Errorf("JWT %q has no claim %q", tokenKey, name)
+	}
+	dec := json.NewDecoder(strings.NewReader(doc.Content))
+	dec.UseNumber()
+	var want any
+	if err := dec.Decode(&want); err != nil {
+		return fmt.Errorf("the expected value is not JSON: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("the expected value has content after the JSON value")
+	}
+	if !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		return fmt.Errorf("JWT %q claim %q = %s, want %s", tokenKey, name, gotJSON, wantJSON)
 	}
 	return nil
 }
