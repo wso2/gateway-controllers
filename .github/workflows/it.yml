@@ -196,8 +196,9 @@ jobs:
             ${IT_COVERAGE_DIR:+IT_COVERAGE_DIR="$IT_COVERAGE_DIR"} \
             2>&1 | tee "$GITHUB_WORKSPACE/policy-it-$GATEWAY_VERSION.log"
 
-      # The time each policy suite took on this gateway version, in the run summary. It is best
-      # effort and never fails the job.
+      # The time graph of this gateway version in the run summary: a Gantt chart of the blocks of
+      # every lane, and the machine's CPU and RAM over the same time. It is best effort and never
+      # fails the job.
       - name: Summarize the suite timing
         if: always()
         continue-on-error: true

@@ -22,7 +22,7 @@ tests needs only that policy's folder and the shared code in `tests/it/common`.
 | The code that builds the gateway the suites boot | `tests/it/common/gateway/`, `tests/it/cmd/build-gateway/` |
 | The code that runs the blocks of the selected suites, several at a time | `tests/it/common/runsuites/`, `tests/it/cmd/run-suites/` |
 | Selecting the policies a pull request runs | `scripts/it/changed-policies.py` |
-| The run summary of the time each suite took | `scripts/it/render-timeline.py` |
+| The run summary's time graph of the blocks, CPU and RAM | `scripts/it/render-timeline.py` |
 | The pull request workflow | `.github/workflows/it.yml` |
 
 A suite has one block, named for the policy. It names no policy tree: the gateway it boots is not
@@ -91,7 +91,7 @@ module, which the workspace does not list. Run `make it-workspace` again after a
 | `GATEWAY_POLICIES` | Comma-separated policies to build into the shared gateway. Defaults to every policy of the repository. |
 | `DB` | Limit the run to `sqlite`, `postgres` or `sqlserver`. All three run by default. |
 | `BLOCK_PARALLEL` | How many blocks run at the same time across all selected suites; a block starts as soon as another ends. Each block boots its own gateway, testbench and database, so size it to the machine. Default `12`, at least `1`. `make it` ignores the `parallel` of the suite files; a suite run directly with `go test` still uses it. |
-| `IT_TIMELINE` | A file path. When set, the run writes how long each block took, when it started, which lane ran it, and the machine's CPU and RAM during the run, to that file as JSON. The workflow sets it and renders it into the run summary. |
+| `IT_TIMELINE` | A file path. When set, the run writes how long each block took, when it started, which lane ran it, and the machine's CPU and RAM during the run, to that file as JSON. The workflow sets it and renders it into the run summary as a time graph. |
 
 - `latest` is the gateway built from api-platform `main`; it can change between two runs, and its
   `main-<sha>` tag identifies what a run used. It is pulled again on every run.
@@ -158,15 +158,19 @@ lists any a killed run left behind.
 
 `BLOCK_PARALLEL` is a number of lanes. Each lane runs one block at a time and takes the next waiting
 block when it ends the last one. Every workflow leg, one per gateway version, adds an "Integration
-suites on gateway <version>: execution map" section to its run summary. It draws every lane with the
-blocks the lane ran, in order, each with its name (and so its policy), its time, its start and end
-counted from the start of the run, and the machine's CPU and RAM while it ran. A lane ends with its
-completion time, its busy time and its CPU and RAM, and the diagram ends with the completion time of
-the whole run and its CPU and RAM. CPU and RAM are those of the whole machine, sampled every 5 seconds
-on Linux; the lanes share the machine, so each cannot be measured alone, and a local run on another
-system shows no CPU or RAM. Below the diagram are a table of the machine's load, a table of the lanes
-and, collapsed, a table of every policy's suite: wall time from its first block's start to its last
-block's end, the added-up time of its blocks, its slowest block and the time to compile it. The same
+suites on gateway <version>: time graph" section to its run summary. It is a Gantt chart (Mermaid) with
+one section per lane and one bar per block: a bar starts where its block started, counted from the start
+of the run, and is as long as the block ran, labelled with the block's name (and so its policy) and its
+time. A passed block has a green border and a failed one is red; empty space after a lane's last bar is
+time the lane had nothing left to run. Under the chart, two line charts on the same time show the
+machine's CPU and RAM, each point the peak of its window. CPU and RAM are those of the whole machine,
+sampled every 5 seconds on Linux; the lanes share the machine, so each cannot be measured alone, and a
+local run on another system shows no CPU or RAM and no charts. The chart has one-second resolution, so a
+block under a second is drawn a second long, and a run too large for one chart is split by lanes.
+Below are a table of the machine's load, a table of the lanes and, collapsed, a table of every block
+(lane, start, end, time, CPU average and RAM peak while it ran) and a table of every policy's suite: wall
+time from its first block's start to its last block's end, the added-up time of its blocks, its slowest
+block and the time to compile it. The same
 data is the `it-timeline-<version>.json` file in the leg's test output artifact, next to
 `resource-usage-<version>.log`, which samples the runner's memory and load.
 To get the summary for a local run, `make it ... IT_TIMELINE=/tmp/timeline.json`, then
