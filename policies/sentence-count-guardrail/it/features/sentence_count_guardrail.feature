@@ -259,7 +259,7 @@ Feature: Sentence count guardrail policy
       """
     Then the response status code should be 422
     And the response should be valid JSON
-    And the response body should contain "sentence"
+    And the JSON response field "message.assessments" should be "Violation of sentence count detected. Expected sentence count to be between 1 and 2 sentences."
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
