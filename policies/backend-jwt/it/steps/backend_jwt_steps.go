@@ -29,10 +29,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -59,6 +61,7 @@ func newPolicySteps(topo *frameworkruntime.Topology) *policySteps {
 // behaviour, and give it a unit test in steps_test.go.
 func (s *policySteps) register(sc *godog.ScenarioContext) {
 	sc.Step(`^the JWT "([^"]*)" should verify against the JWK Set "([^"]*)"$`, s.jwtShouldVerify)
+	sc.Step(`^the JWT "([^"]*)" should verify against a key in the JWK Set "([^"]*)"$`, s.jwtShouldVerifyWithAnyKey)
 	sc.Step(`^the JWT "([^"]*)" should not verify against the JWK Set "([^"]*)" once its claims are altered$`, s.alteredJWTShouldNotVerify)
 	sc.Step(`^the JWT "([^"]*)" (header|claim) "([^"]*)" should (be|contain) "([^"]*)"$`, s.jwtMemberShouldMatch)
 	sc.Step(`^the JWT "([^"]*)" (header|claim) "([^"]*)" should not exist$`, s.jwtMemberShouldNotExist)
@@ -68,6 +71,8 @@ func (s *policySteps) register(sc *godog.ScenarioContext) {
 	sc.Step(`^the JWK Set "([^"]*)" should publish only public "([^"]*)" keys for "([^"]*)" signing$`, s.jwkSetShouldPublishPublicKeys)
 	sc.Step(`^I load the JWK Set from "([^"]*)" and store it as "([^"]*)"$`, s.loadJWKSet)
 	sc.Step(`^the JWT "([^"]*)" should (verify|not verify) against the only key in the JWK Set "([^"]*)"$`, s.jwtShouldVerifyWithOnlyKey)
+	sc.Step(`^the JWT "([^"]*)" claim "([^"]*)" should be the JSON:$`, s.jwtClaimShouldBeJSON)
+	sc.Step(`^the JWT "([^"]*)" should have been issued after the JWT "([^"]*)"$`, s.issuedAfter)
 }
 
 var b64url = base64.RawURLEncoding
@@ -188,6 +193,30 @@ func (s *policySteps) jwtShouldVerify(ctx context.Context, tokenKey, setKey stri
 		return err
 	}
 	return verifyJWT(token, keys)
+}
+
+// jwtShouldVerifyWithAnyKey is for a gateway whose signing key depends on its release. A JWT with
+// a kid is verified with that key. A JWT without one is verified when any key of the set with the
+// JWT's alg accepts it.
+func (s *policySteps) jwtShouldVerifyWithAnyKey(ctx context.Context, tokenKey, setKey string) error {
+	token, err := s.resolveJWT(ctx, tokenKey)
+	if err != nil {
+		return err
+	}
+	keys, err := s.resolveJWKSet(ctx, setKey)
+	if err != nil {
+		return err
+	}
+	if kid, _ := token.header["kid"].(string); kid != "" {
+		return verifyJWT(token, keys)
+	}
+	alg, _ := token.header["alg"].(string)
+	for _, key := range keys {
+		if key.Alg == alg && verifySignature(key, alg, []byte(token.signingInput), token.signature) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("JWT %q has no kid and no key of alg %q in JWK Set %q verifies it", tokenKey, alg, setKey)
 }
 
 // alteredJWTShouldNotVerify keeps the signature and changes one claim. A verifier that accepts the
@@ -495,6 +524,35 @@ func (s *policySteps) jwtShouldVerifyWithOnlyKey(ctx context.Context, tokenKey, 
 		return fmt.Errorf("JWT %q does not verify against the only key in JWK Set %q: %w", tokenKey, setKey, verifyErr)
 	case outcome == "not verify" && verifyErr == nil:
 		return fmt.Errorf("JWT %q verified against the only key in JWK Set %q", tokenKey, setKey)
+	}
+	return nil
+}
+
+// jwtClaimShouldBeJSON compares a claim with a JSON value, so an array, an object, a number or a
+// boolean is held to its type: the array ["a","b"] differs from the string "[\"a\",\"b\"]", and
+// the number 1.5 from the string "1.5".
+func (s *policySteps) jwtClaimShouldBeJSON(ctx context.Context, tokenKey, name string, doc *godog.DocString) error {
+	token, err := s.resolveJWT(ctx, tokenKey)
+	if err != nil {
+		return err
+	}
+	got, ok := token.claims[name]
+	if !ok {
+		return fmt.Errorf("JWT %q has no claim %q", tokenKey, name)
+	}
+	dec := json.NewDecoder(strings.NewReader(doc.Content))
+	dec.UseNumber()
+	var want any
+	if err := dec.Decode(&want); err != nil {
+		return fmt.Errorf("the expected value is not JSON: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("the expected value has content after the JSON value")
+	}
+	if !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		return fmt.Errorf("JWT %q claim %q = %s, want %s", tokenKey, name, gotJSON, wantJSON)
 	}
 	return nil
 }
