@@ -197,6 +197,10 @@ component_management:
       name: mcp-tool-schema-validator
       paths:
         - policies/mcp-tool-schema-validator/**
+    - component_id: model-access-control
+      name: model-access-control
+      paths:
+        - policies/model-access-control/**
     - component_id: model-round-robin
       name: model-round-robin
       paths:
