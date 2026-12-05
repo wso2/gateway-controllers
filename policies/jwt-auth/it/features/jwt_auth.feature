@@ -260,7 +260,7 @@ Feature: JWT authentication
     When I authenticate using basic auth as "admin"
     And I delete the API "${CTX:apiName}"
     Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/public" until status 404
 
   Scenario: An empty Bearer token is rejected
     Given I generate a unique value from "jwt-auth-empty-bearer" and store it as "apiName"
