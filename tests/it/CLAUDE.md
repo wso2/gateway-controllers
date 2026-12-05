@@ -135,9 +135,14 @@ is `make it` on the latest gateway with three additions, none of which touch the
 
 In CI the latest-gateway leg of `.github/workflows/it.yml` is the coverage run: it builds the gateway with
 coverage (`IT_COVERAGE_DIR=coverage/raw`), runs every suite on every database as it does for the gate,
-and then merges the counters, summarises them, uploads them to Codecov and, for a pull request from
-this repository, posts the policy-wise table as a comment (the separate `coverage-comment` job, which
-holds the write permission and runs no code of the pull request). The reporting steps never fail the job,
+and then merges the counters, summarises them in the run summary (Checks tab, Summary: the
+statement coverage of each policy's own suite), uploads them to Codecov and, for a pull request from
+this repository, posts the same policy-wise table as a comment (the separate `coverage-comment` job, which
+holds the write permission and runs no code of the pull request). Codecov posts no comment of its own
+(`comment: false` in `codecov.yml`): it shows the counters as lines, while the 80% minimum is measured in
+statements, so its dashboard and `codecov/*` status checks give a slightly different figure. A pull request
+from a fork has no comment; read its figures in the run summary or in `coverage/coverage.txt` of the leg's
+test output artifact. The reporting steps never fail the job,
 but a run whose counters could not all be collected does. `.github/workflows/coverage.yml` runs the same
 on `main` only, on SQLite, to keep the baseline Codecov compares pull requests with.
 

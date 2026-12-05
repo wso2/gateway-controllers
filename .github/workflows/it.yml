@@ -227,8 +227,9 @@ jobs:
       # The text of the pull request comment: the global figure, the policies under the minimum and
       # the full per-policy table. It is only written here and handed to the comment job below as a
       # file, so that the job holding the write permission runs no code of the pull request. A pull
-      # request from a fork gets a read-only token and no comment; Codecov's own comment (see
-      # `comment` in codecov.yml, which needs the Codecov app and CODECOV_TOKEN) is its report.
+      # request from a fork gets a read-only token and no comment; its figures are in the summary of
+      # this run (above) and in the coverage.txt of the test output artifact. Codecov posts no comment
+      # of its own (`comment: false` in codecov.yml): it reports lines, not statements.
       - name: Prepare the pull request comment
         id: comment
         if: >-
@@ -256,7 +257,7 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
         run: |
           if [ -z "$CODECOV_TOKEN" ]; then
-            echo "::warning::CODECOV_TOKEN is not available, so the Codecov upload is rejected and Codecov posts no pull request comment. Add the CODECOV_TOKEN secret and install the Codecov app on this repository (pull requests from forks never receive the secret)."
+            echo "::warning::CODECOV_TOKEN is not available, so the Codecov upload is rejected and the Codecov dashboard and codecov/* status checks are not updated (the statement figures in this run summary are not affected). Add the CODECOV_TOKEN secret and install the Codecov app on this repository (pull requests from forks never receive the secret)."
           fi
 
       # The report is one file holding every policy; Codecov splits it into per-policy
