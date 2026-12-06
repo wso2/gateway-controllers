@@ -66,7 +66,9 @@ list_tags() {
 			rm -f "$headers"
 			die "could not list the tags of ${repository}"
 		}
-		jq -r '.tags[]?' <<<"$body"
+		# This function runs under `||`, so set -e does not apply: a page that is not valid JSON
+		# must fail the listing explicitly, or the caller would take a partial list as complete.
+		jq -r '.tags[]?' <<<"$body" || { rm -f "$headers"; die "could not read the tags of ${repository}"; }
 		next="$(tr -d '\r' <"$headers" | sed -n 's/^[Ll]ink: *<\([^>]*\)>; *rel="next".*/\1/p')"
 		case "$next" in
 			"") url="" ;;
@@ -77,16 +79,19 @@ list_tags() {
 	rm -f "$headers"
 }
 
-# Newest tag found on every image by reading the tag lists.
+# Newest tag found on every image by reading the tag lists. <release>.0 is the GA image, not an
+# update, so only positive update levels count.
 resolve_by_listing() {
 	command -v jq >/dev/null || die "jq is required"
-	local pattern="^${release//./\\.}\\.[0-9]+\$" common="" image all_tags tags
+	local pattern="^${release//./\\.}\\.[1-9][0-9]*\$" common="" first=1 image all_tags tags
 	for image in "${images[@]}"; do
 		all_tags="$(list_tags "${namespace}/${image}")" || exit 1
 		tags="$(grep -E "$pattern" <<<"$all_tags" | sort -u || true)"
-		[ -n "$tags" ] || die "${namespace}/${image} has no ${release}.N tag"
-		if [ -z "$common" ]; then
+		[ -n "$tags" ] || die "${namespace}/${image} has no ${release}.N update tag"
+		# An empty intersection stays empty: it must not be refilled from the next image.
+		if [ "$first" -eq 1 ]; then
 			common="$tags"
+			first=0
 		else
 			common="$(comm -12 <(printf '%s\n' "$common") <(printf '%s\n' "$tags"))"
 		fi
