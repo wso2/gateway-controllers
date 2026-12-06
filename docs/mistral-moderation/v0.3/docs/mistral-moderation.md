@@ -63,6 +63,24 @@ services:
       - MISTRAL_API_KEY=${MISTRAL_API_KEY}
 ```
 
+On Kubernetes, the gateway Helm chart has no dedicated values for these variables. Add them to `gateway.gatewayRuntime.deployment.extraEnv`, which sets them on the gateway runtime container where the policy engine runs. The controller's `extraEnv` does not reach the policy.
+
+```yaml
+gateway:
+  gatewayRuntime:
+    deployment:
+      extraEnv:
+        - name: MISTRAL_MODERATION_ENDPOINT
+          value: "https://moderation.example.internal"   # base URL, without /v1/moderations
+        - name: MISTRAL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: mistral-moderation
+              key: api-key
+```
+
+A private endpoint must serve the same paths as Mistral (`/v1/moderations` and `/v1/chat/moderations`) and answer directly, because redirects are not followed. If its certificate is issued by an internal CA, add that CA to the gateway runtime's trust store.
+
 Restart the gateway runtime after changing the key, the model or the environment. The policy reads them when an API's policy chain is built.
 
 ### User Parameters (API Definition)
@@ -203,9 +221,9 @@ The four categories that correspond to Azure Content Safety's categories are on 
 
 When the value is an array of OpenAI-style content parts, the text parts are moderated and image or audio parts are skipped. A `null` value (for example a reply that only has tool calls) has nothing to moderate and passes.
 
-#### build.yaml
+#### build.yaml Integration
 
-Inside `gateway/build.yaml` in the `api-platform` repository, add the policy under `policies:`:
+Inside the `api-platform` repository, add the policy package under `policies:` in `/gateway/build.yaml`:
 
 ```yaml
 - name: mistral-moderation
@@ -377,7 +395,7 @@ When Mistral cannot give a verdict and `passthroughOnError` is `false`, the poli
 
 A request whose `jsonPath` (or, in conversation mode, `messagesPath`) cannot be read is blocked with `"actionReason": "Error extracting value from JSONPath"`, unless `passthroughOnError` is `true`.
 
-## How it Works
+## How It Works
 
 #### Request Phase
 
@@ -399,37 +417,7 @@ The policy decides on `category_scores` only. Mistral also returns a boolean `ca
 
 If an enabled category is missing from Mistral's scores (for example after the administrator switches to a model with different categories), the check counts as failed and `passthroughOnError` decides. The policy does not treat a missing score as safe.
 
-When more than one category reaches its threshold, the highest-scoring category decides the fault code.
-
-#### Fault Reporting
-
-Every rejection is also reported to the gateway as a fault, which the gateway uses for analytics and hands to the API's fault policies. The status and body the client receives are as described above. A guardrail verdict names the intervening guardrail (`mistral-moderation`). Its assessment is attached only when `showAssessment` is enabled.
-
-| When | Status | Code | Type |
-|------|--------|------|------|
-| `sexual` decides | `422` | `906002` | `guardrail` |
-| `hate_and_discrimination` decides | `422` | `906001` | `guardrail` |
-| `violence_and_threats` decides | `422` | `906004` | `guardrail` |
-| `selfharm` decides | `422` | `906003` | `guardrail` |
-| `dangerous` or `criminal` decides | `422` | `906006` | `guardrail` |
-| `jailbreaking` decides | `422` | `906008` | `guardrail` |
-| `pii` decides | `422` | `906101` | `guardrail` |
-| `health`, `financial` or `law` decides | `422` | `906099` | `guardrail` |
-| Request: the value at `jsonPath` or `messagesPath` cannot be read | `422` | `960001` | `validation` |
-| Response: the value at `jsonPath` cannot be read | `422` | `960000` | `mediation` |
-| Request or response: Mistral gives no verdict | `422` | `960000` | `mediation` |
-
-With `passthroughOnError` enabled, the last three rows pass the traffic through instead, and no fault is reported. The exception is a request Mistral rejects with HTTP 400 or 413, which is blocked either way.
-
-The gateway reads these fault details only if its policy engine supports the fault contract. An older engine ignores them: clients still receive the same 422 bodies, and analytics still records the guardrail hit, but the fault codes are not reported and fault policies don't run.
-
-A failed check returns `422`, the same status as a verdict, as the other gateway guardrails do. To tell them apart, use the fault type (`mediation` or `validation` for a failed check, `guardrail` for a verdict), the fault code, or `actionReason` in the body (`Error calling Mistral moderation API` or `Error extracting value from JSONPath`, against `Violation of Mistral moderation detected.`). Dashboards that count guardrail interventions should filter on the fault type, so that a Mistral outage does not appear as a spike of interventions.
-
-A failed Mistral call is logged at `WARN` with the failure's kind and HTTP status (for example `kind=unauthorized status=401`), so an expired key or an outage shows at the default log level, whether or not `passthroughOnError` lets traffic through. Each kind of failure is logged at most once every 30 seconds, so an outage under load doesn't write a line per request; a client that disconnects is logged at `DEBUG` only. A response whose content cannot be read is also logged at `WARN`, because it points at a misconfigured path. The key, the moderated text and Mistral's error text are never logged at `WARN`.
-
-## Testing
-
-Curl scenarios for text and conversation mode, with streamed and non-streamed replies, are in [Testing with curl](./testing.md). Each scenario lists the configuration change to make before the curl, and what HTTP status and body to expect.
+When more than one category reaches its threshold, the highest-scoring category decides the fault code. See [Fault reporting](#fault-reporting).
 
 ## Limitations
 
@@ -449,3 +437,30 @@ Curl scenarios for text and conversation mode, with streamed and non-streamed re
 - The policy uses the gateway's shared outbound HTTP client, with its pooling, timeouts and optional SSRF guard. On a gateway that doesn't provide one, it uses its own client, which honours `HTTPS_PROXY` and `NO_PROXY` for an `https` endpoint, so a forward proxy works. It never uses a proxy for a plain `http` endpoint, where the proxy would see the key. It never logs the API key or the moderated text.
 - Start with `showAssessment: true` in a test environment to calibrate thresholds against real traffic, then turn it off in production.
 - A threshold of `0` blocks every request for that category, because every score is at least `0`.
+- A failed Mistral call is logged at `WARN` with the failure's kind and HTTP status (for example `kind=unauthorized status=401`), so an expired key or an outage shows at the default log level, whether or not `passthroughOnError` lets traffic through. Each kind of failure is logged at most once every 30 seconds, so an outage under load doesn't write a line per request; a client that disconnects is logged at `DEBUG` only. A response whose content cannot be read is also logged at `WARN`, because it points at a misconfigured path. The key, the moderated text and Mistral's error text are never logged at `WARN`.
+
+## Fault reporting
+
+Every rejection this policy makes is also reported to the gateway as a **fault**: a stable code and type alongside the response. A gateway that supports fault policies uses it for the analytics event and hands it to the API's fault policies (for example `log-message`, to log the failure). The status and body the client receives are as described above. A gateway without fault policy support ignores the fault: clients still receive the same `422` bodies, and analytics still records the guardrail hit, but the fault codes are not reported and fault policies don't run.
+
+A response-phase rejection is reported with direction `response`. Checks that fail open (`passthroughOnError: true`) are not faults.
+
+| When | Status | Code | Type |
+|------|--------|------|------|
+| `sexual` decides | `422` | `906002` | `guardrail` |
+| `hate_and_discrimination` decides | `422` | `906001` | `guardrail` |
+| `violence_and_threats` decides | `422` | `906004` | `guardrail` |
+| `selfharm` decides | `422` | `906003` | `guardrail` |
+| `dangerous` or `criminal` decides | `422` | `906006` | `guardrail` |
+| `jailbreaking` decides | `422` | `906008` | `guardrail` |
+| `pii` decides | `422` | `906101` | `guardrail` |
+| `health`, `financial` or `law` decides | `422` | `906099` | `guardrail` |
+| Request: the value at `jsonPath` or `messagesPath` cannot be read, and the phase fails closed | `422` | `960001` | `validation` |
+| Response: the value at `jsonPath` or `streamingJsonPath` cannot be read, and the phase fails closed | `422` | `960000` | `mediation` |
+| Request or response: Mistral gives no verdict, and the phase fails closed | `422` | `960000` | `mediation` |
+
+A request Mistral rejects with HTTP 400 or 413 is reported with `960000` even when `passthroughOnError` is `true`, because it is blocked either way.
+
+A guardrail fault names the intervening guardrail (`mistral-moderation`) and, only when `showAssessment` is `true`, the assessment. Both are passed to fault policies and analytics only.
+
+A failed check returns `422`, the same status as a verdict, as the other gateway guardrails do. To tell them apart, use the fault type (`mediation` or `validation` for a failed check, `guardrail` for a verdict), the fault code, or `actionReason` in the body (`Error calling Mistral moderation API` or `Error extracting value from JSONPath`, against `Violation of Mistral moderation detected.`). Dashboards that count guardrail interventions should filter on the fault type, so that a Mistral outage does not appear as a spike of interventions.

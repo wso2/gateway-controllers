@@ -1,6 +1,3 @@
----
-title: "Testing with curl"
----
 # Testing Mistral Moderation with curl
 
 Use these curls against a Mistral chat provider that already has the `mistral-moderation` policy attached. They cover text and conversation mode, each with a non-streamed reply and a streamed reply.
