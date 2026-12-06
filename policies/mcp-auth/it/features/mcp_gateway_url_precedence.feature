@@ -41,7 +41,7 @@ Feature: MCP gateway URL precedence
       | specVersion       | 2025-06-18                                |
       | spec.gatewayurl   | https://mcp-e2e-gatewayurl.example.com:7777 |
       | spec.vhost        | ${CTX:vhostName}.example.com              |
-      | spec.upstream.url | http://testbench:3009/mcp                 |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath}                 |
       | spec.policies     | [{"name":"mcp-auth","version":"v1","params":{"issuers":["mock-jwks"]}}] |
     Then the response should be successful
 
@@ -80,7 +80,7 @@ Feature: MCP gateway URL precedence
       | specVersion       | 2025-06-18                                                                                                                                                                       |
       | spec.gatewayurl   | https://mcp-e2e-gatewayurl.example.com:7777                                                                                                                                      |
       | spec.vhost        | ${CTX:vhostName}.example.com                                                                                                                                                     |
-      | spec.upstream.url | http://testbench:3009/mcp                                                                                                                                                        |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath}                                                                                                                                                        |
       | spec.policies     | [{"name":"mcp-auth","version":"v1","params":{"issuers":["mock-jwks"]}},{"name":"mcp-authz","version":"v1","params":{"tools":[{"name":"add","scopes":{"anyOf":["add-scope"]}}]}}] |
     Then the response should be successful
 

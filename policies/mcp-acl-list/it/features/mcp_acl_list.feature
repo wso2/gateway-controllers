@@ -20,13 +20,10 @@ Feature: MCP proxies filtered by mcp-acl-list
   I want mcp-acl-list to block a denied capability and hide it from the listing
   So that a client is never offered a capability it may not invoke
 
-  # Both protocol eras are here, and deliberately so: this policy's whole behaviour should be
-  # readable in one place. A scenario whose steps say "declaring MCP version" sends a 2026-07-28
-  # request, which mirrors the method and capability name into headers; the others send
-  # handshake-era requests, which mirror nothing.
-  #
-  # The runner is gated to gateway builds later than 1.2.0 because the modern scenarios need the
-  # operation resolver, which no released 1.2.0 carries.
+  # The scenario here sends handshake-era requests, which mirror nothing into headers, and its MCP
+  # proxy builds its upstream URL with ${CTX:gatewayMCPUpstreamPath}, so the file runs on gateways
+  # 1.1.0, 1.2.0 and latest. The 2026-07-28 scenario, which needs the MCP resolver of a gateway
+  # newer than 1.2.0, is in mcp_acl_list_latest_gateway.feature.
 
   Background:
     Given the gateway services are running
@@ -44,7 +41,7 @@ Feature: MCP proxies filtered by mcp-acl-list
       | version           | ${CTX:mcpVersion}                 |
       | context           | ${CTX:mcpContext}                 |
       | specVersion       | 2025-06-18                         |
-      | spec.upstream.url | http://testbench:3009/mcp          |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath}          |
       | spec.policies     | [{"name":"mcp-acl-list","version":"v1","params":{"tools":{"mode":"deny","exceptions":["add"]}}}] |
     Then the response should be successful
 
@@ -71,7 +68,7 @@ Feature: MCP proxies filtered by mcp-acl-list
       | version           | ${CTX:mcpVersion}                 |
       | context           | ${CTX:mcpContext}                 |
       | specVersion       | 2025-06-18                         |
-      | spec.upstream.url | http://testbench:3009/mcp          |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath}          |
       | spec.policies     | [{"name":"mcp-acl-list","version":"v1","params":{"tools":{"mode":"allow","exceptions":["add"]}}}] |
     Then the response should be successful
 
@@ -87,55 +84,6 @@ Feature: MCP proxies filtered by mcp-acl-list
 
     When I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
     Then the response status code should be 400
-
-    When I clear all headers
-    And I authenticate using basic auth as "admin"
-    And I delete the MCP proxy "${CTX:mcpName}"
-    Then the response should be successful
-
-  # Two jobs, and the second is the reason this policy has a response phase: blocking a call is
-  # pointless if the tool is still advertised to the client that would make it.
-  Scenario: mcp-acl-list blocks and hides a denied tool on a modern request
-    Given I generate a unique resource name from "mcp-acl-modern" and store it as "mcpName"
-    And I generate a unique value from "mcp-acl-modern" and store it as "mcpDisplayName"
-    And I generate a unique API version from "mcp-acl-modern" and store it as "mcpVersion"
-    And I generate a unique API context from "/mcp-acl-modern" and store it as "mcpContext"
-    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
-      | apiVersion        | ${CTX:gatewaySpecVersion} |
-      | name              | ${CTX:mcpName}            |
-      | displayName       | ${CTX:mcpDisplayName}     |
-      | version           | ${CTX:mcpVersion}         |
-      | context           | ${CTX:mcpContext}         |
-      | specVersion       | 2026-07-28                |
-      | spec.upstream.url | http://testbench:3009/mcp |
-      | spec.policies     | [{"name":"mcp-acl-list","version":"v1","params":{"tools":{"mode":"deny","exceptions":["add"]}}}] |
-    Then the response should be successful
-
-    And I set header "Content-Type" to "application/json"
-    And I set header "Accept" to "application/json, text/event-stream"
-    And I set header "MCP-Protocol-Version" to "2026-07-28"
-    And I set header "Mcp-Method" to "tools/call"
-    And I set header "Mcp-Name" to "add"
-    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
-      """
-      {"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"add","arguments":{"a":1,"b":2},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"warmup","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}
-      """
-    And I clear all headers
-    And I authenticate using basic auth as "admin"
-
-    When I use the MCP Client to send a "tools/call" request for "add" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
-    Then the response should be successful
-    And the JSON response should have field "result"
-
-    When I use the MCP Client to send a "tools/call" request for "echo" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
-    Then the response status code should be 400
-    And the JSON response should have field "error"
-
-    # The list the client is shown is filtered from the upstream's real answer, which names both.
-    When I use the MCP Client to send a "tools/list" request to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
-    Then the response should be successful
-    And the response body should contain "add"
-    And the response body should not contain "echo"
 
     When I clear all headers
     And I authenticate using basic auth as "admin"

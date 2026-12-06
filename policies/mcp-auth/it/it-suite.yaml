@@ -43,12 +43,26 @@ blocks:
         overlay: overlays/gateway.toml
       - name: testbench
     runners:
+      # No gateway tag: handshake-style requests and a version-neutral upstream path.
       - name: mcp-auth-policy
-        tags: "gateway-version>1.2.0"
         features:
           - features/mcp_auth.feature
-      - name: mcp-gateway-url-precedence
+      # Gateways 1.1.0 and 1.2.0 refuse an MCP proxy with specVersion 2026-07-28, have no MCP
+      # resolver and have no specVersions list, so the 2026-07-28 scenarios and the
+      # protected-resource route scenario need a newer gateway.
+      - name: mcp-auth-latest-gateway
         tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_auth_latest_gateway.feature
+      # Gateway 1.1.0 keeps no snapshot of the downstream request, so mcp-auth reads the value
+      # set-headers wrote instead of the client's token; the snapshot arrived in 1.2.0.
+      - name: mcp-auth-set-headers
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/mcp_auth_set_headers.feature
+      # No gateway tag: handshake-style requests, a version-neutral upstream path, and the gateway
+      # URL comes from the overlay's gatewayurl setting, which 1.1.0 and 1.2.0 also resolve.
+      - name: mcp-gateway-url-precedence
         features:
           - features/mcp_gateway_url_precedence.feature
       - name: mcp-auth
