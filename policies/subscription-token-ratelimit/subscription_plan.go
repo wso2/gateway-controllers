@@ -292,8 +292,9 @@ type delegateCache struct {
 
 // get returns the cached delegate for key, building it once. Building one for a slot that had
 // another key drops that key's delegate. A request that chose the dropped delegate no longer finds it
-// in its response phase, so its tokens are not counted; they would go to the old limits' counters,
-// which nothing reads once the plan's limits have changed.
+// in its response phase, so its tokens are not counted. When the plan's limits changed, they would
+// have gone to the old limits' counters, which nothing reads any more. When only the provider
+// template changed, the tokens of the responses in flight at that moment go uncounted.
 func (c *delegateCache) get(slot, key string, build func() (policy.Policy, error)) (policy.Policy, error) {
 	if d, ok := c.delegates.Load(key); ok {
 		return d.(policy.Policy), nil
@@ -595,9 +596,10 @@ func describeWindow(d time.Duration) string {
 }
 
 // failsClosed reports whether a limiter that can't be built must reject the request: its store is
-// Redis and redis.failureMode is closed, as advanced-ratelimit treats Redis being unavailable.
+// Redis (backend redis or redis-local-async, which both connect to Redis when the limiter is built)
+// and redis.failureMode is closed, as advanced-ratelimit treats Redis being unavailable.
 func failsClosed(systemParams map[string]interface{}) bool {
-	if backend, _ := systemParams["backend"].(string); backend != "redis" {
+	if backend, _ := systemParams["backend"].(string); backend != "redis" && backend != "redis-local-async" {
 		return false
 	}
 	redis, _ := systemParams["redis"].(map[string]interface{})

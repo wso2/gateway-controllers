@@ -46,7 +46,7 @@ On a validated request the policy writes these `SharedContext.Metadata` keys for
 
 | Key | Value |
 |-----|-------|
-| `x-wso2-subscription-id` | The subscription id. When the gateway synced the subscription without an id, a stable stand-in: `token:<hash of the token>` or `app:<application id>`. Limit policies key their counters by it. |
+| `x-wso2-subscription-id` | The subscription id. When the gateway synced the subscription without an id, a stable stand-in: `token:<hash of the token>` or `app:<application id>`. Limit policies key their counters by it, so a subscription synced without an id is counted separately for requests that send its token and requests identified by its application. Gateways that sync subscription ids, which plan conditions need, count both under the one id. |
 | `x-wso2-subscription-plan-id` | The plan id. Absent when the gateway synced none. |
 | `x-wso2-subscription-plan-conditions` | The plan's conditions as a JSON array string, `[{"id":"…","type":"…","params":{…}}]`. `[]` when the plan has no conditions (unlimited). |
 | `x-wso2-subscription-plan-name` | The plan name, when known (as in v1). |

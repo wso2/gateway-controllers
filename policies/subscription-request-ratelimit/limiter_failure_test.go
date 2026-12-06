@@ -238,6 +238,8 @@ func TestFailsClosed(t *testing.T) {
 		{map[string]interface{}{"backend": "redis", "redis": map[string]interface{}{"failureMode": "open"}}, false},
 		{map[string]interface{}{"backend": "redis"}, false},
 		{map[string]interface{}{"backend": "redis", "redis": map[string]interface{}{"failureMode": "closed"}}, true},
+		{map[string]interface{}{"backend": "redis-local-async", "redis": map[string]interface{}{"failureMode": "closed"}}, true},
+		{map[string]interface{}{"backend": "redis-local-async", "redis": map[string]interface{}{"failureMode": "open"}}, false},
 	} {
 		if got := failsClosed(tc.params); got != tc.want {
 			t.Errorf("failsClosed(%v) = %v, want %v", tc.params, got, tc.want)
