@@ -149,6 +149,87 @@ Feature: Model access control after openai-to-bedrock-transformer
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
 
+  Scenario: On a provider, the transformer and the policy after it, with OpenAI clients calling the provider
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion          | ${CTX:gatewaySpecVersion}                  |
+      | name                | ${CTX:providerName}                        |
+      | displayName         | ${CTX:providerDisplayName}                 |
+      | version             | ${CTX:providerVersion}                     |
+      | template            | awsbedrock                                 |
+      | spec.context        | ${CTX:providerContext}                     |
+      | spec.upstream.url   | ${CTX:captureUpstream}/${CTX:providerName} |
+      | accessControl.mode  | allow_all                                  |
+      | spec.globalPolicies | [{"name":"openai-to-bedrock-transformer","version":"v0","params":{"model":"amazon.nova-micro-v1:0"}},{"name":"model-access-control","version":"v0","params":{"models":["amazon.nova-lite-v1:0","amazon.nova-micro-v1:0"]}}] |
+    Then the response status code should be 201
+
+    # Listed: the Bedrock path carries it.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 200 with body:
+      """
+      {"model":"amazon.nova-lite-v1:0","messages":[{"role":"user","content":"p-listed"}]}
+      """
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/amazon.nova-lite-v1:0/converse"
+    Then the JSON response field "body" should contain "p-listed"
+
+    # Not listed, plain and streamed: rejected, and the model is never called.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"model":"anthropic.claude-v2","messages":[{"role":"user","content":"p-denied"}]}
+      """
+    Then the response should match the expected error response "model-access-control-denied"
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"stream":true,"model":"anthropic.claude-v2","messages":[{"role":"user","content":"p-stream"}]}
+      """
+    Then the response should match the expected error response "model-access-control-denied"
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/anthropic.claude-v2/converse"
+    Then the response status code should be 204
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/anthropic.claude-v2/converse-stream"
+    Then the response status code should be 204
+
+    # No model: the transformer's own model, which the policy checks.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"messages":[{"role":"user","content":"p-none"}]}
+      """
+    Then the response status code should be 200
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/amazon.nova-micro-v1:0/converse"
+    Then the JSON response field "body" should contain "p-none"
+
+    # A native path naming a listed model, with an OpenAI body naming a denied one: the transformer
+    # builds the path from the body, so the request is rejected and the listed model is not called.
+    When I send a "POST" request to "${CTX:providerContext}/model/amazon.nova-lite-v1:0/converse" with body:
+      """
+      {"model":"anthropic.claude-v2","messages":[{"role":"user","content":"p-native"}]}
+      """
+    Then the response should match the expected error response "model-access-control-denied"
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/amazon.nova-lite-v1:0/converse"
+    Then the JSON response field "body" should contain "p-listed"
+    And the response body should not contain "p-native"
+
+    # With a fallback model, a denied model is replaced by it.
+    When I update LLM provider "${CTX:providerName}" from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion          | ${CTX:gatewaySpecVersion}                  |
+      | name                | ${CTX:providerName}                        |
+      | displayName         | ${CTX:providerDisplayName}                 |
+      | version             | ${CTX:providerVersion}                     |
+      | template            | awsbedrock                                 |
+      | spec.context        | ${CTX:providerContext}                     |
+      | spec.upstream.url   | ${CTX:captureUpstream}/${CTX:providerName} |
+      | accessControl.mode  | allow_all                                  |
+      | spec.globalPolicies | [{"name":"openai-to-bedrock-transformer","version":"v0","params":{"model":"amazon.nova-micro-v1:0"}},{"name":"model-access-control","version":"v0","params":{"models":["amazon.nova-lite-v1:0","amazon.nova-micro-v1:0"],"fallback":{"model":"amazon.nova-micro-v1:0"}}}] |
+    Then the response should be successful
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 200 with body:
+      """
+      {"model":"anthropic.claude-v2","messages":[{"role":"user","content":"p-fallback"}]}
+      """
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/amazon.nova-micro-v1:0/converse"
+    Then the JSON response field "body" should contain "p-fallback"
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/anthropic.claude-v2/converse"
+    Then the response status code should be 204
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
   Scenario: A native Converse call is checked from its path, and a body naming another model is rejected
     When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
       | apiVersion          | ${CTX:gatewaySpecVersion}                  |
