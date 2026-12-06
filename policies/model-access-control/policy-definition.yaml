@@ -3,9 +3,7 @@ version: v0.8.0
 displayName: Model Access Control
 description: |
   Allows or denies the requested LLM model. A denied model is rejected (404
-  by default) or sent to a fallback model. Attach this policy after any router or
-  transformer. Add transformers as policies, not through a provider's
-  transformer field.
+  by default) or sent to a fallback model.
 
 parameters:
   type: object

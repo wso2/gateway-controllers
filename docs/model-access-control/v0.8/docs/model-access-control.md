@@ -16,7 +16,7 @@ Use it to:
 - block expensive or unapproved models;
 - send old or unapproved model names to an approved model instead of failing the request.
 
-Attach it **after** every router and transformer, and before any policy that signs the request.
+Attach it **after** every router and transformer, and before any policy that signs the request (see Where to Attach).
 
 ## Features
 
@@ -66,6 +66,17 @@ Add the policy under `policies:` in `/gateway/build.yaml` of the `api-platform` 
 - name: model-access-control
   gomodule: github.com/wso2/gateway-controllers/policies/model-access-control@v0
 ```
+
+## Where to Attach
+
+- **On an LLM provider.** The rule applies to every request to the provider, including the requests its proxies send.
+- **On an LLM proxy.** Each proxy has its own rule. Use this when several proxies share one provider and each app needs its own models. When the provider also has the policy, both rules apply: the proxy's first, then the provider's.
+
+In both cases:
+
+- **Order.** Attach the policy after every router, transformer and policy that changes the model, the path or the provider. In `globalPolicies`, list order is run order, and operation policies run after global ones. When both are per operation, put them on the same path.
+- **Transformers as policies.** On a proxy, add transformers as policies, not through the `transformer` field of the proxy's provider: the gateway adds a field transformer after all user policies, so this policy cannot follow it. On Bedrock and Gemini such calls get 500; on other providers a request with no model gets 400.
+- **Per operation.** A policy attached to one path does not check other paths. A proxy routes every path, so a native call such as `POST /model/<id>/converse` can reach the provider. Attach the policy in `globalPolicies`, or on `/*`.
 
 ## Reference Scenarios
 
@@ -214,11 +225,8 @@ The policy publishes these metadata keys for later policies: `model_access_contr
 
 ## Notes
 
-- **Order.** Attach the policy after every router, transformer and policy that changes the model, the path or the provider. In `globalPolicies`, list order is run order, and operation policies run after global ones. When both are per operation, put them on the same path.
-- **Transformers as policies.** Add transformers as policies, not through a provider's `transformer` field: the gateway adds a field transformer after all user policies, so this policy cannot follow it. On Bedrock and Gemini such calls get 500; on other providers a request with no model gets 400.
 - **Wrong order.** When the template says the model is in the path, the path has none and the JSON body has a `model`, a transformer has not run yet. The request gets 500 `configuration_error`, logged at `ERROR` once per route, cause and provider, then at `DEBUG`. An endpoint that carries its model only in the body on such a provider gets the same 500 and is not supported: Gemini `POST /v1beta/cachedContents`, and the OpenAI-compatible endpoints of Gemini (`/v1beta/openai/*`) and AWS Bedrock (`/openai/v1/*`).
 - **Path and body.** When the model is in a header, query or path and the JSON body also has a top-level `model`, both must name the same model, or the request gets 400.
-- **Per operation.** A policy attached to one path does not check other paths. A proxy routes every path, so a native call such as `POST /model/<id>/converse` can reach the provider. Attach the policy in `globalPolicies`, or on `/*`.
 - **Strict bodies.** A body that looks like JSON is read as JSON whatever its `Content-Type`. Invalid UTF-8, trailing data, a top-level array, a repeated `model` key (also in another case), a number out of range and a model that is not a string all get 400, with `skip` too.
 - **Settings the policy cannot load.** The gateway checks the settings against the schema when they are deployed. It cannot check a regular expression in `modelPatterns` or `fromPattern`, a capture group in `to` that `fromPattern` does not define, or a control or invisible character in a model name. Such a setting is deployed, and then every request on the route gets 500, also on a route that worked before the update. The runtime log names the setting in an `ERROR` line, `model-access-control: invalid configuration`. Check that log after each change.
 - **`skip`.** Forwards a request with no model only when it is a `GET`, `HEAD`, `DELETE` or `OPTIONS` request, has a binary body, or is a form without a `model` field. A JSON body without a model is skipped only on those four methods. A text body, a body in an encoding the gateway did not decode, and a path that names a model the template cannot read (for example `model/<name>/` with a character outside the template's expression) are never skipped. A skipped request is not checked, so the provider may use its default model: OpenAI `POST /images/edits` without `model`, for example. A form that names its model in another field is not checked either: OpenAI `POST /realtime/calls` carries it in the `session` field. Use `skip` only when the provider's default models are acceptable.
