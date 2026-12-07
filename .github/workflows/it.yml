@@ -41,12 +41,25 @@ jobs:
       - name: Checkout gateway-controllers
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
+      # `go list -deps` reads the dependencies between the policies. It needs the toolchain, not the
+      # modules, so there is nothing to cache.
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.11'
+          cache: false
+
+      # A pull request runs the suites of the policies it changes and of the policies that depend on
+      # them, found with `go list -deps`; the list is in this step's summary. A manual run takes the
+      # policies it asks for.
       - name: Select the policies to test
         id: select
         env:
           REQUESTED_POLICIES: ${{ inputs.policies }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           python3 scripts/it/test_changed_policies.py
@@ -58,7 +71,7 @@ jobs:
           python3 scripts/coverage/test_own_suite_profile.py
           make validate-codecov-config
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            python3 scripts/it/changed-policies.py --policies all
+            python3 scripts/it/changed-policies.py --base "$BASE_SHA"
           else
             python3 scripts/it/changed-policies.py --policies "$REQUESTED_POLICIES"
           fi

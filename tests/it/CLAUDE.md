@@ -204,8 +204,8 @@ A policy without `it/it-suite.yaml` has no integration tests, and the pull reque
    send the requests that show the policy's effect, and assert them.
 4. Run `make it POLICIES=<name> GATEWAY_VERSION=1.2.0`, then the same for `1.1.0` and `latest`, then
    `make it-standards POLICIES=<name>`.
-5. Commit the `it/` folder with the policy change. The pull request then runs these tests, with
-   every other suite, on all three gateway versions.
+5. Commit the `it/` folder with the policy change. The pull request then runs these tests, with the
+   suites of the policies that depend on this one, on all three gateway versions.
 
 ## Write the scenarios
 
@@ -257,19 +257,39 @@ steps does not reach it by itself, so port it when a policy needs it.
 
 ## What a pull request runs
 
-A pull request to `main` that touches `policies/`, `tests/it`, `scripts/it`, the Makefile or the
-workflow runs the suite of every policy that has an `it/it-suite.yaml`, whichever files it changes.
-A policy can import another one through its `go.mod`, use another one beside it in its scenarios,
-or rely on the policies the gateway controller requires. A change to any of them can break its
-tests, so they all run.
+A pull request to `main` that touches `policies/`, `tests/it`, `scripts/it`, `scripts/coverage`,
+`codecov.yml`, the Makefile or the workflow runs the suites of the policies it affects, not of every
+policy:
+
+- Every policy the pull request changes, whichever file in its folder changed. A file under
+  `policies/<name>/v<N>/` selects only `<name>/v<N>`, never the v1 beside it.
+- Every policy that depends on one of those, directly or through others. The dependencies are the
+  policy packages each policy module imports, read with `go list -deps`, so a policy that only
+  requires another in its `go.mod`, or only uses it beside it in its scenarios, does not depend on it.
+  If B depends on A, a change in A runs A and B, and a change in B runs only B. If C depends on B,
+  which depends on A, a change in A runs A, B and C, and a change in B runs B and C. Policies that
+  depend on each other run together.
+- Only policies that have an `it/it-suite.yaml`; the others are listed as having nothing to run.
+- A pull request that changes only the integration plumbing (the paths above that are not under
+  `policies/`) runs the smoke policy, `time-based-model-routing`, to exercise the flow.
+
+The `Select policies` job lists the selection in its run summary, with the dependency chain that
+pulled in each policy that was not changed itself. A change that reaches a policy through something
+other than a Go import, such as the policies the gateway controller requires, is not found by
+the graph; run those suites by hand with `workflow_dispatch`.
 
 One workflow run builds the gateway once for each of gateway 1.2.0, 1.1.0 and latest and executes
-every suite on it, each on all three databases (SQL Server only from 1.2.0). The standards check
-runs on the shared steps and on every policy's steps, features and suite file.
+every selected suite on it, each on all three databases (SQL Server only from 1.2.0). The standards
+check runs on the shared steps and on the selected policies' steps, features and suite file.
 
-The workflow selects them with `scripts/it/changed-policies.py --policies all`. A manual run takes
-`policies` (comma-separated, or `all`) and passes it to the same script. The script rejects an
-unknown policy and skips a policy that has no `it/it-suite.yaml`.
+The workflow selects them with `scripts/it/changed-policies.py --base <the pull request's base>`. A
+manual run takes `policies` (comma-separated, or `all`) and passes it to the same script. The script
+rejects an unknown policy and skips a policy that has no `it/it-suite.yaml`.
+
+Each policy's dependencies are read in a module cache of its own with the network off, so the graph
+is made of the packages a policy imports and is the same on a runner as on your machine. To see what
+a change selects, run `python3 scripts/it/changed-policies.py --base <commit>` from the repository
+root.
 
 ## The framework dependency
 
