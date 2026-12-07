@@ -197,6 +197,10 @@ component_management:
       name: mcp-tool-schema-validator
       paths:
         - policies/mcp-tool-schema-validator/**
+    - component_id: mistral-shieldstral-content-safety
+      name: mistral-shieldstral-content-safety
+      paths:
+        - policies/mistral-shieldstral-content-safety/**
     - component_id: model-access-control
       name: model-access-control
       paths:
