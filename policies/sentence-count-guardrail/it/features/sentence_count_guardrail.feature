@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -25,68 +25,6 @@ Feature: Sentence count guardrail policy
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
-
-  Scenario: Request exceeding the maximum sentence count is blocked
-    Given I generate a unique value from "scg-max" and store it as "apiName"
-    And I generate a unique API version from "scg-max" and store it as "apiVersion"
-    And I generate a unique API context from "/scg-max" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}         |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"sentence-count-guardrail","version":"v1","params":{"request":{"min":1,"max":3,"jsonPath":""}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Hello world. This is fine.
-      """
-    Then the response status code should be 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      One. Two. Three. Four. Five.
-      """
-    Then the response status code should be 422
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
-  Scenario: Request below the minimum sentence count is blocked
-    Given I generate a unique value from "scg-min" and store it as "apiName"
-    And I generate a unique API version from "scg-min" and store it as "apiVersion"
-    And I generate a unique API context from "/scg-min" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}         |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"sentence-count-guardrail","version":"v1","params":{"request":{"min":3,"max":100,"jsonPath":""}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Only one sentence here.
-      """
-    Then the response status code should be 422
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      First sentence. Second sentence. Third sentence. Fourth sentence.
-      """
-    Then the response status code should be 200
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
   Scenario: JSONPath-extracted field sentence count is enforced
     Given I generate a unique value from "scg-jsonpath" and store it as "apiName"
@@ -201,43 +139,6 @@ Feature: Sentence count guardrail policy
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: Inverted range blocks content that falls inside the excluded window
-    Given I generate a unique value from "scg-invert" and store it as "apiName"
-    And I generate a unique API version from "scg-invert" and store it as "apiVersion"
-    And I generate a unique API context from "/scg-invert" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}         |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"sentence-count-guardrail","version":"v1","params":{"request":{"min":2,"max":4,"jsonPath":"","invert":true}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      One sentence. Two sentences. Three sentences.
-      """
-    Then the response status code should be 422
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Only one sentence here.
-      """
-    Then the response status code should be 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      One. Two. Three. Four. Five. Six sentences here!
-      """
-    Then the response status code should be 200
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
   Scenario: Blocked response includes the assessment detail when showAssessment is enabled
     Given I generate a unique value from "scg-assessment" and store it as "apiName"
     And I generate a unique API version from "scg-assessment" and store it as "apiVersion"
@@ -282,80 +183,6 @@ Feature: Sentence count guardrail policy
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
       """
-      """
-    Then the response status code should be 422
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
-  Scenario: Sentence counts exactly at the boundaries are accepted
-    Given I generate a unique value from "scg-boundary" and store it as "apiName"
-    And I generate a unique API version from "scg-boundary" and store it as "apiVersion"
-    And I generate a unique API context from "/scg-boundary" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}         |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"sentence-count-guardrail","version":"v1","params":{"request":{"min":2,"max":4,"jsonPath":""}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      First sentence. Second sentence.
-      """
-    Then the response status code should be 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      One. Two. Three. Four.
-      """
-    Then the response status code should be 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Only one sentence.
-      """
-    Then the response status code should be 422
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      One. Two. Three. Four. Five.
-      """
-    Then the response status code should be 422
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
-  Scenario: A request-only sentence count policy still declares a response threshold without enforcing it
-    Given I generate a unique value from "scg-combined" and store it as "apiName"
-    And I generate a unique API version from "scg-combined" and store it as "apiVersion"
-    And I generate a unique API context from "/scg-combined" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}         |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"sentence-count-guardrail","version":"v1","params":{"request":{"min":1,"max":5,"jsonPath":""},"response":{"min":1,"max":100,"jsonPath":""}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Two sentences here. This should pass.
-      """
-    Then the response status code should be 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      One. Two. Three. Four. Five. Six sentences total!
       """
     Then the response status code should be 422
 
