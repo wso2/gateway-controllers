@@ -23,8 +23,7 @@ suite: analytics-header-filter
 
 defaults:
   # Blocks that run at once. Each block variant boots its own gateway, testbench and database,
-  # so they are isolated from each other; runners stay one at a time inside a block (block
-  # parallel: 1) because they reset and count the block's shared analytics collector.
+  # so they are isolated from each other.
   parallel: 3
   components:
     platform-gateway:
@@ -36,15 +35,16 @@ defaults:
     propagation: 60s
 
 blocks:
-  # Runners on the default gateway configuration, which publishes analytics. The restart runners stay
-  # in this block because parallel: 1 runs its runners one at a time, so a restart never interrupts
-  # another runner.
+  # Runners on a gateway that publishes analytics. They share the block's analytics collector, but
+  # every check reads only the events of its own scenario's path, so they run at the same time. The
+  # overlay publishes each event at once: their steady traffic would otherwise delay a batch.
   - name: analytics-header-filter
-    parallel: 1
+    parallel: 4
     components:
       - name: platform-gateway
         db:
           matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/analytics-publish-each-event.toml
       - name: testbench
     runners:
       - name: analytics-header-filter-validation
@@ -87,6 +87,18 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/analytics_header_filter_capture_without_filter_response_headers.feature
+
+  # The restart runners restart gateway services, which would interrupt any runner beside them, so
+  # they get a block of their own and run one at a time. Their scenarios also reset the block's
+  # analytics collector.
+  - name: analytics-header-filter-restart
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
       - name: analytics-header-filter-restart
         features:
           - features/analytics_header_filter_restart.feature
