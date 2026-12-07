@@ -53,6 +53,9 @@ blocks:
       - name: analytics-header-filter
         features:
           - features/analytics_header_filter.feature
+      - name: analytics-header-filter-api-lifecycle
+        features:
+          - features/analytics_header_filter_api_lifecycle.feature
       # Gateway 1.2.0 publishes the raw response headers instead of the filter's result when
       # the gateway's collector capture of response headers is on, as it is in the test
       # gateway (wso2/api-platform#3513). The next two runners together run every release
@@ -65,6 +68,15 @@ blocks:
         tags: "gateway-version<1.2.0"
         features:
           - features/analytics_header_filter_response_headers.feature
+      # The same split of releases as the two runners above.
+      - name: analytics-header-filter-response-filtering-api-lifecycle
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/analytics_header_filter_response_headers_api_lifecycle.feature
+      - name: analytics-header-filter-response-filtering-api-lifecycle-pre-1-2-0
+        tags: "gateway-version<1.2.0"
+        features:
+          - features/analytics_header_filter_response_headers_api_lifecycle.feature
       # Gateway releases before 1.2.0 publish real headers only for a request or response
       # side that has an analytics-header-filter configured.
       - name: analytics-header-filter-unfiltered-side-capture
