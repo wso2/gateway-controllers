@@ -51,3 +51,6 @@ blocks:
       - name: sentence-count-guardrail-errors
         features:
           - features/sentence_count_guardrail_errors.feature
+      - name: sentence-count-guardrail-validation
+        features:
+          - features/sentence_count_guardrail_validation.feature
