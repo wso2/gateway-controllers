@@ -21,6 +21,7 @@ package steps
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 
 	"github.com/cucumber/godog"
@@ -135,8 +136,9 @@ func (s *Steps) sendProcessSignal(ctx context.Context, signal, process, service 
 			return err
 		}
 	}
-	if _, err := stack.Exec(ctx, resolved, []string{"bash", "-c", processSignalScript(signal, process)}); err != nil {
-		return fmt.Errorf("sending %s to process %q in service %q: %w", signal, process, service, err)
+	exec := func(ctx context.Context, cmd []string) (string, error) { return stack.Exec(ctx, resolved, cmd) }
+	if err := runSignalScript(ctx, exec, signal, process, service); err != nil {
+		return err
 	}
 	switch signal {
 	case "CONT":
@@ -144,6 +146,31 @@ func (s *Steps) sendProcessSignal(ctx context.Context, signal, process, service 
 	default:
 		return nil
 	}
+}
+
+// runSignalScript runs the signal script through exec, the service's exec in the step, and judges
+// its error. It takes exec as a function so the judgement can be tested without a container.
+func runSignalScript(
+	ctx context.Context, exec func(context.Context, []string) (string, error), signal, process, service string,
+) error {
+	if _, err := exec(ctx, []string{"bash", "-c", processSignalScript(signal, process)}); err != nil &&
+		!killedWithItsContainer(signal, err) {
+		return fmt.Errorf("sending %s to process %q in service %q: %w", signal, process, service, err)
+	}
+	return nil
+}
+
+// execKilled matches the framework's report of an exec that ended with exit status 137, the
+// status of a process ended by SIGKILL.
+var execKilled = regexp.MustCompile(`exec in service "[^"]*" exited 137(:|$)`)
+
+// killedWithItsContainer reports whether a KILL step's exec died because the KILL worked. The
+// gateway-runtime entrypoint exits when the policy engine does, and every other process in the
+// container, the exec running the signal script among them, is killed with it (exit 137).
+// The script never signals itself (it matches only the named command), so a 137 after KILL means
+// the container went down with the process: the effect the next step, a health check, waits for.
+func killedWithItsContainer(signal string, err error) bool {
+	return signal == "KILL" && err != nil && execKilled.MatchString(err.Error())
 }
 
 // resumeStoppedProcesses clears the list too, which outlives the scenario in the runner's context.

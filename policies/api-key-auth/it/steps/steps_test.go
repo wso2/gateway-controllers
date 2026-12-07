@@ -288,6 +288,53 @@ func TestRememberAndForgetStoppedProcess(t *testing.T) {
 	require.Len(t, list, 1)
 }
 
+// The errors mirror the framework's ComposeStack.Exec report for a non-zero exit status
+// ("runtime: exec in service %q exited %d: %s").
+func TestKilledWithItsContainerAcceptsOnlyAKillWhoseExecWasKilled(t *testing.T) {
+	execExited := func(code int, out string) error {
+		return fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", code, out)
+	}
+	require.True(t, killedWithItsContainer("KILL", execExited(137, "")))
+	require.True(t, killedWithItsContainer("KILL",
+		fmt.Errorf("sending: %w", execExited(137, ""))), "a wrapped report still counts")
+
+	require.False(t, killedWithItsContainer("STOP", execExited(137, "")), "STOP never stops the container")
+	require.False(t, killedWithItsContainer("CONT", execExited(137, "")))
+	require.False(t, killedWithItsContainer("KILL", execExited(1, "no process named policy-engine found")),
+		"a script failure is still a failure")
+	require.False(t, killedWithItsContainer("KILL", execExited(1370, "")))
+	require.False(t, killedWithItsContainer("KILL",
+		fmt.Errorf("runtime: locating service %q: %w", "gateway-runtime", errors.New("exited 137"))))
+	require.False(t, killedWithItsContainer("KILL", nil))
+}
+
+func TestRunSignalScriptAcceptsAKillThatTookItsContainerDown(t *testing.T) {
+	var ran []string
+	execReturning := func(err error) func(context.Context, []string) (string, error) {
+		return func(_ context.Context, cmd []string) (string, error) {
+			ran = append(ran, strings.Join(cmd, " "))
+			return "", err
+		}
+	}
+	killed := fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", 137, "")
+	failed := fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", 1,
+		"process 42 of policy-engine did not react to KILL")
+
+	require.NoError(t, runSignalScript(context.Background(), execReturning(killed), "KILL", "policy-engine",
+		"gateway-runtime"))
+	require.NoError(t, runSignalScript(context.Background(), execReturning(nil), "STOP", "policy-engine",
+		"gateway-runtime"))
+	require.Equal(t, []string{
+		"bash -c " + processSignalScript("KILL", "policy-engine"),
+		"bash -c " + processSignalScript("STOP", "policy-engine"),
+	}, ran, "each call runs the script for its own signal, once")
+
+	err := runSignalScript(context.Background(), execReturning(killed), "STOP", "policy-engine", "gateway-runtime")
+	require.ErrorContains(t, err, `sending STOP to process "policy-engine" in service "gateway-runtime"`)
+	err = runSignalScript(context.Background(), execReturning(failed), "KILL", "policy-engine", "gateway-runtime")
+	require.ErrorContains(t, err, "did not react to KILL")
+}
+
 func TestProcessSignalScriptTargetsTheCommandSuffixWithoutPkill(t *testing.T) {
 	script := processSignalScript("STOP", "policy-engine")
 	require.Contains(t, script, `grep -q '/policy-engine$'`)

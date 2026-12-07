@@ -285,7 +285,9 @@ Feature: Prompt decorator
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 500 with body:
+    # The wait also needs the policy's own text: until the policy engine holds the new route's policy
+    # chain it answers 500 {"error":"Internal Server Error"} itself, which ends a wait on the status alone.
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 500 and the response body contains "PROMPT_DECORATOR_ERROR" with body:
       """
       {"messages":[{"role":"user","content":"Hello"}]}
       """

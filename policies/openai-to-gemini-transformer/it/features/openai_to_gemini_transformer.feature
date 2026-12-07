@@ -536,7 +536,10 @@ Feature: OpenAI to Gemini transformer
       | provider.id   | ${CTX:providerName}                                                                                                                                     |
       | spec.policies | [{"name":"openai-to-gemini-transformer","version":"v0","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"model":"gemini-scripted"}}]}] |
     Then the response status code should be 201
-    And I send a "POST" request to "${CTX:proxyContext}/chat/completions" until status <expected> with body:
+    # Waiting for the status alone is not enough for the error-event row: until the policy engine
+    # holds the new routes' policy chains it answers 500 {"error":"Internal Server Error"} itself,
+    # so the wait also needs the first expected text, which the policy engine's own 500 does not carry.
+    And I send a "POST" request to "${CTX:proxyContext}/chat/completions" until status <expected> and the response body contains "<expect1>" with body:
       """
       <request>
       """

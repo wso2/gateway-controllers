@@ -507,7 +507,12 @@ func TestSendConcurrentRejectsInvalidCount(t *testing.T) {
 // assertion can neither pass against a stale response nor read an arbitrary concurrent one.
 func TestSendUntilStatusAndBodyContainsWaitsForTheBodyNotJustTheStatus(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var sentBody atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The body-less step sends neither a body nor the Content-Type the with-body step adds.
+		if got, _ := io.ReadAll(r.Body); len(got) > 0 || r.Header.Get("Content-Type") != "" {
+			sentBody.Store(true)
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 		// The first answers are the router's 503 with no body; only later does it carry the cause.
 		if calls.Add(1) > 2 {
@@ -536,10 +541,82 @@ func TestSendUntilStatusAndBodyContainsWaitsForTheBodyNotJustTheStatus(t *testin
 	require.NoError(t, base.sendUntilStatusAndBodyContains(ctx, "get", "/api/v1/resource", http.StatusServiceUnavailable,
 		"upstream connect error"))
 	require.GreaterOrEqual(t, int(calls.Load()), 3, "a 503 with an empty body must not satisfy the wait")
+	require.False(t, sentBody.Load(), "the body-less step must send no body and no Content-Type")
 	resp, err := httpx.Published(ctx)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	require.Contains(t, string(resp.Body), "upstream connect error")
+}
+
+// The policy engine answers 500 {"error":"Internal Server Error"} while it does not yet hold a new
+// route's policy chain. A scenario that expects a 500 of its own must not stop at that one.
+func TestSendUntilStatusAndBodyContainsWithBodySkipsTheWarmUp500(t *testing.T) {
+	var calls atomic.Int32
+	var bodies sync.Map
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		got, _ := io.ReadAll(r.Body)
+		bodies.Store(n, string(got)+"|"+r.Header.Get("Content-Type"))
+		w.WriteHeader(http.StatusInternalServerError)
+		if n <= 2 {
+			_, _ = w.Write([]byte(`{"error":"Internal Server Error"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`data: {"error":{"code":500,"message":"anthropic stream error"}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	const gatewayPort = 8080
+	definition := &components.Definition{
+		Name:      "platform-gateway",
+		Alias:     "platform-gateway",
+		Endpoints: []components.Endpoint{{Name: "http", Port: gatewayPort, Scheme: "http"}},
+	}
+	instance, err := components.NewInstance(definition, 0, 1, "127.0.0.1",
+		map[int]int{gatewayPort: server.Listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	base := &Base{
+		topo:   &frameworkruntime.Topology{Instances: instances},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, 0),
+	}
+
+	ctx := publishedContext(t, &httpx.Response{StatusCode: http.StatusTeapot})
+	require.NoError(t, base.sendUntilStatusAndBodyContainsWithBody(ctx, "post", "/proxy/chat/completions",
+		http.StatusInternalServerError, "anthropic stream error", &godog.DocString{Content: `{"stream":true}`}))
+	require.Equal(t, int32(3), calls.Load(), "the warm-up 500s must not satisfy the wait")
+	for i := int32(1); i <= calls.Load(); i++ {
+		got, ok := bodies.Load(i)
+		require.True(t, ok)
+		require.Equal(t, `{"stream":true}|application/json`, got, "request %d must carry the body", i)
+	}
+	resp, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.Contains(t, string(resp.Body), "anthropic stream error")
+
+	// The text alone is not enough either: an answer carrying it with another status must not
+	// end the wait. Scenarios that use this step may assert nothing but the body afterwards.
+	var wrongStatus atomic.Int32
+	statusServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if wrongStatus.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+		} else {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		_, _ = w.Write([]byte("anthropic stream error"))
+	}))
+	t.Cleanup(statusServer.Close)
+	statusInstance, err := components.NewInstance(definition, 0, 1, "127.0.0.1",
+		map[int]int{gatewayPort: statusServer.Listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	statusInstances := components.NewSet()
+	require.NoError(t, statusInstances.Add(statusInstance))
+	base.topo = &frameworkruntime.Topology{Instances: statusInstances}
+	require.NoError(t, base.sendUntilStatusAndBodyContainsWithBody(ctx, "post", "/proxy/chat/completions",
+		http.StatusInternalServerError, "anthropic stream error", &godog.DocString{Content: `{"stream":true}`}))
+	require.Equal(t, int32(2), wrongStatus.Load(), "a 502 that carries the text must not satisfy the wait")
 }
 
 func TestSendConcurrentLeavesNoPublishedResponse(t *testing.T) {
