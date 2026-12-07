@@ -7,7 +7,8 @@ runs the scenarios of its feature files. For every failed scenario the log has t
 "Failed steps" section, which holds the scenario, its feature file, the step that failed and the error, and
 the `--- FAIL:` tree of go test, which says which runner the scenario ran in. This script joins them and
 prints one `::error` workflow command per failed scenario, titled with the block, runner and scenario and
-carrying the failed step and the error, so that the run page lists the failures in its Annotations section.
+carrying the failed step and the error (a scenario that fails in every database variant of its block is one
+annotation naming the blocks), so that the run page lists the failures in its Annotations section.
 A block or runner that failed without a failed scenario (it did not compile, boot or finish) gets one
 annotation of its own, with the lines of its output that say why.
 
@@ -158,7 +159,7 @@ def annotations(text, gateway_version=""):
     """Return the annotations of every failure in the log, as dicts of title, message, file and line."""
     jobs = split_jobs(text)
     where = f" on gateway {gateway_version}" if gateway_version else ""
-    found = []
+    found, scenarios = [], {}
     for job, lines in jobs.items():
         if job.endswith(BUILD_SUFFIX):
             continue
@@ -174,22 +175,49 @@ def annotations(text, gateway_version=""):
             if leaf["level"] == "scenario":
                 detail = match_detail(details, leaf["scenario"]) or {}
                 name = detail.get("name") or leaf["scenario"].replace("_", " ")
-                found.append(scenario_annotation(job, leaf, detail, name, where))
+                # The same scenario fails in every database variant of a block; those are one failure.
+                key = (leaf["runner"], name, detail.get("path", ""), detail.get("line", 0))
+                if key not in scenarios:
+                    scenarios[key] = {"runner": leaf["runner"], "name": name, "detail": detail, "jobs": []}
+                    found.append(scenarios[key])
+                scenarios[key]["jobs"].append(job)
             else:
                 found.append(runner_annotation(job, leaf, lines, jobs, result, where))
         if result and not leaves:
             found.append(runner_annotation(job, {"level": "block", "block": job, "runner": ""}, lines, jobs, result, where))
-    return found
+    return [scenario_annotation(f, where) if "jobs" in f else f for f in found]
 
 
-def scenario_annotation(job, leaf, detail, name, where):
-    """Return the annotation of one failed scenario."""
+def common_block(jobs):
+    """Return the block name the failing blocks share, for the title.
+
+    One block is its own name. Several blocks of one suite differ in their last part only (the database),
+    so that part is left out; blocks that share no such prefix are named by the first.
+    """
+    if len(jobs) > 1:
+        prefixes = {j.rsplit("/", 1)[0] for j in jobs if "/" in j}
+        if len(prefixes) == 1 and all("/" in j for j in jobs):
+            return prefixes.pop()
+    return jobs[0]
+
+
+def scenario_annotation(record, where):
+    """Return the annotation of one failed scenario, with every block it failed in.
+
+    The step and error are those of the first block that failed; they differ between blocks only in
+    values such as ports and generated names.
+    """
+    jobs, detail = record["jobs"], record["detail"]
     parts = []
     if detail.get("step"):
         parts.append("Failed step: " + clip(detail["step"], MAX_STEP_CHARS))
     parts.append(clip(detail.get("error") or "The scenario failed; the log of the block has the steps.", MAX_ERROR_CHARS))
-    parts.append(f"Block {job}, runner {leaf['runner']}{where}.")
-    annotation = {"title": clip(f"{job} / {leaf['runner']}: {name}", MAX_TITLE_CHARS), "message": "\n".join(parts)}
+    if len(jobs) == 1:
+        parts.append(f"Block {jobs[0]}, runner {record['runner']}{where}.")
+    else:
+        parts.append(f"Failed in {len(jobs)} blocks, runner {record['runner']}{where}: {', '.join(jobs)}.")
+    title = f"{common_block(jobs)} / {record['runner']}: {record['name']}"
+    annotation = {"title": clip(title, MAX_TITLE_CHARS), "message": "\n".join(parts)}
     match = FEATURE.search(detail.get("path", ""))
     if match:
         annotation.update(file=match["repo"], line=detail["line"])

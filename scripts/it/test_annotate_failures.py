@@ -109,6 +109,20 @@ class AnnotationsTests(unittest.TestCase):
         self.assertIn("first runner error", found[0]["message"])
         self.assertIn("second runner error", found[1]["message"])
 
+    def test_a_scenario_failing_in_every_database_variant_is_one_annotation(self):
+        blocks = [failed_block(f"cors/{db}", "cors", "A request is rejected") for db in ("sqlite", "postgres", "sqlserver")]
+        found = af.annotations("".join(blocks), "1.2.0")
+        self.assertEqual(1, len(found))
+        self.assertEqual("cors / cors: A request is rejected", found[0]["title"])
+        self.assertIn("Failed in 3 blocks, runner cors on gateway 1.2.0: cors/sqlite, cors/postgres, cors/sqlserver.",
+                      found[0]["message"])
+
+    def test_scenarios_that_differ_stay_apart_across_variants(self):
+        blocks = [failed_block(f"cors/{db}", "cors", name) for db in ("sqlite", "postgres")
+                  for name in ("First one",)] + [failed_block("cors/sqlite", "cors", "Second one")]
+        found = af.annotations("".join(blocks))
+        self.assertEqual(["cors / cors: First one", "cors/sqlite / cors: Second one"], [a["title"] for a in found])
+
     def test_a_scenario_without_a_godog_record_is_still_reported(self):
         text = lines(
             "p/sqlite",
