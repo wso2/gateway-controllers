@@ -302,8 +302,8 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   (nowhere else), then run the suites. The testbench image,
   `ghcr.io/wso2/api-platform/testbench:<version>`, follows that version: `tests/it/common/suite`
   asks Go for the version the workspace resolves and sets it, and the image is pulled on the first
-  run. When the image cannot be pulled, build it from the pinned module's source, as the workflow's
-  "Provide the testbench image" step does:
+  run. The workflow's "Provide the testbench image" step only pulls it, and fails when it cannot.
+  On your machine, when the image cannot be pulled, build it from the pinned module's source:
   `dir=$(cd tests/it && go list -m -f '{{.Dir}}' github.com/wso2/api-platform/tests/framework)`
   then `docker build -f "$dir/testbench/Dockerfile" -t ghcr.io/wso2/api-platform/testbench:<version> "$dir"`.
   Set `APIP_IT_IMAGE_TESTBENCH` to use any other image.
