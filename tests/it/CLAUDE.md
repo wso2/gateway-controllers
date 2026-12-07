@@ -159,7 +159,9 @@ lists any a killed run left behind.
 `BLOCK_PARALLEL` is a number of lanes. Each lane runs one block at a time and takes the next waiting
 block when it ends the last one. Every workflow leg, one per gateway version, adds an "Integration
 suites on gateway <version>: time graph" section to its run summary. It is a Gantt chart (Mermaid) with
-one section per lane and one bar per block: a bar starts where its block started, counted from the start
+one section per lane and one bar per block, under a `Run` section whose two markers are the start and
+the end of the whole run (so every chart of a split run shares one time axis, the one of the machine
+charts): a bar starts where its block started, counted from the start
 of the run, and is as long as the block ran, labelled with the block's name (and so its policy) and its
 time. A passed block has a green border and a failed one is red; empty space after a lane's last bar is
 time the lane had nothing left to run. Under the chart, two line charts on the same time show the

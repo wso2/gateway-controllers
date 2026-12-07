@@ -167,6 +167,31 @@ class GanttTests(unittest.TestCase):
         self.assertIn("doneTaskBorderColor': '#1a7f37'", self.graph)
         self.assertIn("critBorderColor': '#cf222e'", self.graph)
 
+    def test_a_run_section_marks_the_start_and_the_end_of_the_whole_run(self):
+        self.assertIn("section Run\n    Run start : milestone, m0, 2024-01-01 00:00:00, 0s\n"
+                      "    Run end (2m 25s) : milestone, m1, 2024-01-01 00:02:25, 0s\n    section Lane 1", self.graph)
+
+    def test_the_run_ends_at_its_last_block_when_that_is_later_than_the_wall_time(self):
+        blocks = [block("a", "a/x", 1, 0, 200_000)]
+        graph = mermaid_blocks(rt.render(report(blocks=blocks, wallMs=145_000)))[0]
+        self.assertIn("Run end (3m 20s) : milestone, m1, 2024-01-01 00:03:20, 0s", graph)
+
+    def test_the_milestones_are_not_counted_as_blocks(self):
+        self.assertEqual(4, len(self.tasks))
+        self.assertNotIn("Run", [section for section, *_ in self.tasks])
+
+    def test_every_split_chart_carries_the_bounds_of_the_whole_run_and_its_axis(self):
+        blocks = [block(f"policy-{lane:02d}", f"policy-{lane:02d}/block-{i:02d}", lane, i * 1000, 900)
+                  for lane in range(1, 41) for i in range(30)]
+        blocks.append(block("late", "late/x", 41, 0, 3_700_000))
+        text = rt.render(report(blocks=blocks, blockParallel=41, wallMs=30_000))
+        graphs = [g for g in mermaid_blocks(text) if "\ngantt\n" in g]
+        self.assertGreater(len(graphs), 1)
+        for graph in graphs:
+            self.assertIn("Run start : milestone, m0, 2024-01-01 00:00:00, 0s", graph)
+            self.assertIn("Run end (1h 1m 40s) : milestone, m1, 2024-01-01 01:01:40, 0s", graph)
+            self.assertIn("axisFormat %H:%M", graph)
+
     def test_draws_no_cpu_chart_without_samples(self):
         self.assertNotIn("xychart", rt.render(report()))
 

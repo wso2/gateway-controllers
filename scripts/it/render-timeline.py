@@ -138,16 +138,28 @@ def axis_format(wall_ms):
     return "%H:%M" if wall_ms >= 3_600_000 else "%M:%S"
 
 
+def run_ms(report):
+    """Return how long the whole run lasted: its wall time, or the end of its last block if later."""
+    return max(report["wallMs"], max((end_of(b) for b in report["blocks"]), default=0))
+
+
 def gantt(group, report, title):
     """Return one fenced Gantt chart that holds the given lanes.
 
     The chart has one section per lane and one task per block, in the order the lane ran them. A
     block is drawn from its start to its end, rounded out to whole seconds, which is all the chart can
     show; one shorter than a second is drawn a second long, as the chart draws no bar of zero length.
+
+    A chart sizes its time axis to its own tasks, so every chart opens with a `Run` section whose two
+    milestones mark the start and the end of the whole run. Charts that hold different lanes then share
+    one axis, and it matches the one of the machine charts, which run to the end of the run.
     """
-    last = max(end_of(b) for _, lane in group for b in lane)
+    whole = run_ms(report)
     out = [GANTT_THEME, "gantt", f"    title {gantt_text(title)}",
-           "    dateFormat YYYY-MM-DD HH:mm:ss", f"    axisFormat {axis_format(last)}", "    todayMarker off"]
+           "    dateFormat YYYY-MM-DD HH:mm:ss", f"    axisFormat {axis_format(whole)}", "    todayMarker off",
+           "    section Run",
+           f"    Run start : milestone, m0, {gantt_date(0)}, 0s",
+           f"    Run end ({duration(whole)}) : milestone, m1, {gantt_date(math.ceil(whole / 1000))}, 0s"]
     task = 0
     for number, lane in group:
         out.append(f"    section Lane {number}")
