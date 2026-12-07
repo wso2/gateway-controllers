@@ -2,8 +2,8 @@ package dynamicendpoint
 
 import (
 	"context"
-	"fmt"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -678,6 +678,70 @@ func TestOnRequestHeaders_ExpressionChoosesATemplatedBackend(t *testing.T) {
 	plain := withKey.OnRequestHeaders(context.Background(), request(map[string][]string{"x-backend": {"tenant-a"}}), nil)
 	mustRouteTo(t, plain, "tenant-a")
 	mustHaveNoKey(t, plain)
+}
+
+// withTemplatedHostRule publishes the templated Backend env-router, whose host the network
+// access control restricts, and registers a host check for the test: the policy engine registers
+// its own at start-up.
+func withTemplatedHostRule(t *testing.T, check policy.BackendHostCheck) {
+	t.Helper()
+	store := policy.NewLazyResourceStore()
+	if err := store.StoreResource(&policy.LazyResource{
+		ID:           "env-router",
+		ResourceType: policy.LazyResourceTypeBackend,
+		Resource: map[string]interface{}{"name": "env-router", "clusterName": revisionCluster("env-router"), "basePath": "",
+			"urlTemplate": "https://env-{env}.example.com:8443",
+			"hostRule":    map[string]interface{}{"mode": "deny", "hostnames": []interface{}{`env-admin\.example\.com`}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	previous := lookupBackend
+	lookupBackend = store.LookupBackend
+	t.Cleanup(func() { lookupBackend = previous })
+	policy.SetBackendHostCheck(check)
+	t.Cleanup(func() { policy.SetBackendHostCheck(nil) })
+}
+
+// A templated Backend chosen by backendExpression is routed only when the host its key expands to
+// passes the network access control, checked as the policy engine checks it. A refused host gets
+// the policy's own rejection, as an unknown Backend does, and never falls back: the Backend
+// matched. A fixed targetUpstream is left to the policy engine, which refuses the host itself.
+func TestOnRequestHeaders_ExpressionRejectsAKeyWhoseHostIsRefused(t *testing.T) {
+	var checked []string
+	withTemplatedHostRule(t, func(rule *policy.BackendHostRule, authority string) bool {
+		checked = append(checked, authority)
+		return authority != "env-admin.example.com:8443"
+	})
+	p := newPolicy(t, expressionMode(map[string]interface{}{"backendKeyExpression": envKeyExpression,
+		"onNoMatch": "fallback", "targetUpstream": "tenant-default"}))
+	req := func(env string) *policy.RequestHeaderContext {
+		return request(map[string][]string{"x-backend": {"env-router"}, "env": {env}})
+	}
+
+	action := p.OnRequestHeaders(context.Background(), req("dev"), nil)
+	mustRouteTo(t, action, "env-router")
+	mustKey(t, action, "dev")
+
+	refused := p.OnRequestHeaders(context.Background(), req("admin"), nil)
+	mustReject(t, refused)
+	// An unknown Backend is a no-match, so this policy falls back for it; a refused host doesn't.
+	mustTarget(t, p.OnRequestHeaders(context.Background(), request(map[string][]string{"x-backend": {"tenant-missing"}}), nil),
+		"tenant-default")
+	if got, want := refused.(policy.ImmediateResponse).Body, reject().Body; string(got) != string(want) {
+		t.Fatalf("a refused host's body = %s, want the policy's rejection %s", got, want)
+	}
+	if strings.Join(checked, ",") != "env-dev.example.com:8443,env-admin.example.com:8443" {
+		t.Fatalf("checked hosts %v, want each expanded host once", checked)
+	}
+
+	fixed := newPolicy(t, map[string]interface{}{"targetUpstream": "env-router", "backendKeyExpression": envKeyExpression})
+	action = fixed.OnRequestHeaders(context.Background(), envRequest("admin"), nil)
+	mustTarget(t, action, "env-router")
+	mustKey(t, action, "admin")
+
+	// Without a registered check, as outside the policy engine, a restricted host is never routed.
+	policy.SetBackendHostCheck(nil)
+	mustReject(t, p.OnRequestHeaders(context.Background(), req("dev"), nil))
 }
 
 // The placeholder is named by the Backend's author; backendKeyExpression fills it whatever its

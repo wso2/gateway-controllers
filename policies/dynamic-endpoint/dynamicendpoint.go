@@ -20,8 +20,9 @@ const (
 
 	// rejectionMessage is the one response for every request the policy cannot route — no value,
 	// a malformed value, an unknown Backend, one outside the allowlist, or a templated Backend
-	// without a valid key — so a caller cannot probe which Backends exist, or learn that a
-	// request value picks the backend at all.
+	// without a valid key or whose key expands to a host the network access control refuses — so
+	// a caller cannot probe which Backends exist, or learn that a request value picks the backend
+	// at all.
 	rejectionMessage = "The request could not be processed."
 )
 
@@ -161,6 +162,13 @@ func (p *DynamicEndpointPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 		// The Backend matched, so a missing or invalid key is not a no-match: it never falls back.
 		key, ok := p.backendKey(ctx, reqCtx, backend)
 		if !ok {
+			return reject()
+		}
+		// The host the key expands to is checked here, exactly as the policy engine would check
+		// it, so a host the network access control refuses gets this policy's answer: the same
+		// 503 as every other request the policy can't route, rather than the engine's own.
+		if _, host, _ := backend.URLTemplate.Expand(key); !backend.AllowsHost(host) {
+			slog.Debug("[Dynamic Endpoint]: the network access control refuses the host the key expands to", "backend", name)
 			return reject()
 		}
 		mods.BackendKey = &key
