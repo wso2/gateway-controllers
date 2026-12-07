@@ -45,6 +45,9 @@ blocks:
       - name: sentence-count-guardrail-range
         features:
           - features/sentence_count_guardrail_range.feature
+      - name: sentence-count-guardrail-counting
+        features:
+          - features/sentence_count_guardrail_counting.feature
       - name: sentence-count-guardrail
         features:
           - features/sentence_count_guardrail.feature
