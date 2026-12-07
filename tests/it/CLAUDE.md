@@ -23,6 +23,7 @@ tests needs only that policy's folder and the shared code in `tests/it/common`.
 | The code that runs the blocks of the selected suites, several at a time | `tests/it/common/runsuites/`, `tests/it/cmd/run-suites/` |
 | Selecting the policies a pull request runs | `scripts/it/changed-policies.py` |
 | The run summary's time graph of the blocks, CPU and RAM | `scripts/it/render-timeline.py` |
+| The annotations that name the failed scenarios of a run | `scripts/it/annotate-failures.py` |
 | The pull request workflow | `.github/workflows/it.yml` |
 
 A suite has one block, named for the policy. It names no policy tree: the gateway it boots is not
@@ -177,6 +178,18 @@ data is the `it-timeline-<version>.json` file in the leg's test output artifact,
 `resource-usage-<version>.log`, which samples the runner's memory and load.
 To get the summary for a local run, `make it ... IT_TIMELINE=/tmp/timeline.json`, then
 `python3 scripts/it/render-timeline.py --input /tmp/timeline.json`.
+
+## Which scenarios failed
+
+Every workflow leg, after its suites ran, turns the failures in the log of `make it` into annotations
+of its job, which the run page lists under "Annotations". Each failed scenario is one annotation titled
+`<block> / <runner>: <scenario>`, with the step that failed and the error, and it is tied to the
+scenario's line in its feature file. A block or runner that failed without a failed scenario (it did
+not compile, boot or finish) gets one annotation with the lines of its output that say why. GitHub
+shows 10 error annotations a step, so past that the first 9 are shown and the tenth names the others.
+The log is the source: godog's "Failed steps" section gives the scenario, step, error and feature line,
+and the `--- FAIL:` tree of go test gives the runner. To get them for a local run,
+`make it ... 2>&1 | tee /tmp/it.log`, then `python3 scripts/it/annotate-failures.py --log /tmp/it.log`.
 
 ## Add tests to a policy that has none
 

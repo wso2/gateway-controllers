@@ -54,6 +54,7 @@ jobs:
           python3 scripts/it/test_check_framework_pin.py
           python3 scripts/it/test_generate_workspace.py
           python3 scripts/it/test_render_timeline.py
+          python3 scripts/it/test_annotate_failures.py
           python3 scripts/coverage/test_summarize_coverage.py
           python3 scripts/coverage/test_own_suite_profile.py
           make validate-codecov-config
@@ -195,6 +196,19 @@ jobs:
             ${BLOCK_PARALLEL:+BLOCK_PARALLEL="$BLOCK_PARALLEL"} IT_TIMELINE="$IT_TIMELINE" \
             ${IT_COVERAGE_DIR:+IT_COVERAGE_DIR="$IT_COVERAGE_DIR"} \
             2>&1 | tee "$GITHUB_WORKSPACE/policy-it-$GATEWAY_VERSION.log"
+
+      # The scenarios and blocks that failed, as annotations of this job: the Annotations section of the
+      # run page lists each with its runner, the step that failed and the error, and ties it to its
+      # feature file. It reads the log of the step above, so it is best effort and never fails the job.
+      - name: Annotate the failed scenarios
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GATEWAY_VERSION: ${{ matrix.gateway_version }}
+        run: |
+          python3 gateway-controllers/scripts/it/annotate-failures.py \
+            --log "$GITHUB_WORKSPACE/policy-it-$GATEWAY_VERSION.log" --gateway-version "$GATEWAY_VERSION"
 
       # The time graph of this gateway version in the run summary: a Gantt chart of the blocks of
       # every lane, and the machine's CPU and RAM over the same time. It is best effort and never
