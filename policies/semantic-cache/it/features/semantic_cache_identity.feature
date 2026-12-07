@@ -124,6 +124,65 @@ Feature: Semantic cache with the gateway's Azure identity
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
+  # fault-injection forwards embedding calls to the deployment until a script answers them, so the
+  # answer is cached first and then only one request's call is refused.
+  Scenario: A provider that refuses the identity's token at request time leaves requests uncached
+    Given the gateway version satisfies ">=1.2.0"
+    And I generate a unique value from "sc-refused-token" and store it as "apiName"
+    And I generate a unique API version from "sc-refused-token" and store it as "apiVersion"
+    And I generate a unique API context from "/sc-refused-token" and store it as "apiContext"
+    And I resolve the "fault-injection" service URL at "/${CTX:apiName}" and store it as "faultUpstream"
+    When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}" with body:
+      """
+      {"forwardPort":3004,"steps":[]}
+      """
+    Then the response status code should be 200
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"semantic-cache","version":"v1","params":{"embeddingEndpoint":"${CTX:faultUpstream}/openai/deployments/text-embedding/embeddings?api-version=2024-10-21","azureAuth":{"authenticationType":"workload-identity"},"similarityThreshold":0.9,"cacheUnauthenticated":true}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
+      """
+      {"prompt":"What is the capital of Germany?"}
+      """
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until header "X-Cache-Status" is "HIT" with body:
+      """
+      {"prompt":"What is the capital of Germany?"}
+      """
+
+    When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}" with body:
+      """
+      {"forwardPort":3004,"steps":[{"status":401}]}
+      """
+    Then the response status code should be 200
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"prompt":"What is the capital of Germany?"}
+      """
+    Then the response status code should be 200
+    And the response header "X-Cache-Status" should not exist
+    And the "gateway-runtime" service log event containing "SemanticCache: the embedding provider refused the access token" should contain "workload-identity"
+    # Once the script is used up, calls are forwarded and the cached answer is found again.
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"prompt":"What is the capital of Germany?"}
+      """
+    Then the response status code should be 200
+    And the response header "X-Cache-Status" should be "HIT"
+    When I send a "GET" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}"
+    Then the JSON response field "received" should be 2
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
   # An API without azureAuth sends an API key. On a gateway with no key it brings its own, and it can
   # point at a deployment of its own too.
   Scenario: An API can still use its own endpoint and key
@@ -184,6 +243,34 @@ Feature: Semantic cache with the gateway's Azure identity
       """
     Then the response status code should be 200
     And the response header "X-Cache-Status" should not exist
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # Without azureAuth the policy sends a key, and neither the API nor this gateway has one, so the
+  # policy can't be built. Gateways up to 1.2.0 handle a policy that can't be built differently.
+  Scenario: An API that sends a key fails to build when neither it nor the gateway has one
+    Given the gateway version satisfies ">1.2.0"
+    And I generate a unique value from "sc-nokey" and store it as "apiName"
+    And I generate a unique API version from "sc-nokey" and store it as "apiVersion"
+    And I generate a unique API context from "/sc-nokey" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"semantic-cache","version":"v1","params":{"similarityThreshold":0.9,"cacheUnauthenticated":true}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 500 with body:
+      """
+      {"prompt":"What is the capital of Germany?"}
+      """
+    Then the JSON response field "error" should be "Internal Server Error"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
