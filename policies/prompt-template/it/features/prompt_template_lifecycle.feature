@@ -184,3 +184,36 @@ Feature: Prompt template lifecycle and load
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 404
+
+  # PT53: One body holds 50 references to the same template, v=1 to v=50, and each must be
+  # resolved with its own value.
+  # Known issue: https://github.com/wso2/api-platform/issues/4577 (today: a reference that starts
+  # with an earlier one is broken by it, so v=10 arrives as "Value 1.0", and v=10 to v=50 all
+  # arrive wrong)
+  @known-issue
+  Scenario: Resolve 50 references in one body, each with its own value
+    Given I generate a unique value from "pt-fifty-refs" and store it as "apiName"
+    And I generate a unique API version from "pt-fifty-refs" and store it as "apiVersion"
+    And I generate a unique API context from "/pt-fifty-refs" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                     |
+      | name                   | ${CTX:apiName}                                                                                                                                                |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                             |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                    |
+      | spec.upstream.main.url | http://testbench:3002                                                                                                                                         |
+      | spec.operations        | [{"method":"POST","path":"/complete","policies":[{"name":"prompt-template","version":"v1","params":{"templates":[{"name":"n","template":"Value [[v]]."}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 200 with body:
+      """
+      {"prompt":"template://n?v=1 template://n?v=2 template://n?v=3 template://n?v=4 template://n?v=5 template://n?v=6 template://n?v=7 template://n?v=8 template://n?v=9 template://n?v=10 template://n?v=11 template://n?v=12 template://n?v=13 template://n?v=14 template://n?v=15 template://n?v=16 template://n?v=17 template://n?v=18 template://n?v=19 template://n?v=20 template://n?v=21 template://n?v=22 template://n?v=23 template://n?v=24 template://n?v=25 template://n?v=26 template://n?v=27 template://n?v=28 template://n?v=29 template://n?v=30 template://n?v=31 template://n?v=32 template://n?v=33 template://n?v=34 template://n?v=35 template://n?v=36 template://n?v=37 template://n?v=38 template://n?v=39 template://n?v=40 template://n?v=41 template://n?v=42 template://n?v=43 template://n?v=44 template://n?v=45 template://n?v=46 template://n?v=47 template://n?v=48 template://n?v=49 template://n?v=50"}
+      """
+    Then the JSON response field "data" should be:
+      """
+      {"prompt":"Value 1. Value 2. Value 3. Value 4. Value 5. Value 6. Value 7. Value 8. Value 9. Value 10. Value 11. Value 12. Value 13. Value 14. Value 15. Value 16. Value 17. Value 18. Value 19. Value 20. Value 21. Value 22. Value 23. Value 24. Value 25. Value 26. Value 27. Value 28. Value 29. Value 30. Value 31. Value 32. Value 33. Value 34. Value 35. Value 36. Value 37. Value 38. Value 39. Value 40. Value 41. Value 42. Value 43. Value 44. Value 45. Value 46. Value 47. Value 48. Value 49. Value 50."}
+      """
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 404

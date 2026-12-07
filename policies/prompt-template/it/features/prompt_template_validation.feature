@@ -35,9 +35,10 @@ Feature: Prompt template configuration validation
   # given as a JSON string (PT04) and mixed-case setting values such as "ERROR" (PT14) are
   # refused. A malformed JSON string (PT05) is refused by the same type rule.
   #
-  # Not tested: template text that is only whitespace (PT10) and two templates with the same name
-  # (PT09). Both pass the schema, so the API deploys, but the policy's own code refuses them and
-  # every request to the operation then gets the gateway's generic 500.
+  # Two templates with the same name (PT09) and template text that is only whitespace (PT10) pass
+  # the schema today, so the API deploys, but the policy's own code refuses them and every request
+  # to the operation then gets the gateway's generic 500. The scenario for them expects a refusal
+  # at deploy and is tagged @known-issue.
   #
   # A name that is only whitespace (PT07) is different: the name pattern refuses it at deploy.
 
@@ -86,3 +87,32 @@ Feature: Prompt template configuration validation
       | onMissingTemplate in mixed case     | missing-mixed      | .onMissingTemplate       | containing   | onMissingTemplate must be one of the following:       | {"templates":[{"name":"greet","template":"Hello [[name]]."}],"onMissingTemplate":"Passthrough"} |
       | onUnresolvedPlaceholder in capitals | unresolved-upper   | .onUnresolvedPlaceholder | containing   | onUnresolvedPlaceholder must be one of the following: | {"templates":[{"name":"greet","template":"Hello [[name]]."}],"onUnresolvedPlaceholder":"ERROR"} |
       | jsonPath not a string               | jsonpath-number    | .jsonPath                | with message | Invalid type. Expected: string, given: integer        | {"templates":[{"name":"greet","template":"Hello [[name]]."}],"jsonPath":123}                    |
+
+  # PT09, PT10 (whitespace): two templates with the same name, and template text that is only
+  # spaces, should be refused at deploy like the rows above. Only the field is checked: the
+  # message depends on how the fix words it.
+  # Known issue: https://github.com/wso2/api-platform/issues/4571 (today: 201, the API deploys and
+  # every request to it gets the gateway's generic 500)
+  @known-issue
+  Scenario Outline: Reject duplicate template names or whitespace-only template text (<case>)
+    Given I generate a unique value from "pt-invalid-<key>" and store it as "apiName"
+    And I generate a unique API version from "pt-invalid-<key>" and store it as "apiVersion"
+    And I generate a unique API context from "/pt-invalid-<key>" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                       |
+      | name                   | ${CTX:apiName}                                                                                                  |
+      | spec.displayName       | ${CTX:apiName}                                                                                                  |
+      | spec.version           | ${CTX:apiVersion}                                                                                               |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                      |
+      | spec.upstream.main.url | http://testbench:3002                                                                                           |
+      | spec.operations        | [{"method":"POST","path":"/complete","policies":[{"name":"prompt-template","version":"v1","params":<params>}]}] |
+    Then the response status code should be 400
+    And the response should list a validation error for field "spec.operations[0].policies[0].params<field>"
+
+    When I get the API "${CTX:apiName}"
+    Then the response status code should be 404
+
+    Examples:
+      | case                     | key             | field                 | params                                                                                                   |
+      | duplicate template names | duplicate-names | .templates            | {"templates":[{"name":"greet","template":"Hello [[name]]."},{"name":"greet","template":"Hi [[name]]."}]} |
+      | whitespace-only text     | whitespace-text | .templates.0.template | {"templates":[{"name":"greet","template":"   "}]}                                                        |

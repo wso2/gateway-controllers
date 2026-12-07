@@ -29,7 +29,7 @@ Feature: Prompt template query parameters
   # The backend is the testbench echo service (http://testbench:3002). Its "data" field holds the
   # body it received, exactly as text, and its "json" field holds the same body parsed. The
   # policy's jsonPath parameter is not set in this file, so the policy edits the body as text and
-  # changes only the references.
+  # changes only the references. PT60 uses the capture service instead; its comment explains why.
 
   Background:
     Given the gateway services are running
@@ -146,6 +146,73 @@ Feature: Prompt template query parameters
       | space        | space        | Hello world | Say Hello now world |
       | single quote | single-quote | it's        | Say it now's        |
 
+  # PT27: A raw double quote also ends a reference. The body is plain text, because in a JSON
+  # string the quote would be sent escaped as \", which the next scenario covers. The text/plain
+  # header is cleared before the API is deleted, which also drops the login, so the scenario logs
+  # in again.
+  Scenario: End a template reference at a raw double quote in a plain text body
+    Given I generate a unique value from "pt-ends-double-quote" and store it as "apiName"
+    And I generate a unique API version from "pt-ends-double-quote" and store it as "apiVersion"
+    And I generate a unique API context from "/pt-ends-double-quote" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                        |
+      | name                   | ${CTX:apiName}                                                                                                                                                   |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                   |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                                |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                       |
+      | spec.upstream.main.url | http://testbench:3002                                                                                                                                            |
+      | spec.operations        | [{"method":"POST","path":"/complete","policies":[{"name":"prompt-template","version":"v1","params":{"templates":[{"name":"say","template":"Say [[x]] now"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I set header "Content-Type" to "text/plain"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 200 with body:
+      """
+      Please template://say?x=it"s
+      """
+    Then the JSON response field "data" should be:
+      """
+      Please Say it now"s
+      """
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 404
+
+  # PT27: In a JSON body the double quote is sent escaped, as \". The reference must still end at
+  # the quote, and the backend must receive valid JSON: the resolved text, then the quote still
+  # escaped.
+  # Known issue: https://github.com/wso2/api-platform/issues/4568 (today: the backend gets the
+  # invalid JSON {"prompt":"Say it\\ now"s"})
+  @known-issue
+  Scenario: End a template reference at an escaped double quote in a JSON body
+    Given I generate a unique value from "pt-ends-escaped-quote" and store it as "apiName"
+    And I generate a unique API version from "pt-ends-escaped-quote" and store it as "apiVersion"
+    And I generate a unique API context from "/pt-ends-escaped-quote" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                        |
+      | name                   | ${CTX:apiName}                                                                                                                                                   |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                   |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                                |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                       |
+      | spec.upstream.main.url | http://testbench:3002                                                                                                                                            |
+      | spec.operations        | [{"method":"POST","path":"/complete","policies":[{"name":"prompt-template","version":"v1","params":{"templates":[{"name":"say","template":"Say [[x]] now"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 200 with body:
+      """
+      {"prompt":"template://say?x=it\"s"}
+      """
+    Then the JSON response field "data" should be:
+      """
+      {"prompt":"Say it now\"s"}
+      """
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 404
+
   # PT23: The template text holds double quotes, a backslash and a line break. In the table, every
   # backslash of the JSON is written twice, because a table cell reads "\\" as one backslash and
   # "\n" as a line break. The policy JSON-escapes the resolved text before it puts it in the body,
@@ -182,3 +249,58 @@ Feature: Prompt template query parameters
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 404
+
+  # PT60: One value in the reference has a malformed escape (%zz), so its query string cannot be
+  # read. The policy must reject the request with its usual error, not forward a prompt whose
+  # values were dropped. The backend is the testbench capture service, which keeps the last
+  # request it received on each path: a valid request is sent first and must reach it, and after
+  # the rejected one, capture must still hold the valid request. Only the fixed start of the
+  # message is checked, because the rest depends on how the policy words the error.
+  # Known issue: https://github.com/wso2/api-platform/issues/4565 (today: 200, and the backend gets
+  # "Say [[x]] and [[y]]")
+  @known-issue
+  Scenario: Reject a template reference whose query string is malformed
+    Given I resolve the "capture" service URL at "" and store it as "captureUpstream"
+    And I generate a unique value from "pt-bad-query" and store it as "apiName"
+    And I generate a unique API version from "pt-bad-query" and store it as "apiVersion"
+    And I generate a unique API context from "/pt-bad-query" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                   |
+      | name                   | ${CTX:apiName}                                                                                                                                                              |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                              |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                                           |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                  |
+      | spec.upstream.main.url | ${CTX:captureUpstream}                                                                                                                                                      |
+      | spec.operations        | [{"method":"POST","path":"/pt60/complete","policies":[{"name":"prompt-template","version":"v1","params":{"templates":[{"name":"say","template":"Say [[x]] and [[y]]"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    # Valid request first: both values are used, and the request reaches capture.
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/pt60/complete" until status 200 with body:
+      """
+      {"prompt":"template://say?x=ok&y=fine"}
+      """
+    And I send a "GET" request to the "capture" service at "/test/captured?path=/pt60/complete" until status 200
+    Then the JSON response field "body" should be:
+      """
+      {"prompt":"Say ok and fine"}
+      """
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/pt60/complete" with body:
+      """
+      {"prompt":"template://say?x=ok&y=%zz"}
+      """
+    Then the response status code should be 500
+    And the JSON response field "type" should be "PROMPT_TEMPLATE_ERROR"
+    And the JSON response field "message" should contain "Error resolving templates: "
+
+    # Capture still holds the valid request: the rejected one never reached the backend.
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/pt60/complete"
+    Then the response status code should be 200
+    And the JSON response field "body" should be:
+      """
+      {"prompt":"Say ok and fine"}
+      """
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/pt60/complete" until status 404
