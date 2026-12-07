@@ -48,6 +48,6 @@ blocks:
       - name: sentence-count-guardrail-counting
         features:
           - features/sentence_count_guardrail_counting.feature
-      - name: sentence-count-guardrail
+      - name: sentence-count-guardrail-errors
         features:
-          - features/sentence_count_guardrail.feature
+          - features/sentence_count_guardrail_errors.feature
