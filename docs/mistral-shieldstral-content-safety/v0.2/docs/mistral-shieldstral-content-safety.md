@@ -11,6 +11,8 @@ The policy buffers the request or response body, extracts the target text using 
 
 Shieldstral's weights are open, so you can host it yourself. Mistral also lists `shieldstral-1-0` on its API as a Public Preview model. The policy calls any OpenAI-compatible chat completions endpoint that returns `logprobs`, such as vLLM (recommended by Mistral), SGLang, or llama.cpp's `llama-server`, at a configured endpoint with an optional API key. It has been tested against vLLM only. Before you point it at Mistral's API, check that the API returns `logprobs` and `top_logprobs` for this model.
 
+Use this policy when a fixed moderation taxonomy (`mistral-moderation`, `azure-content-safety-content-moderation`) doesn't cover the rules you need to enforce, or when the screened content must not leave your own infrastructure.
+
 ## Features
 
 - Configurable battery of yes/no questions, each with its own query, optional instruction, and threshold: add, remove, or reword any question without code changes
@@ -59,6 +61,26 @@ model = "mistralai/Shieldstral-1.0-3B"
 ```
 
 The API key is never written to logs or to the error responses the policy returns.
+
+On Kubernetes, set the same block through the gateway Helm chart's `gateway.config.policy_configurations` values, which the chart renders into `config.toml`. Keep the key out of the values file with a `{{ env "VAR" }}` token, and inject that variable with `gateway.gatewayRuntime.deployment.extraEnv`:
+
+```yaml
+gateway:
+  config:
+    policy_configurations:
+      mistral_shieldstral_v0:
+        endpoint: "http://shieldstral.ai-guardrails.svc:8000"
+        api_key: '{{ env "SHIELDSTRAL_API_KEY" }}'
+        model: "mistralai/Shieldstral-1.0-3B"
+  gatewayRuntime:
+    deployment:
+      extraEnv:
+        - name: SHIELDSTRAL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: shieldstral
+              key: api-key
+```
 
 ### User Parameters (API Definition)
 
@@ -381,9 +403,11 @@ Every rejection this policy makes is also reported to the gateway as a **fault**
 |------|--------|------|------|
 | A question's score is above its threshold, request or response phase | `422` | `906099` | `guardrail` |
 | The Shieldstral call fails, times out, or returns an answer that can't be scored, and the phase fails closed | `422` | `960000` | `mediation` |
-| The request body cannot be read at `jsonPath` (not JSON, or the path does not fit it), and the phase fails closed | `422` | `960001` | `validation` |
+| The request body cannot be read at `jsonPath` (not JSON, or the path does not fit it) | `422` | `960001` | `validation` |
 | The request text is too large to screen | `422` | `960001` | `validation` |
 | The response body cannot be read at `jsonPath` or `streamingJsonPath`, and the phase fails closed, or the response text is too large to screen | `422` | `960000` | `mediation` |
+
+A request the inference server refuses with `400` or `413` is reported with `960000` even when `passthroughOnError` is `true`, because it is blocked either way (see [Failure handling](#failure-handling)). In monitor mode, none of the rows above is reported as a fault.
 
 The fault's `Description` carries the internal reason, for example `failed questions: harassment, threats` or a client-safe summary of why the check failed, such as `question "unsafe": Shieldstral is unavailable (HTTP 503)`. A guardrail fault also names the guardrail and, only when `showAssessment` is `true`, the assessments. Both are passed to fault policies and analytics only, never to the client.
 
