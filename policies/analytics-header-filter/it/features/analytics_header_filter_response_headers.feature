@@ -30,7 +30,6 @@ Feature: Analytics header filter precedence over backend response headers
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
-    And I reset the analytics collector
 
   # Every scenario in this feature uses http://testbench:3000/analytics-headers as its
   # upstream. For every operation path under that prefix, the testbench's backend service
@@ -67,7 +66,6 @@ Feature: Analytics header filter precedence over backend response headers
     Then the response should be successful
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-deny-real" should not contain response header "x-denied-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-deny-real" should contain response header "x-allowed-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -95,7 +93,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-allow" should contain response header "x-allowed-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-allow" should not contain response header "x-denied-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-allow" should not contain response header "x-removed-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -126,7 +123,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-deny" should contain request header "x-client-id"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-deny" should not contain response header "x-denied-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-deny" should contain response header "x-allowed-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -158,7 +154,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-allow" should contain response header "x-allowed-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-allow" should not contain response header "x-denied-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-allow" should not contain response header "x-removed-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -189,7 +184,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" should contain request header "x-client-id"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" should contain response header "x-allowed-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" should not contain response header "x-denied-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -222,7 +216,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" should not contain request header "authorization"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" should not contain response header "x-denied-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" should contain response header "x-allowed-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -251,7 +244,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the response header "X-Allowed-Response" should be "allowed"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/client-unaffected" should not contain response header "x-denied-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/client-unaffected" should contain response header "x-allowed-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -286,7 +278,6 @@ Feature: Analytics header filter precedence over backend response headers
     When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/multi-allow" until status 200
     Then the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/multi-allow" should contain <side> header "<multi>" <multiValues>
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/multi-allow" should not contain <side> header "<other>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -322,7 +313,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/orders" should contain <side> header "<kept>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/customers" should not contain <side> header "<denied>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/customers" should contain <side> header "<kept>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -361,7 +351,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/first" should contain <side> header "<secondDenied>" with value "<secondDeniedValue>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/second" should contain <side> header "<firstDenied>" with value "<firstDeniedValue>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/second" should not contain <side> header "<secondDenied>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -394,7 +383,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the response header "X-Added-Response" should be "added"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/added" should <addedAssertion> <side> header "<added>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/added" should <otherAssertion> <side> header "<other>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -435,7 +423,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/removed" should not contain <side> header "<removed>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/removed" should not contain <side> header "<denied>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/removed" should contain <side> header "<kept>" with value "<keptValue>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -449,8 +436,8 @@ Feature: Analytics header filter precedence over backend response headers
       | response | x-removed-response | x-denied-response | x-allowed-response | allowed   |
 
   # The filter has no data-plane effect, so propagation of the update is observed through the
-  # policy-engine config dump. The API serves traffic before the update, and the collector is
-  # reset after that traffic, so the assertions cannot match an event recorded before the update.
+  # policy-engine config dump. The API serves traffic before the update, and the events of that
+  # traffic are set aside, so the assertions cannot match an event recorded before the update.
   # The events recorded before the update are not asserted: analytics without the filter is covered
   # by "Analytics captures headers normally when the filter is not attached" in
   # analytics_header_filter_capture_without_filter.feature, which keeps this scenario runnable on
@@ -472,8 +459,7 @@ Feature: Analytics header filter precedence over backend response headers
     When I set header "Authorization" to "Bearer test-token"
     And I set header "X-Client-Id" to "test-client"
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/added-later" until status 200
-    And I wait for the analytics collector to settle
-    And I reset the analytics collector
+    And I wait for an analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/added-later" with response status 200 and set aside the path's events
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -495,7 +481,6 @@ Feature: Analytics header filter precedence over backend response headers
     Then the response status code should be 200
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/added-later" should not contain <side> header "<denied>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/added-later" should contain <side> header "<kept>" with value "<keptValue>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -509,8 +494,8 @@ Feature: Analytics header filter precedence over backend response headers
       | response | x-denied-response | x-allowed-response | allowed   |
 
   # Each update keeps the policy name, so propagation is observed through a parameter that
-  # changes in that update. The collector is reset before each update so every assertion reads
-  # an event produced under the configuration being asserted.
+  # changes in that update. The events recorded before each update are set aside, so every
+  # assertion reads an event produced under the configuration being asserted.
   Scenario Outline: Updating the filter configuration applies the new rules to subsequent analytics events (<side> headers)
     Given I generate a unique value from "ahf-reconfigured-<side>" and store it as "apiName"
     And I generate a unique API version from "ahf-reconfigured-<side>" and store it as "apiVersion"
@@ -532,8 +517,7 @@ Feature: Analytics header filter precedence over backend response headers
     Then the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should not contain <side> header "<first>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should contain <side> header "<second>" with value "<secondValue>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should contain <side> header "<other>" with value "<otherValue>"
-    And I wait for the analytics collector to settle
-    And I reset the analytics collector
+    And I wait for the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" to settle and set them aside
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -557,8 +541,7 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should contain <side> header "<first>" with value "<firstValue>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should not contain <side> header "<second>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should not contain <side> header "<other>"
-    And I wait for the analytics collector to settle
-    And I reset the analytics collector
+    And I wait for the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" to settle and set them aside
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -582,7 +565,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should contain <side> header "<second>" with value "<secondValue>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should not contain <side> header "<first>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/reconfigured" should not contain <side> header "<other>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -618,14 +600,12 @@ Feature: Analytics header filter precedence over backend response headers
 
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/concurrent" until status 200
-    And I wait for the analytics collector to settle
-    And I reset the analytics collector
+    And I wait for an analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/concurrent" with response status 200 and set aside the path's events
 
     When I send 100 concurrent "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/concurrent" with per-request headers:
       | X-Correlation-Id | ${CTX:requestId}        |
       | X-Tenant-Data    | ${CTX:requestId}-data   |
       | X-Secret-Token   | ${CTX:requestId}-secret |
-    And I wait for the analytics collector to settle
     Then the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/concurrent" should record 100 requests identified by request header "X-Correlation-Id" with prefix "${CTX:requestId}" and headers:
       | <side> | <perRequest> | contain     | <perRequestValue> |
       | <side> | <denied>     | not contain |                   |
@@ -640,7 +620,7 @@ Feature: Analytics header filter precedence over backend response headers
       | side     | perRequest             | perRequestValue  | denied            |
       | response | x-correlation-response | ${CTX:requestId} | x-denied-response |
 
-  # The raw collector payload is searched, so a sensitive value is caught wherever it appears in
+  # The raw events published for the path are searched, so a sensitive value is caught wherever it appears in
   # an event, not only under its own header name. Each example sends one sensitive value. The
   # correlation value is also reflected by the backend as a response header, so it must be
   # filtered from both sides of the event. The backend may also relay request headers as
@@ -662,23 +642,18 @@ Feature: Analytics header filter precedence over backend response headers
 
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" until status 200
-    And I wait for the analytics collector to settle
-    And I reset the analytics collector
+    And I wait for an analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" with response status 200 and set aside the path's events
     And I set header "<header>" to "<value>"
     And I set header "X-Visible" to "visible-header-value"
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values"
     Then the response status code should be 200
     And the response <delivered>
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" should contain request header "x-visible" with value "visible-header-value"
-    And I wait for the analytics collector to settle
+    And the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" should contain "visible-header-value"
+    And the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" should not contain "<sensitiveValue>"
 
     When I clear all headers
-    And I send a "GET" request to the "analytics" service at "/test/events"
-    Then the response status code should be 200
-    And the response body should contain "visible-header-value"
-    And the response body should not contain "<sensitiveValue>"
-
-    When I authenticate using basic auth as "admin"
+    And I authenticate using basic auth as "admin"
     And I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" until status 404
@@ -741,7 +716,6 @@ Feature: Analytics header filter precedence over backend response headers
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/many-headers" should <requestAnalytics> request header "x-session-id"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/many-headers" should <responseAnalytics> response header "x-removed-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/many-headers" should <responseAnalytics> response header "x-correlation-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -755,7 +729,7 @@ Feature: Analytics header filter precedence over backend response headers
       | filtered | not contain      | not contain       | [{"method":"POST","path":"/many-headers","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"deny","headers":["authorization","x-api-key","x-request-id","x-client-version","x-tenant-id","x-trace-id","x-session-id","x-correlation-id"]},"response":{"mode":"allow","headers":["content-type"]}}}]}] |
 
   # The API is recreated with the same name, version, and context, so only the filter
-  # configuration distinguishes the two deployments. The collector settles and is reset after
+  # configuration distinguishes the two deployments. The path's events are set aside once
   # the old route is gone, so events from the deletion polling cannot be read as new ones.
   Scenario Outline: Recreating a deleted API with a different filter configuration applies only the new rules (<side> headers)
     Given I generate a unique value from "ahf-recreated-<side>" and store it as "apiName"
@@ -778,7 +752,6 @@ Feature: Analytics header filter precedence over backend response headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/recreated" until status 200
     Then the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/recreated" should not contain <side> header "<first>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/recreated" should contain <side> header "<second>" with value "<secondValue>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -786,8 +759,7 @@ Feature: Analytics header filter precedence over backend response headers
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/recreated" until status 404
     And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
-    And I wait for the analytics collector to settle
-    And I reset the analytics collector
+    And I wait for the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/recreated" to settle and set them aside
 
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}         |
@@ -808,7 +780,6 @@ Feature: Analytics header filter precedence over backend response headers
     Then the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/recreated" should contain <side> header "<first>" with value "<firstValue>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/recreated" should not contain <side> header "<second>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/recreated" should not contain <side> header "<other>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"

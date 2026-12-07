@@ -267,6 +267,9 @@ const (
 	// What this scenario expects the config dump to show: handle -> should-be-present.
 	// A deploy sets true, a delete sets false. Both are waits — see awaitDumpConsistent.
 	keyDumpExpectations = "dumpExpectations"
+	// How many analytics events of each request path, oldest first, this scenario has set
+	// aside: path key -> count. The path-scoped analytics reads skip them.
+	keyAnalyticsSetAside = "analyticsSetAside"
 )
 
 // headerRateLimitRemaining is how every rate-limit policy reports what is left of a quota.
@@ -1293,6 +1296,8 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		if err := g.resetRequest(ctx); err != nil {
 			return ctx, err
 		}
+		// Events set aside belong to one scenario.
+		tcontext.Remove(ctx, keyAnalyticsSetAside)
 		// Dump expectations belong to one scenario. Keeping them in the runner-local
 		// context would make a later scenario wait for resources created by an earlier one.
 		return ctx, tcontext.Set(ctx, keyDumpExpectations, map[string]bool{})
@@ -1341,6 +1346,12 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.analyticsPerRequestHeaders)
 	sc.Step(`^I reset the analytics collector$`, g.resetAnalyticsCollector)
 	sc.Step(`^I wait for the analytics collector to settle$`, g.waitForAnalyticsToSettle)
+	sc.Step(`^I wait for the analytics events for path "([^"]*)" to settle and set them aside$`,
+		g.setAsideAnalyticsEvents)
+	sc.Step(`^I wait for an analytics event for path "([^"]*)" with response status (\d+) and set aside the path's events$`,
+		g.setAsideAnalyticsEventsAfterStatus)
+	sc.Step(`^the analytics events for path "([^"]*)" should (contain|not contain) "([^"]*)"$`,
+		g.analyticsEventsText)
 	sc.Step(`^the analytics collector should have received at least (\d+) events?$`, g.analyticsEventCountAtLeast)
 	sc.Step(`^the analytics collector should have received (\d+) events?$`, g.analyticsEventCountExactly)
 	sc.Step(`^the latest analytics event for path "([^"]*)" should have request method "([^"]*)"$`,
@@ -2584,6 +2595,16 @@ func analyticsHeaderValuesMatch(headers map[string][]string, header, want string
 
 // fetchAnalyticsEvents reads every event the collector has buffered for this block.
 func (g *Gateway) fetchAnalyticsEvents(ctx context.Context) ([]analyticsEvent, error) {
+	raw, err := g.fetchRawAnalyticsEvents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return decodeAnalyticsEvents(raw)
+}
+
+// fetchRawAnalyticsEvents returns every event the block's collector holds, oldest first, each as
+// the JSON document the collector serves.
+func (g *Gateway) fetchRawAnalyticsEvents(ctx context.Context) ([]json.RawMessage, error) {
 	url, err := g.serviceURL(ctx, "analytics", "/test/events")
 	if err != nil {
 		return nil, err
@@ -2597,11 +2618,39 @@ func (g *Gateway) fetchAnalyticsEvents(ctx context.Context) ([]analyticsEvent, e
 	if !response.Succeeded() {
 		return nil, retry.Transient(fmt.Errorf("analytics events returned %s", response.Describe()))
 	}
-	var events []analyticsEvent
-	if err := json.Unmarshal(response.Body, &events); err != nil {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(response.Body, &raw); err != nil {
 		return nil, err
 	}
+	return raw, nil
+}
+
+func decodeAnalyticsEvents(raw []json.RawMessage) ([]analyticsEvent, error) {
+	events := make([]analyticsEvent, len(raw))
+	for i, document := range raw {
+		if err := json.Unmarshal(document, &events[i]); err != nil {
+			return nil, fmt.Errorf("decoding analytics event %d: %w", i, err)
+		}
+	}
 	return events, nil
+}
+
+// pathAnalyticsEvents returns the events of path, oldest first, without the ones the scenario has
+// set aside, together with the URI of every event the collector holds, newest first, for failure
+// messages.
+func (g *Gateway) pathAnalyticsEvents(ctx context.Context, path string) ([]analyticsEvent, []string, error) {
+	events, err := g.fetchAnalyticsEvents(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var observed []string
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Request.URI != "" {
+			observed = append(observed, events[i].Request.URI)
+		}
+	}
+	kept, err := afterSetAside(analyticsEventsForPath(events, path), setAsideAnalyticsCount(ctx, path), path)
+	return kept, observed, err
 }
 
 func (g *Gateway) latestAnalyticsEvent(ctx context.Context, path string) (*analyticsEvent, error) {
@@ -2613,28 +2662,228 @@ func (g *Gateway) latestAnalyticsEvent(ctx context.Context, path string) (*analy
 	defer cancel()
 	last, err := retry.Until(pollCtx, retry.Options{Interval: time.Second},
 		func(ctx context.Context) (*analyticsEvent, error) {
-			events, err := g.fetchAnalyticsEvents(ctx)
+			events, seen, err := g.pathAnalyticsEvents(ctx, path)
 			if err != nil {
 				return nil, err
 			}
-			for i := len(events) - 1; i >= 0; i-- {
-				if events[i].Request.URI != "" {
-					observed = append(observed, events[i].Request.URI)
-				}
-				if accept(&events[i]) {
-					return &events[i], nil
-				}
+			observed = seen
+			if len(events) == 0 {
+				return nil, nil
 			}
-			return nil, nil
+			return &events[len(events)-1], nil
 		}, accept)
 	if err != nil {
 		return nil, fmt.Errorf("reading analytics event for path %q (observed URIs: %v): %w",
 			path, observed, err)
 	}
 	if last == nil {
+		if setAside := setAsideAnalyticsCount(ctx, path); setAside > 0 {
+			return nil, fmt.Errorf("no analytics event found for request path %q after the %d set aside (observed URIs: %v)",
+				path, setAside, observed)
+		}
 		return nil, fmt.Errorf("no analytics event found for request path %q (observed URIs: %v)", path, observed)
 	}
 	return last, nil
+}
+
+// analyticsPathKey is the form of a request path that the events set aside are recorded under.
+// It ignores what analyticsEventMatchesPath ignores: the query string and a trailing slash.
+func analyticsPathKey(path string) string {
+	path, _, _ = strings.Cut(strings.TrimSpace(path), "?")
+	return strings.TrimRight(path, "/")
+}
+
+// setAsideAnalyticsCount returns how many events of path, oldest first, this scenario has set aside.
+func setAsideAnalyticsCount(ctx context.Context, path string) int {
+	value, ok := tcontext.Get(ctx, keyAnalyticsSetAside)
+	if !ok {
+		return 0
+	}
+	counts, _ := value.(map[string]int)
+	return counts[analyticsPathKey(path)]
+}
+
+// afterSetAside drops the first setAside events of path, which the scenario has set aside. events
+// are the path's events oldest first, in the order the collector received them. The collector
+// keeps a bounded number of events and drops the oldest first, so it can hold fewer events of the
+// path than were set aside. The events after the set-aside point can then no longer be told apart,
+// and this fails instead of returning the wrong ones.
+func afterSetAside[T any](events []T, setAside int, path string) ([]T, error) {
+	if setAside <= 0 {
+		return events, nil
+	}
+	if len(events) < setAside {
+		return nil, fmt.Errorf("the analytics collector holds %d events for path %q, fewer than the %d set aside: "+
+			"it has dropped older events, so the events after the set-aside point cannot be told apart",
+			len(events), path, setAside)
+	}
+	return events[setAside:], nil
+}
+
+// settleAnalyticsPathCount waits until the number of events the collector holds for path stops
+// changing for the quiet window, and returns that number. Only the path's own events count, so
+// other runners' traffic in the same block cannot keep it from settling.
+func (g *Gateway) settleAnalyticsPathCount(ctx context.Context, path string) (int, error) {
+	quiet := analyticsQuietWindow
+	if isMTLSScenario(ctx) {
+		quiet = mtlsAnalyticsQuietWindow
+	}
+	settled, err := retry.SettledCount(ctx, retry.Options{Timeout: 12 * time.Second}, quiet,
+		func(ctx context.Context) (int, error) {
+			events, err := g.fetchAnalyticsEvents(ctx)
+			if err != nil {
+				return 0, err
+			}
+			return len(analyticsEventsForPath(events, path)), nil
+		})
+	if err != nil {
+		return 0, fmt.Errorf("waiting for the analytics events for path %q to settle: %w", path, err)
+	}
+	if !settled.Quiet {
+		return 0, fmt.Errorf("the analytics events for path %q did not settle: last observed %d after %d sample(s)",
+			path, settled.Value, settled.Samples)
+	}
+	return settled.Value, nil
+}
+
+// setAsideAnalyticsEvents waits for the events of path to stop arriving, then sets every one of
+// them aside: the path-scoped analytics reads of the rest of the scenario see only later events.
+// It takes the place of resetting the collector between two phases of traffic on one path, which
+// would also delete the events of every other runner in the block. Use it after the scenario has
+// read an event of the latest request: a quiet window alone can pass before a slow event arrives.
+func (g *Gateway) setAsideAnalyticsEvents(ctx context.Context, path string) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	return g.settleAndSetAside(ctx, resolved)
+}
+
+// setAsideAnalyticsEventsAfterStatus is setAsideAnalyticsEvents for traffic whose events may not
+// have arrived yet, such as the requests that waited for an API to deploy. It first waits for an
+// event of path with the given response status, among the events not already set aside. The
+// requests before that one were answered earlier, so their events are normally published earlier.
+// The quiet window that follows covers the rest.
+func (g *Gateway) setAsideAnalyticsEventsAfterStatus(ctx context.Context, path string, status int) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	if err := g.awaitAnalyticsEventWithStatus(ctx, resolved, status); err != nil {
+		return err
+	}
+	return g.settleAndSetAside(ctx, resolved)
+}
+
+// awaitAnalyticsEventWithStatus waits until the events of path not set aside include one with the
+// given response status.
+func (g *Gateway) awaitAnalyticsEventWithStatus(ctx context.Context, path string, status int) error {
+	hasStatus := func(events []analyticsEvent) bool {
+		for i := range events {
+			if events[i].Response.Status == status {
+				return true
+			}
+		}
+		return false
+	}
+	var observed []string
+	last, err := retry.Until(ctx, retry.Options{Timeout: 30 * time.Second, Interval: 500 * time.Millisecond},
+		func(ctx context.Context) ([]analyticsEvent, error) {
+			events, seen, err := g.pathAnalyticsEvents(ctx, path)
+			observed = seen
+			return events, err
+		}, hasStatus)
+	if err != nil {
+		return fmt.Errorf("waiting for an analytics event for path %q with response status %d: %w", path, status, err)
+	}
+	if !hasStatus(last) {
+		statuses := make([]int, len(last))
+		for i := range last {
+			statuses[i] = last[i].Response.Status
+		}
+		return fmt.Errorf("no analytics event for path %q has response status %d: the path's events have %v "+
+			"(observed URIs: %v)", path, status, statuses, observed)
+	}
+	return nil
+}
+
+// settleAndSetAside waits for the events of path to settle and sets every one of them aside.
+func (g *Gateway) settleAndSetAside(ctx context.Context, resolved string) error {
+	count, err := g.settleAnalyticsPathCount(ctx, resolved)
+	if err != nil {
+		return err
+	}
+	counts := map[string]int{}
+	if value, ok := tcontext.Get(ctx, keyAnalyticsSetAside); ok {
+		if existing, ok := value.(map[string]int); ok {
+			for key, n := range existing {
+				counts[key] = n
+			}
+		}
+	}
+	counts[analyticsPathKey(resolved)] = count
+	return tcontext.Set(ctx, keyAnalyticsSetAside, counts)
+}
+
+// analyticsEventsText searches the published events of path, as the collector serves them, for
+// text. It waits for the path's events to settle first, so a late event cannot arrive after the
+// search, and skips the events the scenario has set aside.
+func (g *Gateway) analyticsEventsText(ctx context.Context, path, mode, text string) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	text, err = stepscommon.Expand(ctx, text)
+	if err != nil {
+		return err
+	}
+	if _, err := g.settleAnalyticsPathCount(ctx, resolved); err != nil {
+		return err
+	}
+	raw, err := g.fetchRawAnalyticsEvents(ctx)
+	if err != nil {
+		return err
+	}
+	events, err := decodeAnalyticsEvents(raw)
+	if err != nil {
+		return err
+	}
+	var documents []json.RawMessage
+	for i, event := range events {
+		if analyticsEventMatchesPath(event.Request.URI, resolved) {
+			documents = append(documents, raw[i])
+		}
+	}
+	documents, err = afterSetAside(documents, setAsideAnalyticsCount(ctx, resolved), resolved)
+	if err != nil {
+		return err
+	}
+	return judgeAnalyticsEventsText(documents, resolved, mode == "contain", text)
+}
+
+// judgeAnalyticsEventsText checks the events of path for text. Both modes need at least one event:
+// a search of no events would pass "not contain" without having looked at anything.
+func judgeAnalyticsEventsText(documents []json.RawMessage, path string, wantPresent bool, text string) error {
+	if text == "" {
+		return fmt.Errorf("the text to search the analytics events for path %q for is empty", path)
+	}
+	if len(documents) == 0 {
+		return fmt.Errorf("no analytics events for path %q to search for %q", path, text)
+	}
+	found := -1
+	for i, document := range documents {
+		if strings.Contains(string(document), text) {
+			found = i
+			break
+		}
+	}
+	switch {
+	case wantPresent && found < 0:
+		return fmt.Errorf("none of the %d analytics events for path %q contains %q", len(documents), path, text)
+	case !wantPresent && found >= 0:
+		return fmt.Errorf("analytics event %d of the %d for path %q contains %q", found+1, len(documents), path, text)
+	}
+	return nil
 }
 
 type perRequestAnalyticsHeader struct {
@@ -2662,13 +2911,16 @@ func (g *Gateway) analyticsPerRequestHeaders(
 	if err != nil {
 		return err
 	}
-	accept := func(events []analyticsEvent) bool { return len(analyticsEventsForPath(events, path)) >= n }
+	accept := func(events []analyticsEvent) bool { return len(events) >= n }
 	events, err := retry.Until(ctx, retry.Options{Timeout: 30 * time.Second, Interval: time.Second},
-		g.fetchAnalyticsEvents, accept)
+		func(ctx context.Context) ([]analyticsEvent, error) {
+			events, _, err := g.pathAnalyticsEvents(ctx, path)
+			return events, err
+		}, accept)
 	if err != nil {
 		return fmt.Errorf("reading analytics events for path %q: %w", path, err)
 	}
-	return verifyPerRequestAnalyticsEvents(analyticsEventsForPath(events, path), n, keyHeader, keyPrefix, expectations)
+	return verifyPerRequestAnalyticsEvents(events, n, keyHeader, keyPrefix, expectations)
 }
 
 func perRequestAnalyticsHeaders(ctx context.Context, table *godog.Table) ([]perRequestAnalyticsHeader, error) {
@@ -2949,11 +3201,8 @@ func (g *Gateway) awaitAnalyticsEvent(ctx context.Context, path string, check fu
 	}
 	return untilEventSatisfies(ctx, resolved,
 		func(ctx context.Context) ([]analyticsEvent, error) {
-			events, err := g.fetchAnalyticsEvents(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return analyticsEventsForPath(events, resolved), nil
+			events, _, err := g.pathAnalyticsEvents(ctx, resolved)
+			return events, err
 		}, check)
 }
 
