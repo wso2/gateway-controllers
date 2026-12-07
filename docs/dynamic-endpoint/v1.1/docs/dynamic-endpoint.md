@@ -101,7 +101,7 @@ Content-Type: application/json
 {"error":"Service Unavailable","message":"The request could not be processed."}
 ```
 
-The gateway records it as fault `960006` (no Backend available). The response doesn't say why: whether the request had no value, named an unknown Backend, named one the API doesn't allow, or carried an invalid key. A caller can't use it to learn which Backends exist, or that a request value chooses the backend at all. The reason is in the gateway's debug log.
+The gateway records it as fault `960006` (no Backend available). The response doesn't say why: whether the request had no value, named an unknown Backend, named one the API doesn't allow, or carried an invalid key or one whose host the network access control refuses. A caller can't use it to learn which Backends exist, or that a request value chooses the backend at all. The reason is in the gateway's debug log.
 
 ### Templated Backends
 
@@ -110,6 +110,7 @@ A templated Backend has a single endpoint whose host contains a placeholder, for
 - **Key handling.** A request routed to a templated Backend gets `503` when the key expression yields no value, a value that isn't a string, or a value that isn't one DNS label. A templated Backend chosen by `backendExpression` on a policy without `backendKeyExpression` gets the same `503`. `onNoMatch` doesn't apply: the Backend was found and allowed, only its key is wrong. With `targetUpstream`, an upstream definition of the API with the same name still takes precedence and needs no key: the policy can't see the API's upstream definitions, so the policy engine applies the `503` only when it routes the request to the templated Backend. The key is never logged.
 - **Who chooses the key.** A key read from a header is chosen by the caller, who can pick any host the template allows. When the hosts must be kept apart per caller, read the key from an authenticated value, such as a claim after `jwt-auth` or the subscription plan after `subscription-validation`, that the token issuer or the plan sets to a host the caller is authorized to use. Authentication alone doesn't authorize the caller for a host.
 - **Restricting keys.** CEL can limit which keys a caller may use, for example `request.Headers["env"][0].matches("^(dev|qa|prod)$") ? request.Headers["env"][0] : ""`. A request with any other value then yields no key and gets `503`.
+- **Hosts the gateway refuses by name.** When the gateway's network access control restricts hostnames, a key that expands the host to a name it refuses gets `503` before any DNS lookup. For a Backend chosen by `backendExpression`, the policy checks the host itself, exactly as the policy engine does, and answers with the response in [Error response](#error-response), whatever `onNoMatch` says. With `targetUpstream`, the policy engine refuses the host when it routes the request (engine fault `905008`).
 - **Hosts that don't exist.** The gateway resolves the expanded host for each request. A host that doesn't resolve, or that resolves only to addresses the gateway's network access control refuses, gets `503`.
 - **Host header.** The request reaches the backend with the expanded host as its `Host` header, which can include the port. A `Host` rewrite by another policy doesn't apply to a templated Backend.
 
