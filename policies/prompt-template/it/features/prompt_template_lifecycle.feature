@@ -154,9 +154,9 @@ Feature: Prompt template lifecycle and load
 
   # PT54: 50 requests are sent concurrently, alternating between two templates, each with its own
   # value ("User<i>" or the number <i>). Each reply must show its own reference resolved with its
-  # own value. The expected text includes the field name and both quotes, so request 1's text
-  # cannot match request 11's reply, and an unresolved reference does not match either. This works
-  # because the echo service writes "json" as compact JSON, with no spaces.
+  # own value. The expected text ends with the period, so request 1's text cannot match request
+  # 11's reply, and an unresolved reference matches neither. It starts with "prompt":", which only
+  # the parsed "json" field holds, because the echo service writes it as compact JSON.
   Scenario: Resolve each of many concurrent requests with its own template and values
     Given I generate a unique value from "pt-concurrent" and store it as "apiName"
     And I generate a unique API version from "pt-concurrent" and store it as "apiVersion"

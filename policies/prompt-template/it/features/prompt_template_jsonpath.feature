@@ -25,7 +25,8 @@ Feature: Prompt template jsonPath mode
   # When the jsonPath parameter is set, the policy reads the body as JSON, resolves references in
   # the one string field the path points at, and writes the whole body back as JSON. References in
   # any other field are not touched. Writing the body back can change the order of its keys, so
-  # most scenarios here check fields one by one rather than comparing the whole forwarded body.
+  # the scenarios where the body is rewritten check fields one by one rather than comparing the
+  # whole forwarded body.
   #
   # The scenarios where the request succeeds use the testbench echo service
   # (http://testbench:3002), which replies with the request it received: "data" holds the body

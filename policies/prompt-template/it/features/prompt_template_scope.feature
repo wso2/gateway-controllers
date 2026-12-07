@@ -33,10 +33,9 @@ Feature: Prompt template bodies and scope
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  # PT51: A request with an empty body is forwarded as it is, without an error (the prompt
-  # decorator, by contrast, rejects one). The backend must receive an empty body: "data" is empty
-  # and there is no parsed "json". A request with a reference is sent first, to show the policy
-  # runs on this route.
+  # PT51: A request with an empty body is forwarded as it is, without an error. The backend must
+  # receive an empty body: "data" is empty and there is no parsed "json". A request with a
+  # reference is sent first, to show the policy runs on this route.
   Scenario: Forward an empty body without an error
     Given I generate a unique value from "pt-empty" and store it as "apiName"
     And I generate a unique API version from "pt-empty" and store it as "apiVersion"
