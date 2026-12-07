@@ -54,3 +54,6 @@ blocks:
       - name: sentence-count-guardrail-validation
         features:
           - features/sentence_count_guardrail_validation.feature
+      - name: sentence-count-guardrail-streaming
+        features:
+          - features/sentence_count_guardrail_streaming.feature
