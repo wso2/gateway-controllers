@@ -54,7 +54,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"promptTokenLimits":[{"count":10,"duration":"1m"}],"totalTokenLimits":[{"count":20,"duration":"1m"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -105,7 +109,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"promptTokenLimits":[{"count":5,"duration":"1m"}],"completionTokenLimits":[{"count":10,"duration":"1m"}],"totalTokenLimits":[{"count":15,"duration":"1m"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -150,7 +158,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"request-rewrite","version":"v1","paths":[{"path":"/chat/completions","methods":["POST","GET"],"params":{"pathRewrite":{"type":"ReplaceFullPath","replaceFullPath":"/gzip"}}}]},{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":2,"duration":"1m"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions?model=gpt-4&total_tokens=0" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {}
+      """
 
     When I set header "Content-Type" to "application/json"
     And I set header "Accept-Encoding" to "gzip"
@@ -205,7 +217,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":100,"duration":"1h"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -257,7 +273,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":5,"duration":"1h"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContextA}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContextA}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
@@ -270,7 +290,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":5,"duration":"1h"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContextB}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContextB}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContextA}/chat/completions" with body:
       """
@@ -329,7 +353,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"promptTokenLimits":[{"count":10,"duration":"1m"}],"completionTokenLimits":[{"count":20,"duration":"1m"}],"totalTokenLimits":[{"count":25,"duration":"1m"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -384,7 +412,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":5,"duration":"10s"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -433,7 +465,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":10,"duration":"1h"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -490,7 +526,12 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":10,"duration":"1h"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I set header "X-Token-Cost" to "0"
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"model":"gpt-4"}
+      """
 
     When I set header "Content-Type" to "application/json"
     And I set header "X-Token-Cost" to "6"
@@ -538,7 +579,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":5,"duration":"1h"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -622,7 +667,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":5,"duration":"1h"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContextAlpha}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContextAlpha}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
@@ -635,7 +684,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":5,"duration":"1h"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContextBeta}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContextBeta}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContextAlpha}/chat/completions" with body:
       """
@@ -690,7 +743,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"promptTokenLimits":[],"completionTokenLimits":[],"totalTokenLimits":[{"count":5,"duration":"1m"}]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -734,7 +791,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"promptTokenLimits":[{"count":5,"duration":"1m"}],"completionTokenLimits":[],"totalTokenLimits":[]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -778,7 +839,11 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"promptTokenLimits":[],"completionTokenLimits":[{"count":5,"duration":"1m"}],"totalTokenLimits":[]}}]}] |
     Then the response status code should be 201
-    And I send a "GET" request to "${CTX:providerContext}/chat/completions" until status 200
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
 
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
