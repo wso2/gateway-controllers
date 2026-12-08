@@ -16,7 +16,7 @@
 # under the License.
 # --------------------------------------------------------------------
 
-.PHONY: generate-catalog validate-catalog it-coverage coverage-summary generate-codecov-config validate-codecov-config itit-unit it-standards it-scaffold it-framework-pin it-workspace
+.PHONY: generate-catalog validate-catalog it-coverage coverage-summary generate-codecov-config validate-codecov-config itit-unit it-standards it-scaffold it-framework-pin it-workspace it-testbench
 
 generate-catalog: ## Generate docs/README.md policy catalog from metadata.json files
 	python3 scripts/generate-policy-catalog.py
@@ -62,6 +62,11 @@ validate-codecov-config: ## Verify codecov.yml lists every policy (used in CI)
 # workspace file tests/it/it.work joins them: it-workspace generates it from the suite folders, the
 # targets below depend on that and select the file through GOWORK, and it is not committed. It is not
 # named go.work, so a go command run in a policy's own module is left alone.
+# Every block also boots the testbench, the container of mock services, built from api-platform's
+# source rather than pulled (see scripts/it/testbench-image.py). make it uses the image named by
+# APIP_IT_IMAGE_TESTBENCH, and builds one from api-platform main when that is unset, reusing an image
+# of the same testbench already on the machine. API_PLATFORM_DIR, an api-platform checkout, builds
+# the testbench of that checkout instead, uncommitted changes included.
 GATEWAY_VERSION ?= 1.2.0
 ifeq ($(strip $(BLOCK_PARALLEL)),)
 override BLOCK_PARALLEL := 12
@@ -79,7 +84,12 @@ it it-unit it-standards: it-workspace
 it: ## Build the gateway once, then run the integration suites of the selected policies against it
 	@test -n "$(IT_POLICIES)" || { echo "no policy has an integration suite"; exit 2; }
 	@test "$(BLOCK_PARALLEL)" -ge 1 2>/dev/null || { echo "BLOCK_PARALLEL must be a whole number of at least 1"; exit 2; }
-	@envfile=$$(mktemp); \
+	@if [ -z "$$APIP_IT_IMAGE_TESTBENCH" ]; then \
+		APIP_IT_IMAGE_TESTBENCH=$$(python3 scripts/it/testbench-image.py local) || exit 1; \
+		export APIP_IT_IMAGE_TESTBENCH; \
+	fi; \
+	echo "testbench image: $$APIP_IT_IMAGE_TESTBENCH"; \
+	envfile=$$(mktemp); \
 	(cd tests/it && go run ./cmd/build-gateway -policies-dir ../../policies -version $(GATEWAY_VERSION) \
 		$(if $(GATEWAY_HOST),-host $(GATEWAY_HOST)) $(if $(GATEWAY_POLICIES),-policies "$(GATEWAY_POLICIES)") \
 		$(if $(IT_COVERAGE_DIR),-coverage) -env-file "$$envfile") || { rm -f "$$envfile"; exit 1; }; \
@@ -94,6 +104,9 @@ it-unit: ## Run the unit tests of the shared steps and of the selected policies'
 	@for policy in $(IT_POLICIES); do \
 		(cd policies/$$policy/it && go test ./steps/... -count=1) || exit 1; \
 	done
+
+it-testbench: ## Build the testbench image from api-platform (or API_PLATFORM_DIR) and print its name
+	@python3 scripts/it/testbench-image.py local
 
 it-workspace: ## Generate tests/it/it.work, the Go workspace of tests/it and every policy's suite module
 	python3 scripts/it/generate-workspace.py
