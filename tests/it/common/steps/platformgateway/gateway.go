@@ -20,6 +20,7 @@
 package platformgateway
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -267,8 +268,9 @@ const (
 	// What this scenario expects the config dump to show: handle -> should-be-present.
 	// A deploy sets true, a delete sets false. Both are waits — see awaitDumpConsistent.
 	keyDumpExpectations = "dumpExpectations"
-	// How many analytics events of each request path, oldest first, this scenario has set
-	// aside: path key -> count. The path-scoped analytics reads skip them.
+	// The analytics events of each request path this scenario has set aside, oldest first, as the
+	// collector serves them: path key -> compact JSON documents. The path-scoped analytics reads
+	// skip them.
 	keyAnalyticsSetAside = "analyticsSetAside"
 )
 
@@ -2639,7 +2641,11 @@ func decodeAnalyticsEvents(raw []json.RawMessage) ([]analyticsEvent, error) {
 // set aside, together with the URI of every event the collector holds, newest first, for failure
 // messages.
 func (g *Gateway) pathAnalyticsEvents(ctx context.Context, path string) ([]analyticsEvent, []string, error) {
-	events, err := g.fetchAnalyticsEvents(ctx)
+	raw, err := g.fetchRawAnalyticsEvents(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	events, err := decodeAnalyticsEvents(raw)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2649,8 +2655,26 @@ func (g *Gateway) pathAnalyticsEvents(ctx context.Context, path string) ([]analy
 			observed = append(observed, events[i].Request.URI)
 		}
 	}
-	kept, err := afterSetAside(analyticsEventsForPath(events, path), setAsideAnalyticsCount(ctx, path), path)
-	return kept, observed, err
+	documents, matched := pathDocuments(raw, events, path)
+	skip, err := setAsideSkip(documents, setAsideAnalyticsDocuments(ctx, path), path)
+	if err != nil {
+		return nil, observed, err
+	}
+	return matched[skip:], observed, nil
+}
+
+// pathDocuments returns the events of path, oldest first, both as the documents the collector
+// serves and decoded.
+func pathDocuments(raw []json.RawMessage, events []analyticsEvent, path string) ([]json.RawMessage, []analyticsEvent) {
+	var documents []json.RawMessage
+	var matched []analyticsEvent
+	for i := range events {
+		if analyticsEventMatchesPath(events[i].Request.URI, path) {
+			documents = append(documents, raw[i])
+			matched = append(matched, events[i])
+		}
+	}
+	return documents, matched
 }
 
 func (g *Gateway) latestAnalyticsEvent(ctx context.Context, path string) (*analyticsEvent, error) {
@@ -2693,31 +2717,53 @@ func analyticsPathKey(path string) string {
 	return strings.TrimRight(path, "/")
 }
 
-// setAsideAnalyticsCount returns how many events of path, oldest first, this scenario has set aside.
-func setAsideAnalyticsCount(ctx context.Context, path string) int {
+// setAsideAnalyticsDocuments returns the events of path this scenario has set aside, oldest first.
+func setAsideAnalyticsDocuments(ctx context.Context, path string) []string {
 	value, ok := tcontext.Get(ctx, keyAnalyticsSetAside)
 	if !ok {
-		return 0
+		return nil
 	}
-	counts, _ := value.(map[string]int)
-	return counts[analyticsPathKey(path)]
+	documents, _ := value.(map[string][]string)
+	return documents[analyticsPathKey(path)]
 }
 
-// afterSetAside drops the first setAside events of path, which the scenario has set aside. events
-// are the path's events oldest first, in the order the collector received them. The collector
-// keeps a bounded number of events and drops the oldest first, so it can hold fewer events of the
-// path than were set aside. The events after the set-aside point can then no longer be told apart,
-// and this fails instead of returning the wrong ones.
-func afterSetAside[T any](events []T, setAside int, path string) ([]T, error) {
-	if setAside <= 0 {
-		return events, nil
+// setAsideAnalyticsCount returns how many events of path this scenario has set aside.
+func setAsideAnalyticsCount(ctx context.Context, path string) int {
+	return len(setAsideAnalyticsDocuments(ctx, path))
+}
+
+// compactDocument is the form an event is set aside in, so a document compares equal however the
+// collector spaced it.
+func compactDocument(document json.RawMessage) string {
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, document); err != nil {
+		return string(document)
 	}
-	if len(events) < setAside {
-		return nil, fmt.Errorf("the analytics collector holds %d events for path %q, fewer than the %d set aside: "+
+	return compacted.String()
+}
+
+// setAsideSkip returns how many of the path's events, oldest first, the scenario has set aside.
+// documents are the path's events as the collector now holds them. The collector keeps a bounded
+// number of events and drops the oldest first. Every event set aside must still lead the path's
+// events, or the events after the set-aside point can no longer be told apart. This fails then,
+// instead of skipping the wrong events, also when newer events of the path have taken their place.
+func setAsideSkip(documents []json.RawMessage, setAside []string, path string) (int, error) {
+	if len(setAside) == 0 {
+		return 0, nil
+	}
+	if len(documents) < len(setAside) {
+		return 0, fmt.Errorf("the analytics collector holds %d events for path %q, fewer than the %d set aside: "+
 			"it has dropped older events, so the events after the set-aside point cannot be told apart",
-			len(events), path, setAside)
+			len(documents), path, len(setAside))
 	}
-	return events[setAside:], nil
+	for i, want := range setAside {
+		if compactDocument(documents[i]) != want {
+			return 0, fmt.Errorf("event %d of the %d set aside for path %q is no longer the collector's event %d "+
+				"of the path: it has dropped older events, so the events after the set-aside point cannot be "+
+				"told apart", i+1, len(setAside), path, i+1)
+		}
+	}
+	return len(setAside), nil
 }
 
 // settleAnalyticsPathCount waits until the number of events the collector holds for path stops
@@ -2809,20 +2855,36 @@ func (g *Gateway) awaitAnalyticsEventWithStatus(ctx context.Context, path string
 
 // settleAndSetAside waits for the events of path to settle and sets every one of them aside.
 func (g *Gateway) settleAndSetAside(ctx context.Context, resolved string) error {
-	count, err := g.settleAnalyticsPathCount(ctx, resolved)
+	if _, err := g.settleAnalyticsPathCount(ctx, resolved); err != nil {
+		return err
+	}
+	raw, err := g.fetchRawAnalyticsEvents(ctx)
 	if err != nil {
 		return err
 	}
-	counts := map[string]int{}
+	events, err := decodeAnalyticsEvents(raw)
+	if err != nil {
+		return err
+	}
+	documents, _ := pathDocuments(raw, events, resolved)
+	// The events set aside before must still lead the path's events.
+	if _, err := setAsideSkip(documents, setAsideAnalyticsDocuments(ctx, resolved), resolved); err != nil {
+		return err
+	}
+	setAside := make([]string, len(documents))
+	for i, document := range documents {
+		setAside[i] = compactDocument(document)
+	}
+	records := map[string][]string{}
 	if value, ok := tcontext.Get(ctx, keyAnalyticsSetAside); ok {
-		if existing, ok := value.(map[string]int); ok {
-			for key, n := range existing {
-				counts[key] = n
+		if existing, ok := value.(map[string][]string); ok {
+			for key, recorded := range existing {
+				records[key] = recorded
 			}
 		}
 	}
-	counts[analyticsPathKey(resolved)] = count
-	return tcontext.Set(ctx, keyAnalyticsSetAside, counts)
+	records[analyticsPathKey(resolved)] = setAside
+	return tcontext.Set(ctx, keyAnalyticsSetAside, records)
 }
 
 // analyticsEventsText searches the published events of path, as the collector serves them, for
@@ -2848,17 +2910,12 @@ func (g *Gateway) analyticsEventsText(ctx context.Context, path, mode, text stri
 	if err != nil {
 		return err
 	}
-	var documents []json.RawMessage
-	for i, event := range events {
-		if analyticsEventMatchesPath(event.Request.URI, resolved) {
-			documents = append(documents, raw[i])
-		}
-	}
-	documents, err = afterSetAside(documents, setAsideAnalyticsCount(ctx, resolved), resolved)
+	documents, _ := pathDocuments(raw, events, resolved)
+	skip, err := setAsideSkip(documents, setAsideAnalyticsDocuments(ctx, resolved), resolved)
 	if err != nil {
 		return err
 	}
-	return judgeAnalyticsEventsText(documents, resolved, mode == "contain", text)
+	return judgeAnalyticsEventsText(documents[skip:], resolved, mode == "contain", text)
 }
 
 // judgeAnalyticsEventsText checks the events of path for text. Both modes need at least one event:

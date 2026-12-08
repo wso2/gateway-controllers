@@ -1058,30 +1058,47 @@ func TestSetAsideAnalyticsCountReadsTheScenarioRecord(t *testing.T) {
 		tcontext.NewLocal("runner"))
 	require.Zero(t, setAsideAnalyticsCount(ctx, "/a/v1/p"))
 
-	require.NoError(t, tcontext.Set(ctx, keyAnalyticsSetAside, map[string]int{"/a/v1/p": 2}))
+	require.NoError(t, tcontext.Set(ctx, keyAnalyticsSetAside, map[string][]string{"/a/v1/p": {`{"a":1}`, `{"a":2}`}}))
 	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+	require.Equal(t, []string{`{"a":1}`, `{"a":2}`}, setAsideAnalyticsDocuments(ctx, "/a/v1/p"))
 	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p/?x=1"))
 	require.Zero(t, setAsideAnalyticsCount(ctx, "/a/v1/other"))
 }
 
-func TestAfterSetAsideDropsTheEventsSetAside(t *testing.T) {
-	events := []string{"first", "second", "third"}
+func TestSetAsideSkipSkipsOnlyTheEventsSetAside(t *testing.T) {
+	doc := func(marker string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"request": {"uri": "/p", "headers": {"X-Marker": [%q]}}}`, marker))
+	}
+	documents := []json.RawMessage{doc("first"), doc("second"), doc("third")}
+	setAside := func(docs ...json.RawMessage) []string {
+		recorded := make([]string, len(docs))
+		for i, d := range docs {
+			recorded[i] = compactDocument(d)
+		}
+		return recorded
+	}
 
-	kept, err := afterSetAside(events, 0, "/p")
+	skip, err := setAsideSkip(documents, nil, "/p")
 	require.NoError(t, err)
-	require.Equal(t, events, kept)
+	require.Zero(t, skip)
 
-	kept, err = afterSetAside(events, 2, "/p")
+	skip, err = setAsideSkip(documents, setAside(doc("first"), doc("second")), "/p")
 	require.NoError(t, err)
-	require.Equal(t, []string{"third"}, kept)
+	require.Equal(t, 2, skip)
 
-	kept, err = afterSetAside(events, 3, "/p")
+	skip, err = setAsideSkip(documents, setAside(documents...), "/p")
 	require.NoError(t, err)
-	require.Empty(t, kept)
+	require.Equal(t, 3, skip)
 
 	// The collector dropped older events: what follows the set-aside point is unknown.
-	_, err = afterSetAside(events, 4, "/p")
+	_, err = setAsideSkip(documents, setAside(doc("zero"), doc("first"), doc("second"), doc("third")), "/p")
 	require.ErrorContains(t, err, `holds 3 events for path "/p", fewer than the 4 set aside`)
+
+	// The collector dropped "first", and a newer event of the path took its place. The path still
+	// holds as many events as were set aside, but "second" now leads.
+	replaced := []json.RawMessage{doc("second"), doc("third"), doc("fourth")}
+	_, err = setAsideSkip(replaced, setAside(doc("first"), doc("second")), "/p")
+	require.ErrorContains(t, err, `event 1 of the 2 set aside for path "/p" is no longer the collector's event 1`)
 }
 
 func TestJudgeAnalyticsEventsText(t *testing.T) {
@@ -1119,14 +1136,10 @@ func TestJudgeAnalyticsEventsText(t *testing.T) {
 
 // The steps reach the block's partition of the collector, read only the path's own events after
 // the ones set aside, and search the documents the collector served.
-func TestSetAsideAnalyticsEventsHidesTheEarlierEventsOfThePath(t *testing.T) {
-	event := func(uri, marker string) string {
-		return fmt.Sprintf(`{"request":{"uri":%q,"headers":{"X-Marker":[%q]}},"response":{"status":200}}`, uri, marker)
-	}
-	var served atomic.Value
-	served.Store("[" + event("/a/v1/p", "before-1") + "," + event("/other", "other") + "," +
-		event("/a/v1/p", "before-2") + "]")
-
+// fakeAnalyticsCollectorGateway returns a Gateway whose block's analytics collector serves the
+// events JSON held in served, and a scenario context for it.
+func fakeAnalyticsCollectorGateway(t *testing.T, served *atomic.Value) (*Gateway, context.Context) {
+	t.Helper()
 	block := &topology.ResolvedBlock{Name: "analytics-header-filter/sqlite"}
 	key := block.PartitionKey()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1152,6 +1165,18 @@ func TestSetAsideAnalyticsEventsHidesTheEarlierEventsOfThePath(t *testing.T) {
 	}
 	ctx := tcontext.WithLocal(tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
 		tcontext.NewLocal("runner"))
+	return gateway, ctx
+}
+
+func TestSetAsideAnalyticsEventsHidesTheEarlierEventsOfThePath(t *testing.T) {
+	event := func(uri, marker string) string {
+		return fmt.Sprintf(`{"request":{"uri":%q,"headers":{"X-Marker":[%q]}},"response":{"status":200}}`, uri, marker)
+	}
+	var served atomic.Value
+	served.Store("[" + event("/a/v1/p", "before-1") + "," + event("/other", "other") + "," +
+		event("/a/v1/p", "before-2") + "]")
+
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
 
 	require.NoError(t, gateway.setAsideAnalyticsEvents(ctx, "/a/v1/p"))
 	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p"))
@@ -1160,7 +1185,7 @@ func TestSetAsideAnalyticsEventsHidesTheEarlierEventsOfThePath(t *testing.T) {
 	// set aside. The deadline only ends the wait.
 	waiting, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	_, err = gateway.latestAnalyticsEvent(waiting, "/a/v1/p")
+	_, err := gateway.latestAnalyticsEvent(waiting, "/a/v1/p")
 	require.ErrorContains(t, err, `reading analytics event for path "/a/v1/p"`)
 
 	served.Store("[" + event("/a/v1/p", "before-1") + "," + event("/other", "other") + "," +
@@ -1187,31 +1212,7 @@ func TestSetAsideAnalyticsEventsAfterStatusWaitsForTheLateEvent(t *testing.T) {
 	var served atomic.Value
 	served.Store("[" + event("/other", "other", 200) + "]")
 
-	block := &topology.ResolvedBlock{Name: "analytics-header-filter/sqlite"}
-	key := block.PartitionKey()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/"+key+"/test/events" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, served.Load().(string))
-	}))
-	t.Cleanup(server.Close)
-
-	port := server.Listener.Addr().(*net.TCPAddr).Port
-	instance, err := components.NewInstance(testbenchcatalog.Testbench(), 0, 1, "127.0.0.1",
-		map[int]int{analyticsservice.Port: port})
-	require.NoError(t, err)
-	instances := components.NewSet()
-	require.NoError(t, instances.Add(instance))
-	gateway := &Gateway{
-		topo:   &frameworkruntime.Topology{Instances: instances, Block: block},
-		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, time.Millisecond),
-		base:   stubBase{},
-	}
-	ctx := tcontext.WithLocal(tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
-		tcontext.NewLocal("runner"))
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
 
 	// The warm-up's events arrive more than a quiet window apart: a 404 while the API deploys, then
 	// the 200.
