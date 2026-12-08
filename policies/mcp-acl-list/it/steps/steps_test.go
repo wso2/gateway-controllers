@@ -44,7 +44,7 @@ type fakeBase struct {
 
 func (f fakeBase) GatewayURL(path string) (string, error)            { return f.url + path, nil }
 func (f fakeBase) ScenarioHeaders(context.Context) map[string]string { return f.headers }
-func (f fakeBase) RequestHost(context.Context) string               { return f.host }
+func (f fakeBase) RequestHost(context.Context) string                { return f.host }
 
 type addInput struct {
 	A float64 `json:"a"`
