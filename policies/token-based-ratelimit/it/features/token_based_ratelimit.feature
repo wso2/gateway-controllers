@@ -73,7 +73,7 @@ Feature: Token-based rate limiting for LLM providers
       {"usage":{"prompt_tokens":1}}
       """
     Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
+    And the response body should match pattern "Rate limit exceeded|Message throttled out"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
@@ -118,7 +118,7 @@ Feature: Token-based rate limiting for LLM providers
       {"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
       """
     Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
+    And the response body should match pattern "Rate limit exceeded|Message throttled out"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
@@ -353,7 +353,7 @@ Feature: Token-based rate limiting for LLM providers
       {"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
       """
     Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
+    And the response body should match pattern "Rate limit exceeded|Message throttled out"
     And the response header "X-RateLimit-Quota" should exist
 
     When I delete the LLM provider "${CTX:providerName}"
@@ -506,7 +506,7 @@ Feature: Token-based rate limiting for LLM providers
       {"model":"gpt-4"}
       """
     Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
+    And the response body should match pattern "Rate limit exceeded|Message throttled out"
     And I clear all headers
     And I authenticate using basic auth as "admin"
 

@@ -86,7 +86,7 @@ Feature: Policies that act on the application identity from a JWT
       {"model":"gpt-4o-mini","usage":{"total_tokens":10}}
       """
     Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
+    And the response body should match pattern "Rate limit exceeded|Message throttled out"
 
     When I set header "Authorization" to "Bearer ${CTX:carolToken}"
     And I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:

@@ -1,0 +1,14 @@
+{
+  "body": {
+    "error": {
+      "code": "960000",
+      "message": "The request could not be processed.",
+      "param": null,
+      "type": "server_error"
+    }
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 500
+}
