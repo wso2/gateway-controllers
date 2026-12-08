@@ -2969,11 +2969,20 @@ func (g *Gateway) analyticsPerRequestHeaders(
 		return err
 	}
 	accept := func(events []analyticsEvent) bool { return len(events) >= n }
-	events, err := retry.Until(ctx, retry.Options{Timeout: 30 * time.Second, Interval: time.Second},
+	_, err = retry.Until(ctx, retry.Options{Timeout: 30 * time.Second, Interval: time.Second},
 		func(ctx context.Context) ([]analyticsEvent, error) {
 			events, _, err := g.pathAnalyticsEvents(ctx, path)
 			return events, err
 		}, accept)
+	if err != nil {
+		return fmt.Errorf("reading analytics events for path %q: %w", path, err)
+	}
+	// An extra event, such as a duplicate, can arrive after the first n. Count once the path's
+	// events have stopped arriving.
+	if _, err := g.settleAnalyticsPathCount(ctx, path); err != nil {
+		return err
+	}
+	events, _, err := g.pathAnalyticsEvents(ctx, path)
 	if err != nil {
 		return fmt.Errorf("reading analytics events for path %q: %w", path, err)
 	}

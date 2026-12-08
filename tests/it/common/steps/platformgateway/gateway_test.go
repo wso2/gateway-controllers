@@ -1168,6 +1168,28 @@ func fakeAnalyticsCollectorGateway(t *testing.T, served *atomic.Value) (*Gateway
 	return gateway, ctx
 }
 
+// A duplicate event can arrive after the n the scenario expects. The step counts only once the
+// path's events have stopped arriving, so the duplicate fails it.
+func TestAnalyticsPerRequestHeadersCountsALateDuplicate(t *testing.T) {
+	event := func(i int) string {
+		return fmt.Sprintf(`{"request":{"uri":"/a/v1/p","headers":{"X-Correlation-Id":["run-%d"],"X-Data":["data-%d"]}},`+
+			`"response":{"status":200}}`, i, i)
+	}
+	var served atomic.Value
+	served.Store("[" + event(1) + "," + event(2) + "]")
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
+	table := analyticsTable(t, []string{"request", "x-data", "contain", "data"})
+
+	require.NoError(t, gateway.analyticsPerRequestHeaders(ctx, "/a/v1/p", 2, "X-Correlation-Id", "run", table))
+
+	go func() {
+		time.Sleep(time.Second)
+		served.Store("[" + event(1) + "," + event(2) + "," + event(2) + "]")
+	}()
+	require.ErrorContains(t, gateway.analyticsPerRequestHeaders(ctx, "/a/v1/p", 2, "X-Correlation-Id", "run", table),
+		"expected 2 analytics events, got 3")
+}
+
 func TestSetAsideAnalyticsEventsHidesTheEarlierEventsOfThePath(t *testing.T) {
 	event := func(uri, marker string) string {
 		return fmt.Sprintf(`{"request":{"uri":%q,"headers":{"X-Marker":[%q]}},"response":{"status":200}}`, uri, marker)
