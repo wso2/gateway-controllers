@@ -187,7 +187,7 @@ of its job, which the run page lists under "Annotations". Each failed scenario i
 scenario's line in its feature file. A scenario that fails in every database variant of its block
 (`sqlite`, `postgres`, `sqlserver`) is one annotation that names the blocks, so the variants do not
 use up the 10 annotations. A block or runner that failed without a failed scenario (it did
-not compile, boot or finish) gets one annotation with the lines of its output that say why. GitHub
+not compile, boot or finish, or whose suite could not list its blocks) gets one annotation with the lines of its output that say why. GitHub
 shows 10 error annotations a step, so past 10 distinct failures the first 9 are shown and the tenth names the others.
 The log is the source: godog's "Failed steps" section gives the scenario, step, error and feature line,
 and the `--- FAIL:` tree of go test gives the runner. To get them for a local run,

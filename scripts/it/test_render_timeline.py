@@ -293,6 +293,17 @@ class MachineChartTests(unittest.TestCase):
                    {"atMs": 100_000, "cpuPercent": 10, "memUsedMb": 2048, "memTotalMb": 8192}]
         self.assertEqual([(50, 1024), (10, 2048)], rt.chart_points(samples, 100_000))
 
+    def test_a_leading_window_without_a_sample_takes_the_first_one_that_has_a_sample(self):
+        samples = [{"atMs": 5100, "cpuPercent": 10, "memUsedMb": 1024, "memTotalMb": 8192},
+                   {"atMs": 10100, "cpuPercent": 30, "memUsedMb": 2048, "memTotalMb": 8192}]
+        self.assertEqual([(30, 2048), (30, 2048)], rt.chart_points(samples, 10_200))
+
+    def test_the_chart_axis_ends_where_the_run_ends(self):
+        samples = [{"atMs": 5000, "cpuPercent": 10, "memUsedMb": 1024, "memTotalMb": 8192},
+                   {"atMs": 10000, "cpuPercent": 20, "memUsedMb": 1024, "memTotalMb": 8192}]
+        charts = rt.machine_charts(report(samples=samples, wallMs=14_000))
+        self.assertIn('x-axis "minutes into the run" 0 --> 0.233', charts)
+
     def test_there_is_no_chart_without_two_samples(self):
         self.assertEqual("", rt.machine_charts(report(samples=SAMPLES[:1])))
         self.assertEqual("", rt.machine_charts(report()))

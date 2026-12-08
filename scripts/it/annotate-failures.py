@@ -44,6 +44,7 @@ RESULT = re.compile(r"^=== (?P<result>failed: .*?) in \d+s ===$")
 RESTART = "starting it again"
 CAUSE = re.compile(r"(?i)(panic:|fatal error|cannot build the suite|failed to boot|timed out|test timed out|cannot list the blocks)")
 BUILD_SUFFIX = " build"
+DISCOVERY = "cannot list the blocks"
 
 
 def split_jobs(text):
@@ -136,6 +137,25 @@ def build_output(jobs, policy):
     return [t.strip() for t in jobs.get(policy + BUILD_SUFFIX, []) if t.strip()][:5]
 
 
+def policy_of(job, jobs):
+    """Return the policy whose compilation output is logged for the block `job`, or "".
+
+    A block's job name is its own name when that begins with its policy's (or the policy's with `/` as `-`),
+    else the policy and the block, as `displayName` in run-suites spells it. The longest matching policy
+    wins, so `backend-jwt/v2/sqlite` belongs to `backend-jwt/v2`, not to `backend-jwt`.
+    """
+    best = ""
+    for name in jobs:
+        if not name.endswith(BUILD_SUFFIX):
+            continue
+        policy = name[:-len(BUILD_SUFFIX)]
+        flat = policy.replace("/", "-")
+        if (job == policy or job == flat or job.startswith((policy + "/", policy + "-", flat + "-"))) \
+                and len(policy) > len(best):
+            best = policy
+    return best
+
+
 def clip(text, limit):
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
@@ -144,14 +164,14 @@ def clip(text, limit):
 def match_detail(details, scenario):
     """Take from details the entry of the scenario that go test names `scenario`, or None.
 
-    go test adds `#01` to the name of a subtest that repeats one, and a scenario outline names its rows
-    after the scenario, so the name is also matched as a prefix.
+    godog and go test both name a scenario by its pickle name, which for an outline row already has the
+    example substituted, so only the `#01` that go test adds to a repeated subtest name is ignored. A
+    scenario without a record is left without one rather than given the record of a similarly named one.
     """
     wanted = re.sub(r"#\d+$", "", scenario)
-    for matcher in (lambda key: key == wanted, lambda key: wanted.startswith(key) or key.startswith(wanted)):
-        for position, detail in enumerate(details):
-            if matcher(scenario_key(detail["name"])):
-                return details.pop(position)
+    for position, detail in enumerate(details):
+        if scenario_key(detail["name"]) == wanted:
+            return details.pop(position)
     return None
 
 
@@ -183,7 +203,7 @@ def annotations(text, gateway_version=""):
                 scenarios[key]["jobs"].append(job)
             else:
                 found.append(runner_annotation(job, leaf, lines, jobs, result, where))
-        if result and not leaves:
+        if not leaves and (result or any(DISCOVERY in t for t in lines)):
             found.append(runner_annotation(job, {"level": "block", "block": job, "runner": ""}, lines, jobs, result, where))
     return [scenario_annotation(f, where) if "jobs" in f else f for f in found]
 
@@ -230,8 +250,7 @@ def runner_annotation(job, leaf, lines, jobs, result, where):
     parts = [f"The {what} failed without a failed scenario" + (f" ({result})." if result else ".")]
     parts += causes(lines)
     if any("cannot build the suite" in t for t in lines):
-        policy = job.split("/")[0]
-        parts += build_output(jobs, policy)
+        parts += build_output(jobs, policy_of(job, jobs))
     parts.append(f"Block {job}{where}.")
     title = f"{job}: {what} failed" if leaf["level"] == "runner" else f"{job}: block failed"
     return {"title": clip(title, MAX_TITLE_CHARS), "message": "\n".join(clip(p, MAX_ERROR_CHARS) for p in parts)}

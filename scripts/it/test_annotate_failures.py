@@ -147,6 +147,73 @@ class AnnotationsTests(unittest.TestCase):
         self.assertIn("cannot build the suite", found[0]["message"])
         self.assertIn("undefined: Foo", found[0]["message"])
 
+    def test_a_scenario_without_a_godog_record_does_not_take_the_record_of_a_similarly_named_one(self):
+        text = lines(
+            "p/sqlite",
+            "--- Failed steps:", "",
+            "  Scenario: Validate response # /x/policies/p/it/features/a.feature:5",
+            "    Then ok # /x/policies/p/it/features/a.feature:6",
+            "      Error: the response was wrong", "", "1 scenarios (1 failed)",
+            "--- FAIL: TestIntegrationSuite (1s)",
+            "    --- FAIL: TestIntegrationSuite/p/sqlite (1s)",
+            "        --- FAIL: TestIntegrationSuite/p/sqlite/r (1s)",
+            "            --- FAIL: TestIntegrationSuite/p/sqlite/r/Validate (1s)",
+            "            --- FAIL: TestIntegrationSuite/p/sqlite/r/Validate_response (1s)",
+            "=== failed: exit status 1 in 3s ===",
+        )
+        found = {a["title"]: a for a in af.annotations(text)}
+        self.assertEqual({"p/sqlite / r: Validate", "p/sqlite / r: Validate response"}, set(found))
+        self.assertNotIn("file", found["p/sqlite / r: Validate"])
+        self.assertNotIn("the response was wrong", found["p/sqlite / r: Validate"]["message"])
+        self.assertIn("the response was wrong", found["p/sqlite / r: Validate response"]["message"])
+
+    def test_a_repeated_scenario_name_is_matched_through_the_suffix_go_test_adds(self):
+        text = lines(
+            "p/sqlite",
+            "--- Failed steps:", "",
+            "  Scenario Outline: Row (a) # /x/policies/p/it/features/a.feature:5",
+            "    Then ok # /x/policies/p/it/features/a.feature:6",
+            "      Error: row failed", "", "1 scenarios (1 failed)",
+            "--- FAIL: TestIntegrationSuite (1s)",
+            "    --- FAIL: TestIntegrationSuite/p/sqlite (1s)",
+            "        --- FAIL: TestIntegrationSuite/p/sqlite/r (1s)",
+            "            --- FAIL: TestIntegrationSuite/p/sqlite/r/Row_(a)#01 (1s)",
+            "=== failed: exit status 1 in 3s ===",
+        )
+        found = af.annotations(text)
+        self.assertEqual("p/sqlite / r: Row (a)", found[0]["title"])
+        self.assertIn("row failed", found[0]["message"])
+
+    def test_a_suite_whose_blocks_cannot_be_listed_is_reported_with_the_reason(self):
+        text = (lines("broken", "cannot list the blocks: read it-suite.yaml: no such file")
+                + lines("cors/sqlite", "--- PASS: TestIntegrationSuite (1s)", "=== passed in 12s ===")
+                + lines("idle", "nothing to run on gateway 1.1.0"))
+        found = af.annotations(text, "1.2.0")
+        self.assertEqual(["broken: block failed"], [a["title"] for a in found])
+        self.assertIn("cannot list the blocks: read it-suite.yaml", found[0]["message"])
+
+    def test_the_compiler_output_is_found_for_every_shape_of_block_name(self):
+        for policy, job in [
+            ("advanced-ratelimit", "advanced-ratelimit/sqlite"),
+            ("api-key-auth", "api-key-auth-restart/sqlserver"),
+            ("backend-jwt/v2", "backend-jwt/v2/sqlite"),
+            ("backend-jwt/v2", "backend-jwt-v2-sqlite"),
+        ]:
+            with self.subTest(job=job):
+                text = (
+                    lines("backend-jwt build", "other.go:1:1: undefined: FromAnotherPolicy")
+                    + lines(policy + " build", "step.go:3:1: undefined: Foo")
+                    + lines(job, "cannot build the suite: exit status 1", "=== failed: exit status 1 in 2s ===")
+                )
+                message = af.annotations(text)[0]["message"]
+                self.assertIn("undefined: Foo", message)
+                self.assertNotIn("FromAnotherPolicy", message)
+
+    def test_a_block_with_no_build_log_of_its_policy_gets_no_compiler_output(self):
+        text = (lines("other build", "x.go:1: undefined: Bar")
+                + lines("p/sqlite", "cannot build the suite: exit status 1", "=== failed: exit status 1 in 2s ==="))
+        self.assertNotIn("undefined: Bar", af.annotations(text)[0]["message"])
+
     def test_a_runner_that_failed_with_no_failed_scenario_is_reported_with_its_cause(self):
         text = lines(
             "p/sqlite",

@@ -211,19 +211,19 @@ def chart_points(samples, wall_ms):
     """Reduce the samples to at most MAX_CHART_POINTS evenly spaced windows of the run.
 
     Each window keeps the peak CPU and the peak memory of its samples, so a spike is not averaged away.
-    A window without a sample takes the one before it.
+    A window without a sample takes the one before it, and a leading one takes the first window that has one.
     """
     count = min(MAX_CHART_POINTS, len(samples))
     width = max(wall_ms, 1) / count
     windows = [[] for _ in range(count)]
     for sample in samples:
         windows[min(int(sample["atMs"] // width), count - 1)].append(sample)
-    points, previous = [], None
-    for window in windows:
-        if window:
-            previous = (max(s["cpuPercent"] for s in window), max(s["memUsedMb"] for s in window))
-        if previous:
-            points.append(previous)
+    peaks = [(max(s["cpuPercent"] for s in w), max(s["memUsedMb"] for s in w)) if w else None for w in windows]
+    first = next(peak for peak in peaks if peak)
+    points, previous = [], first
+    for peak in peaks:
+        previous = peak or previous
+        points.append(previous)
     return points
 
 
@@ -234,7 +234,7 @@ def machine_charts(report):
         return ""
     wall_ms = max(report["wallMs"], max(s["atMs"] for s in samples))
     points = chart_points(samples, wall_ms)
-    minutes = round(wall_ms / 60_000, 1)
+    minutes = round(wall_ms / 60_000, 3)
     total_gb = math.ceil(max(s["memTotalMb"] for s in samples) / 1024)
     cpu = ", ".join(f"{cpu:.0f}" for cpu, _ in points)
     ram = ", ".join(f"{mem / 1024:.1f}" for _, mem in points)
