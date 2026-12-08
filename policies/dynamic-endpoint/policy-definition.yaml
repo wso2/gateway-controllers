@@ -20,11 +20,12 @@ description: |
     https://api-{env}.example.com). For a request routed to one, it returns the value that fills
     the placeholder, so one Backend reaches a host chosen per request. A request without a valid
     value gets 503.
-  Every request the policy can't route gets the same 503 with a generic message, so a caller
-  can't probe which Backends exist. Changing a Backend never requires the API to be edited or
-  redeployed, and neither does adding one whose name a pattern in availableBackends matches. A
-  Backend that a deployed API names in targetUpstream can be removed only after that API stops
-  naming it, unless the API has an upstream definition of that name, which it uses instead.
+  Every request the policy can't route gets the same 503 with a generic message, which never
+  says why, so a caller can't tell a Backend that doesn't exist from one the API may not reach.
+  Changing a Backend never requires the API to be edited or redeployed, and neither does adding
+  one whose name a pattern in availableBackends matches. A Backend that a deployed API names in
+  targetUpstream can be removed only after that API stops naming it, unless the API has an
+  upstream definition of that name, which it uses instead.
 
 parameters:
   type: object
