@@ -21,7 +21,7 @@ APIs keep `version: v1`; v1.1 only adds parameters. A v1.0 configuration whose `
 - Reads the Backend name from any part of the request context with a CEL expression: a header, the path or query string, shared metadata written by an earlier policy, the API and route, or a claim of the authenticated caller
 - Limits which Backends `backendExpression` can choose, by name or by name pattern such as `orders-*`. A fixed `targetUpstream`, including the fallback target, isn't checked against that list
 - Reaches a host built from the request, such as `https://api-dev.example.com` for `env: dev`, through one templated Backend instead of one Backend per host
-- Answers every request it can't route with the same `503` and a generic message, so callers can't probe which Backends exist
+- Answers every request it can't route with the same `503` and a generic message that never says why, so a caller can't tell a Backend that doesn't exist from one the API may not reach
 - Rejects a request that names no allowed Backend, or falls back to a fixed target, as `onNoMatch` says
 - Fails closed with `503` when `targetUpstream` names neither an upstream definition of the API nor an existing Backend
 
@@ -101,7 +101,7 @@ Content-Type: application/json
 {"error":"Service Unavailable","message":"The request could not be processed."}
 ```
 
-The gateway records it as fault `960006` (no Backend available). The response doesn't say why: whether the request had no value, named an unknown Backend, named one the API doesn't allow, or carried an invalid key or one whose host the network access control refuses. A caller can't use it to learn which Backends exist, or that a request value chooses the backend at all. The reason is in the gateway's debug log.
+The gateway records it as fault `960006` (no Backend available). The response doesn't say why: whether the request had no value, named an unknown Backend, named one the API doesn't allow, or carried an invalid key or one whose host the network access control refuses. The reason is in the gateway's debug log.
 
 ### Templated Backends
 

@@ -21,8 +21,8 @@ const (
 	// rejectionMessage is the one response for every request the policy cannot route — no value,
 	// a malformed value, an unknown Backend, one outside the allowlist, or a templated Backend
 	// without a valid key or whose key expands to a host the network access control refuses — so
-	// a caller cannot probe which Backends exist, or learn that a request value picks the backend
-	// at all.
+	// the response never says why, and a caller can't tell a Backend that doesn't exist from one
+	// the API may not reach.
 	rejectionMessage = "The request could not be processed."
 )
 
