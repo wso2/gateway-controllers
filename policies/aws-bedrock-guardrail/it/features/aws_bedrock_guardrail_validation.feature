@@ -20,13 +20,16 @@
 Feature: AWS Bedrock guardrail policy configuration validation
   As an API developer
   I want invalid AWS Bedrock guardrail configurations to be rejected
-  So that an API whose guardrail could never be called is never deployed
+  So that no request is served through a guardrail that could never be called
 
-  # Configurations rejected when the API is created, from the policy's parameter schema.
+  # Configurations rejected when the API is created, from the policy's parameter schema, and settings
+  # the schema accepts but the policy cannot use. Those APIs deploy, but refuse every request; they
+  # forward to the capture service, which shows that nothing reached the backend.
 
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
+    And I resolve the "capture" service URL at "" and store it as "captureUpstream"
 
   Scenario Outline: Validate invalid, missing, expired, or incomplete AWS credentials (<case>, rejected at creation)
     Given I generate a unique value from "bedrock-incomplete-credentials" and store it as "apiName"
@@ -77,3 +80,44 @@ Feature: AWS Bedrock guardrail policy configuration validation
       | malformed region         | "region":"US-East-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT" | region           | Does not match pattern                            |
       | empty guardrail ID       | "region":"us-east-1","guardrailID":"","guardrailVersion":"DRAFT"                  | guardrailID      | String length must be greater than or equal to 1 |
       | empty guardrail version  | "region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":""      | guardrailVersion | String length must be greater than or equal to 1 |
+
+  # The parameter schema accepts these settings, but the policy cannot use them.
+  Scenario Outline: Configure invalid policy settings, such as an invalid fallbackJsonPaths entry, streamingJsonPath or applicableStatusCodes value, or no guardrail ID (<case>)
+    Given I generate a unique value from "bedrock-unusable-cfg" and store it as "apiName"
+    And I generate a unique API version from "bedrock-unusable-cfg" and store it as "apiVersion"
+    And I generate a unique API context from "/bedrock-unusable-cfg" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | <operations> |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 500 with body:
+      """
+      {"messages":[{"role":"user","content":"What is the capital of France?"}]}
+      """
+    Then the response status code should be 500
+    And the response body should not contain "SecretAccessKey000"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/chat"
+    Then the response status code should be 204
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
+
+    Examples:
+      | case                                        | operations                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+      | blank fallbackJsonPaths entry               | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"request":{"jsonPath":"$.messages[-1].content","fallbackJsonPaths":[" "]}}}]}]          |
+      | invalid fallbackJsonPaths entry             | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"request":{"jsonPath":"$.messages[-1].content","fallbackJsonPaths":["$.input[x]"]}}}]}] |
+      | streamingJsonPath with a wildcard           | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"response":{"enabled":true,"streamingJsonPath":"$.choices[*].delta.content"}}}]}]       |
+      | streamingJsonPath at the root               | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"response":{"enabled":true,"streamingJsonPath":"$"}}}]}]                                |
+      | blank streamingJsonPath                     | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"response":{"enabled":true,"streamingJsonPath":" "}}}]}]                                |
+      | applicableStatusCodes range that ends first | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"response":{"enabled":true,"applicableStatusCodes":"299-200"}}}]}]                      |
+      | streaming setting on the request            | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"request":{"jsonPath":"$.messages[-1].content","streamingTextUnitChars":100}}}]}]       |
+      | irsa without its environment variables      | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"irsa","awsRoleARN":"arn:aws:iam::123456789012:role/bedrock-guardrail"},"request":{"jsonPath":"$.messages[-1].content"}}}]}]                                                                                           |
+      | no guardrail ID                             | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"default-credential-chain"},"request":{"jsonPath":"$.messages[-1].content"}}}]}]                                                                                                                                                                         |

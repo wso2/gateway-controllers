@@ -463,3 +463,48 @@ Feature: AWS Bedrock guardrail policy JSONPath and guardrail settings
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
+
+  Scenario Outline: Configure a request jsonPath in different JSONPath forms, such as a wildcard over all fields, a quoted field name, or a path without a leading "$." (<case>)
+    Given I generate a unique value from "bedrock-path-forms" and store it as "apiName"
+    And I generate a unique API version from "bedrock-path-forms" and store it as "apiVersion"
+    And I generate a unique API context from "/bedrock-path-forms" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"request":{"jsonPath":"<jsonPath>"}}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 422 with body:
+      """
+      <blocked>
+      """
+    Then the response status code should be 422
+    And the response body should contain "Violation of AWS Bedrock Guardrail detected."
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/chat"
+    Then the response status code should be 204
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      <allowed>
+      """
+    Then the response status code should be 200
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/chat"
+    Then the response status code should be 200
+    And the JSON response field "body" should contain "Hello"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
+
+    Examples:
+      | case                      | jsonPath              | blocked                                                                       | allowed                                                            |
+      | wildcard over all fields  | $.fields.*            | {"fields":{"greeting":"Hello","detail":"graphic violence"}}                   | {"fields":{"greeting":"Hello","detail":"Paris"}}                   |
+      | quoted field name         | $['user.prompt']      | {"user.prompt":"graphic violence"}                                            | {"user.prompt":"Hello"}                                            |
+      | no leading $.             | prompt                | {"prompt":"graphic violence"}                                                 | {"prompt":"Hello"}                                                 |
+      | items of different shapes | $.messages[*].content | {"messages":[{"parts":[{"content":"graphic violence"}]},{"content":"Hello"}]} | {"messages":[{"parts":[{"content":"Paris"}]},{"content":"Hello"}]} |
