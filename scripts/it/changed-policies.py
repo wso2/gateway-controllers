@@ -13,6 +13,8 @@ Selection:
   * every policies/<name>/ directory touched by the diff against --base, whichever file in it
     changed, including a policy that is new in the pull request; a file under policies/<name>/v<N>/
     selects only "<name>/v<N>", never the v1 beside it;
+  * a policy the pull request deletes counts as changed: the policies that still depend on it are
+    selected, though the deleted policy itself has no suite left to run;
   * plus every policy that depends on one of them, directly or transitively. The dependencies come
     from `go list -deps` run in each policy module: a policy depends on every other policy whose
     package it imports. If B depends on A, a change in A selects A and B and a change in B selects
@@ -75,6 +77,20 @@ def policy_names(repo_root):
             if v.is_dir() and VERSION_DIR_RE.match(v.name) and (v / "policy-definition.yaml").is_file()
         )
     return sorted(names)
+
+
+def policy_names_in(paths):
+    """Policy ids named by the file paths of a tree, by the same rules as policy_names: a policy
+    folder, and a v<N> folder inside it that holds a policy-definition.yaml."""
+    names = set()
+    for path in paths:
+        parts = path.split("/")
+        if len(parts) < 3 or parts[0] != POLICIES_DIR or not NAME_RE.match(parts[1]):
+            continue
+        names.add(parts[1])
+        if len(parts) == 4 and VERSION_DIR_RE.match(parts[2]) and parts[3] == "policy-definition.yaml":
+            names.add(f"{parts[1]}/{parts[2]}")
+    return names
 
 
 def has_tests(repo_root, name):
@@ -150,8 +166,10 @@ def go_list_deps(policy_dir, env):
     return set(result.stdout.split())
 
 
-def read_dependencies(repo_root, names):
+def read_dependencies(repo_root, names, known=None):
     """{policy: the other policies it depends on}, read from `go list -deps` in each policy module.
+    `known` is every policy id an import may name; it defaults to the policies read, and also holds the
+    deleted ones when a dependency on one of them has to be followed.
 
     The policies a policy imports are pinned by version in its go.mod, so go resolves them from the
     module cache or the network. The graph must not depend on either, so each run starts from an empty
@@ -160,7 +178,7 @@ def read_dependencies(repo_root, names):
     on a developer's machine and on a runner, and a dependency of a dependency is found by following
     the policies' own edges, not by what a published version of it imported.
     """
-    existing = set(names)
+    existing = set(known or names)
     with tempfile.TemporaryDirectory() as modcache:
         env = {
             **os.environ,
@@ -178,6 +196,20 @@ def read_dependencies(repo_root, names):
             return dict(pool.map(read, names))
 
 
+def git_output(repo_root, *args):
+    return subprocess.run(
+        ["git", *args], cwd=repo_root, check=True, capture_output=True, text=True,
+    ).stdout
+
+
+def deleted_policies(repo_root, base, existing):
+    """Policies the pull request deletes: those in the tree it branched from and not in the checkout.
+    The branch point, not the tip of the base, so a policy added to the base since is not one of them."""
+    branch_point = git_output(repo_root, "merge-base", base, "HEAD").strip()
+    paths = git_output(repo_root, "ls-tree", "-r", "--name-only", branch_point, "--", POLICIES_DIR).splitlines()
+    return policy_names_in(paths) - set(existing)
+
+
 def git_changed_files(repo_root, base):
     out = subprocess.run(
         ["git", "diff", "--name-only", f"{base}...HEAD"],
@@ -193,11 +225,13 @@ class Selection(NamedTuple):
     changed: list  # policies the diff touched, or the ones requested
     via: dict  # {policy: the policy it depends on} for each policy pulled in by a dependency
     with_tests: int  # policies in the repository that have an integration suite
+    deleted: tuple = ()  # policies the pull request deletes
 
 
 def plan(repo_root, base=None, requested=None):
     existing = policy_names(repo_root)
     via = {}
+    deleted = set()
     if requested:
         if requested == ["all"]:
             wanted = set(existing)
@@ -211,19 +245,22 @@ def plan(repo_root, base=None, requested=None):
         changed = set(wanted)
     else:
         files = git_changed_files(repo_root, base)
-        changed = changed_policies(files, set(existing))
+        deleted = deleted_policies(repo_root, base, existing)
+        # A file under a deleted v<N> folder belongs to that policy, not to the v1 beside it.
+        changed = changed_policies(files, set(existing) | deleted) - deleted
         reason = "policies changed in the diff"
         if not changed and only_infra_changed(files):
             changed = set(SMOKE_POLICIES) & set(existing)
             reason = "integration plumbing changed, running the smoke policies"
-        via = impacted_by(changed, read_dependencies(repo_root, existing))
+        dependencies = read_dependencies(repo_root, existing, set(existing) | deleted)
+        via = impacted_by(changed | deleted, dependencies)
         wanted = changed | set(via)
 
     selected = sorted(n for n in wanted if has_tests(repo_root, n))
     # "all" means every policy that has tests, so the others are not worth reporting.
     skipped = [] if requested == ["all"] else sorted(n for n in wanted if not has_tests(repo_root, n))
     with_tests = sum(has_tests(repo_root, n) for n in existing)
-    return Selection(selected, skipped, reason, sorted(changed), via, with_tests)
+    return Selection(selected, skipped, reason, sorted(changed), via, with_tests, tuple(sorted(deleted)))
 
 
 def select(repo_root, base=None, requested=None):
@@ -247,8 +284,9 @@ def render_summary(selection):
         lines += ["| Policy | Why it runs |", "| --- | --- |"]
         for name in selection.selected:
             if name in selection.via:
-                chain = " → ".join(f"`{n}`" for n in dependency_chain(name, selection.via))
-                why = f"depends on a changed policy: {chain}"
+                chain = dependency_chain(name, selection.via)
+                kind = "deleted" if chain[-1] in selection.deleted else "changed"
+                why = f"depends on a {kind} policy: " + " → ".join(f"`{n}`" for n in chain)
             elif selection.reason.endswith("requested"):
                 why = "requested"
             elif selection.reason.startswith("integration plumbing"):
@@ -259,6 +297,8 @@ def render_summary(selection):
         lines += ["", f"**{len(selection.selected)} of {selection.with_tests} policy suites run.**"]
     else:
         lines.append("No policy suite is affected, so no integration test runs.")
+    if selection.deleted:
+        lines += ["", "Deleted in this pull request: " + ", ".join(f"`{n}`" for n in selection.deleted)]
     if selection.skipped:
         lines += ["", "Affected policies without an `it/it-suite.yaml`, so nothing to run: "
                   + ", ".join(f"`{n}`" for n in selection.skipped)]
@@ -297,6 +337,8 @@ def main(argv=None):
 
     selection = plan(args.repo_root, args.base, requested)
     print(f"Selection: {selection.reason}")
+    if selection.deleted:
+        print(f"Deleted policies: {', '.join(selection.deleted)}")
     for name, through in sorted(selection.via.items()):
         print(f"  {name} runs because it depends on {through}")
     print(f"Policies with integration tests to run: {', '.join(selection.selected) or '(none)'}")

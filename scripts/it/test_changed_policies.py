@@ -60,6 +60,16 @@ class PureFunctionTests(unittest.TestCase):
         self.assertIsNone(cp.policy_of_import("github.com/wso2/api-platform/sdk/core/policy", existing))
         self.assertIsNone(cp.policy_of_import("fmt", existing))
 
+    def test_policy_names_in_follows_the_rules_of_policy_names(self):
+        paths = [
+            "policies/a/go.mod", "policies/a/it/it-suite.yaml",
+            "policies/a/v2/policy-definition.yaml", "policies/a/v2/go.mod",
+            "policies/a/v3/notes.md",  # a v<N> folder without a policy-definition belongs to a
+            "policies/b/policy-definition.yaml",
+            "policies/README.md", "policies/Bad_Name/x.go", "docs/c/x.md",
+        ]
+        self.assertEqual({"a", "a/v2", "b"}, cp.policy_names_in(paths))
+
     def test_policies_in_imports_leaves_out_the_policy_itself(self):
         paths = {f"{MODULE}a", f"{MODULE}a/inner", f"{MODULE}b/limiter", "net/http"}
         self.assertEqual({"b"}, cp.policies_in_imports(paths, "a", {"a", "b"}))
@@ -134,6 +144,19 @@ class SelectionTests(unittest.TestCase):
     def new_base(self):
         git(self.root, "tag", "-f", "base")
 
+    def remove(self, *folders):
+        for folder in folders:
+            git(self.root, "rm", "-rq", folder)
+        git(self.root, "commit", "-q", "-m", "remove")
+
+    def add_policies(self, *specs):
+        """Policies (name, *imports) added on top of the base, which becomes the new base."""
+        for name, *imports in specs:
+            write_policy(self.root, name, *imports)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "add policies")
+        self.new_base()
+
     def test_changed_policy_with_tests_and_its_dependents(self):
         self.change("policies/tests-a/a.go")
         selected, skipped, _ = cp.select(self.root, "base")
@@ -188,6 +211,52 @@ class SelectionTests(unittest.TestCase):
         git(self.root, "tag", "-f", "base")
         self.change("policies/tests-a/a.go")
         self.assertEqual(["tests-a"], cp.select(self.root, "base")[0])
+
+    def test_deleting_a_policy_selects_the_policies_that_still_depend_on_it(self):
+        self.add_policies(("lib-x",), ("user-x", "lib-x"), ("user-y", "user-x"))
+        self.remove("policies/lib-x")
+        selection = cp.plan(self.root, "base")
+        self.assertEqual(["user-x", "user-y"], selection.selected)  # user-y reaches lib-x through user-x
+        self.assertEqual(("lib-x",), selection.deleted)
+        self.assertEqual([], selection.skipped)  # the deleted policy has no suite to run, so it is not skipped
+        self.assertNotIn("lib-x", selection.selected)
+
+    def test_deleting_a_policy_that_nothing_imports_selects_nothing(self):
+        self.add_policies(("orphan",))
+        self.remove("policies/orphan")
+        selection = cp.plan(self.root, "base")
+        self.assertEqual(([], [], ("orphan",)), (selection.selected, selection.skipped, selection.deleted))
+
+    def test_deleting_a_policy_and_all_its_dependents_selects_nothing(self):
+        self.add_policies(("lib-x",), ("user-x", "lib-x"))
+        self.remove("policies/lib-x", "policies/user-x")
+        selection = cp.plan(self.root, "base")
+        self.assertEqual(([], ("lib-x", "user-x")), (selection.selected, selection.deleted))
+
+    def test_deleting_a_v2_policy_leaves_the_v1_beside_it_alone(self):
+        self.remove("policies/tests-a/v2")
+        selection = cp.plan(self.root, "base")
+        self.assertEqual(("tests-a/v2",), selection.deleted)
+        self.assertEqual([], selection.selected)  # tests-a is not touched and nothing depends on v2
+
+    def test_a_policy_added_to_the_base_since_the_branch_point_is_not_a_deleted_one(self):
+        git(self.root, "checkout", "-q", "-b", "base-moved", "base")
+        write_policy(self.root, "added-later")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "added to the base")
+        git(self.root, "tag", "-f", "tip")
+        git(self.root, "checkout", "-q", "main")
+        self.change("policies/tests-a/a.go")
+        selection = cp.plan(self.root, "tip")  # the pull request's own history lacks added-later
+        self.assertEqual((), selection.deleted)
+        self.assertEqual(["dependent", "tests-a"], selection.selected)
+
+    def test_the_summary_names_the_deleted_policy_behind_a_dependent(self):
+        self.add_policies(("lib-x",), ("user-x", "lib-x"))
+        self.remove("policies/lib-x")
+        summary = cp.render_summary(cp.plan(self.root, "base"))
+        self.assertIn("| `user-x` | depends on a deleted policy: `user-x` → `lib-x` |", summary)
+        self.assertIn("Deleted in this pull request: `lib-x`", summary)
 
     def test_a_v2_change_selects_only_the_v2_suite(self):
         self.change("policies/tests-a/v2/a.go")

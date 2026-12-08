@@ -269,6 +269,8 @@ policy:
   If B depends on A, a change in A runs A and B, and a change in B runs only B. If C depends on B,
   which depends on A, a change in A runs A, B and C, and a change in B runs B and C. Policies that
   depend on each other run together.
+- A policy the pull request deletes counts as changed: the policies that still import it run, and the
+  summary names the deleted policy. The deleted policy has no suite left, so it is not run.
 - Only policies that have an `it/it-suite.yaml`; the others are listed as having nothing to run.
 - A pull request that changes only the integration plumbing (the paths above that are not under
   `policies/`) runs the smoke policy, `time-based-model-routing`, to exercise the flow.
