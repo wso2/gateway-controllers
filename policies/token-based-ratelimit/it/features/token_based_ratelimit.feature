@@ -158,15 +158,12 @@ Feature: Token-based rate limiting for LLM providers
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"request-rewrite","version":"v1","paths":[{"path":"/chat/completions","methods":["POST","GET"],"params":{"pathRewrite":{"type":"ReplaceFullPath","replaceFullPath":"/gzip"}}}]},{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":2,"duration":"1m"}]}}]}] |
     Then the response status code should be 201
-    # A request that reports no usage waits for the configured rate limit without spending quota.
-    And I send a "POST" request to "${CTX:providerContext}/chat/completions?model=gpt-4&total_tokens=0" until header "X-RateLimit-Limit" is not "0" with body:
-      """
-      {}
-      """
 
     When I set header "Content-Type" to "application/json"
     And I set header "Accept-Encoding" to "gzip"
-    And I send a "POST" request to "${CTX:providerContext}/chat/completions?model=gpt-4&total_tokens=1" with body:
+    # The first counted request doubles as the readiness check: it is retried until it reports
+    # the configured limit, and the assertions read that same, now-published response.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions?model=gpt-4&total_tokens=1" until header "X-RateLimit-Limit" is "2" with body:
       """
       {}
       """
