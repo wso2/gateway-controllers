@@ -76,7 +76,10 @@ Feature: AWS Bedrock guardrail policy gateway-wide settings
       | awsAuth omitted           | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"request":{"jsonPath":"$.messages[-1].content"}}}]}]                                           |
       | authenticationType system | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"awsAuth":{"authenticationType":"system"},"request":{"jsonPath":"$.messages[-1].content"}}}]}] |
 
-  # Each attachment differs from the gateway-wide values in the one setting its case names.
+  # Each attachment differs from the gateway-wide values in the one setting its case names. Before
+  # any request, the gateway runtime logs, for this API's route, that this policy failed to load and
+  # which allowlist refused it. The engine answers 500 both for that and for a route whose policies
+  # have not arrived yet.
   Scenario Outline: Configure gateway allowlists, and use a region, guardrail, role or authentication type that is not allowed (<case>)
     Given I generate a unique value from "bedrock-allowlist-deny" and store it as "apiName"
     And I generate a unique API version from "bedrock-allowlist-deny" and store it as "apiVersion"
@@ -90,6 +93,8 @@ Feature: AWS Bedrock guardrail policy gateway-wide settings
       | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
       | spec.operations        | <operations> |
     Then the resource creation response should indicate successful deployment
+    And the "gateway-runtime" service log event containing "${CTX:apiContext}/" should contain "failed to create policy instance aws-bedrock-guardrail"
+    And the "gateway-runtime" service log event containing "${CTX:apiContext}/" should contain "<refusal>"
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 500 with body:
       """
@@ -106,8 +111,8 @@ Feature: AWS Bedrock guardrail policy gateway-wide settings
     And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
 
     Examples:
-      | case                | operations                                                                                                                                                                                                                                                                                                                                                                                                  |
-      | region              | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"eu-west-1","request":{"jsonPath":"$.messages[-1].content"}}}]}]                                                                                                                                                                                                                             |
-      | guardrail           | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"guardrailID":"other-guardrail-id","request":{"jsonPath":"$.messages[-1].content"}}}]}]                                                                                                                                                                                                               |
-      | role                | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"awsAuth":{"authenticationType":"sts-assume-role","awsRoleARN":"arn:aws:iam::123456789012:role/other-guardrail-role"},"request":{"jsonPath":"$.messages[-1].content"}}}]}]                                                                                                                            |
-      | authentication type | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"request":{"jsonPath":"$.messages[-1].content"}}}]}] |
+      | case                | refusal                           | operations                                                                                                                                                                                                                                                                                                                                                                                                  |
+      | region              | allowedRegions configuration      | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"eu-west-1","request":{"jsonPath":"$.messages[-1].content"}}}]}]                                                                                                                                                                                                                             |
+      | guardrail           | allowedGuardrailIDs configuration | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"guardrailID":"other-guardrail-id","request":{"jsonPath":"$.messages[-1].content"}}}]}]                                                                                                                                                                                                               |
+      | role                | allowedRoleARNs configuration     | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"awsAuth":{"authenticationType":"sts-assume-role","awsRoleARN":"arn:aws:iam::123456789012:role/other-guardrail-role"},"request":{"jsonPath":"$.messages[-1].content"}}}]}]                                                                                                                            |
+      | authentication type | allowedAuthTypes configuration    | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"request":{"jsonPath":"$.messages[-1].content"}}}]}] |
