@@ -63,6 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/it/test_changed_policies.py
+          python3 scripts/it/test_real_policy_dependencies.py
           python3 scripts/it/test_scaffold.py
           python3 scripts/it/test_check_framework_pin.py
           python3 scripts/it/test_generate_workspace.py
