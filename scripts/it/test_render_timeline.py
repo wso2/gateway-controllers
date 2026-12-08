@@ -217,6 +217,29 @@ SAMPLES = [
 ]
 
 
+class GanttThemeTests(unittest.TestCase):
+    """The chart shows on a light or a dark page, so what falls on the page must read on both."""
+
+    def theme(self):
+        return dict(re.findall(r"'(\w+)': '([^']*)'", rt.GANTT_THEME))
+
+    def test_the_text_on_the_page_is_a_mid_tone_that_reads_on_light_and_dark(self):
+        theme = self.theme()
+        for name in ("textColor", "titleColor", "sectionTitleColor", "taskTextOutsideColor", "taskTextDarkColor"):
+            self.assertEqual(rt.PAGE_TEXT, theme[name], name)
+
+    def test_the_lane_bands_are_transparent_so_the_page_shows_through(self):
+        theme = self.theme()
+        for name in ("sectionBkgColor", "sectionBkgColor2", "altSectionBkgColor"):
+            self.assertEqual("transparent", theme[name], name)
+
+    def test_the_bars_keep_their_own_fill_and_text(self):
+        theme = self.theme()
+        self.assertEqual("#ffffff", theme["doneTaskBkgColor"])
+        self.assertEqual("#1a7f37", theme["doneTaskBorderColor"])
+        self.assertEqual("#cf222e", theme["critBorderColor"])
+
+
 class LoadTests(unittest.TestCase):
     def test_a_window_holds_the_average_and_peak_of_the_samples_inside_it(self):
         stats = rt.load(SAMPLES, 0, 90_000)

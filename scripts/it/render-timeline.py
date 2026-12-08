@@ -24,14 +24,20 @@ MAX_CHART_POINTS = 60
 # Mermaid's Gantt chart needs dates, so every offset from the start of the run is added to this one.
 # Only the elapsed time is ever shown, never the date.
 EPOCH = datetime(2024, 1, 1)
-# Colours of the bars: a passed block has a green border, a failed one (`crit`) a red bar.
+# The summary shows on a light or a dark page, and Mermaid gives a chart no background of its own, so every
+# colour that falls on the page itself (the labels, the title, the axis and the grid) is a mid-tone grey that
+# reads on both, and the lane bands are transparent. Light text or bands would vanish on a light page, dark
+# ones on a dark page. Only the bars carry their own fill: a passed block has a white bar with a green border
+# and dark text, a failed one (`crit`) a red bar.
+PAGE_TEXT = "#768390"
 GANTT_THEME = (
     "%%{init: {'theme': 'base', 'themeVariables': {"
+    f"'textColor': '{PAGE_TEXT}', 'titleColor': '{PAGE_TEXT}', 'sectionTitleColor': '{PAGE_TEXT}', "
+    f"'taskTextOutsideColor': '{PAGE_TEXT}', 'taskTextDarkColor': '{PAGE_TEXT}', 'gridColor': '#8b949e', "
+    "'sectionBkgColor': 'transparent', 'sectionBkgColor2': 'transparent', 'altSectionBkgColor': 'transparent', "
     "'taskBkgColor': '#ffffff', 'taskBorderColor': '#d1d9e0', 'taskTextColor': '#1f2328', "
-    "'taskTextOutsideColor': '#1f2328', "
     "'doneTaskBkgColor': '#ffffff', 'doneTaskBorderColor': '#1a7f37', 'doneTaskTextColor': '#1f2328', "
-    "'critBkgColor': '#ffebe9', 'critBorderColor': '#cf222e', 'critTaskTextColor': '#82071e', "
-    "'sectionBkgColor': '#f6f8fa', 'sectionBkgColor2': '#ffffff', 'altSectionBkgColor': '#ffffff'"
+    "'critBkgColor': '#ffebe9', 'critBorderColor': '#cf222e', 'critTaskTextColor': '#82071e'"
     "}}}%%"
 )
 
