@@ -40,6 +40,7 @@ Feature: JWT authentication
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and store it as "token"
     And I set header "Authorization" to "Bearer ${CTX:token}"
@@ -172,6 +173,7 @@ Feature: JWT authentication
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and store it as "token"
     And I set header "Authorization" to "Bearer ${CTX:token}"
@@ -227,6 +229,7 @@ Feature: JWT authentication
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and store it as "token"
     And I set header "Authorization" to "Bearer ${CTX:token}"
@@ -345,6 +348,7 @@ Feature: JWT authentication
       | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks"],"audiences":["expected-audience"]}}]}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContextB}/${CTX:apiVersionB}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContextA}/${CTX:apiVersionA}/protected" to its upstream
 
     # The mock JWKS server issues tokens with the audience "test-audience". The first API has no
     # audience requirement, so it accepts the token and caches the verdict.
@@ -385,6 +389,7 @@ Feature: JWT authentication
       | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks"]}}]}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     # No audience requirement yet: the token is accepted and its verdict cached.
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and store it as "token"
