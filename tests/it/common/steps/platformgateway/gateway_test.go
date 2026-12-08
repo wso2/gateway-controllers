@@ -61,6 +61,7 @@ import (
 	"github.com/wso2/api-platform/tests/framework/core/util/retry"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 	"github.com/wso2/api-platform/tests/framework/core/util/testpki"
+	analyticsservice "github.com/wso2/api-platform/tests/framework/testbench/services/analytics"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/capture"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/faultinjection"
 	stepscommon "github.com/wso2/gateway-controllers/tests/it/common/steps/common"
@@ -1044,6 +1045,214 @@ func TestAnalyticsEventsForPath(t *testing.T) {
 	require.Len(t, matched, 2)
 	require.Empty(t, analyticsEventsForPath(nil, "/a/v1/p"))
 	require.Empty(t, analyticsEventsForPath(events, ""))
+}
+
+func TestAnalyticsPathKeyIgnoresTheQueryAndATrailingSlash(t *testing.T) {
+	require.Equal(t, "/a/v1/p", analyticsPathKey("/a/v1/p"))
+	require.Equal(t, "/a/v1/p", analyticsPathKey(" /a/v1/p/?x=1 "))
+	require.Equal(t, "/a/v1/p", analyticsPathKey("/a/v1/p?x=1"))
+}
+
+func TestSetAsideAnalyticsCountReadsTheScenarioRecord(t *testing.T) {
+	ctx := tcontext.WithLocal(tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"))
+	require.Zero(t, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+
+	require.NoError(t, tcontext.Set(ctx, keyAnalyticsSetAside, map[string][]string{"/a/v1/p": {`{"a":1}`, `{"a":2}`}}))
+	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+	require.Equal(t, []string{`{"a":1}`, `{"a":2}`}, setAsideAnalyticsDocuments(ctx, "/a/v1/p"))
+	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p/?x=1"))
+	require.Zero(t, setAsideAnalyticsCount(ctx, "/a/v1/other"))
+}
+
+func TestSetAsideSkipSkipsOnlyTheEventsSetAside(t *testing.T) {
+	doc := func(marker string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"request": {"uri": "/p", "headers": {"X-Marker": [%q]}}}`, marker))
+	}
+	documents := []json.RawMessage{doc("first"), doc("second"), doc("third")}
+	setAside := func(docs ...json.RawMessage) []string {
+		recorded := make([]string, len(docs))
+		for i, d := range docs {
+			recorded[i] = compactDocument(d)
+		}
+		return recorded
+	}
+
+	skip, err := setAsideSkip(documents, nil, "/p")
+	require.NoError(t, err)
+	require.Zero(t, skip)
+
+	skip, err = setAsideSkip(documents, setAside(doc("first"), doc("second")), "/p")
+	require.NoError(t, err)
+	require.Equal(t, 2, skip)
+
+	skip, err = setAsideSkip(documents, setAside(documents...), "/p")
+	require.NoError(t, err)
+	require.Equal(t, 3, skip)
+
+	// The collector dropped older events: what follows the set-aside point is unknown.
+	_, err = setAsideSkip(documents, setAside(doc("zero"), doc("first"), doc("second"), doc("third")), "/p")
+	require.ErrorContains(t, err, `holds 3 events for path "/p", fewer than the 4 set aside`)
+
+	// The collector dropped "first", and a newer event of the path took its place. The path still
+	// holds as many events as were set aside, but "second" now leads.
+	replaced := []json.RawMessage{doc("second"), doc("third"), doc("fourth")}
+	_, err = setAsideSkip(replaced, setAside(doc("first"), doc("second")), "/p")
+	require.ErrorContains(t, err, `event 1 of the 2 set aside for path "/p" is no longer the collector's event 1`)
+}
+
+func TestJudgeAnalyticsEventsText(t *testing.T) {
+	documents := []json.RawMessage{
+		json.RawMessage(`{"request":{"uri":"/p","headers":{"X-Visible":["visible-value"]}}}`),
+		json.RawMessage(`{"request":{"uri":"/p","headers":{"Authorization":["Bearer secret-value"]}}}`),
+	}
+	require.NoError(t, judgeAnalyticsEventsText(documents, "/p", true, "visible-value"))
+	require.NoError(t, judgeAnalyticsEventsText(documents, "/p", false, "absent-value"))
+
+	tests := []struct {
+		name        string
+		documents   []json.RawMessage
+		wantPresent bool
+		text        string
+		want        string
+	}{
+		{name: "text absent", documents: documents, wantPresent: true, text: "absent-value",
+			want: `none of the 2 analytics events for path "/p" contains "absent-value"`},
+		{name: "text present", documents: documents, wantPresent: false, text: "secret-value",
+			want: `analytics event 2 of the 2 for path "/p" contains "secret-value"`},
+		{name: "no events to find the text in", documents: nil, wantPresent: true, text: "visible-value",
+			want: `no analytics events for path "/p" to search for "visible-value"`},
+		{name: "no events to search", documents: nil, wantPresent: false, text: "secret-value",
+			want: `no analytics events for path "/p" to search for "secret-value"`},
+		{name: "empty text", documents: documents, wantPresent: false, text: "",
+			want: "is empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorContains(t, judgeAnalyticsEventsText(tt.documents, "/p", tt.wantPresent, tt.text), tt.want)
+		})
+	}
+}
+
+// The steps reach the block's partition of the collector, read only the path's own events after
+// the ones set aside, and search the documents the collector served.
+// fakeAnalyticsCollectorGateway returns a Gateway whose block's analytics collector serves the
+// events JSON held in served, and a scenario context for it.
+func fakeAnalyticsCollectorGateway(t *testing.T, served *atomic.Value) (*Gateway, context.Context) {
+	t.Helper()
+	block := &topology.ResolvedBlock{Name: "analytics-header-filter/sqlite"}
+	key := block.PartitionKey()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/"+key+"/test/events" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, served.Load().(string))
+	}))
+	t.Cleanup(server.Close)
+
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	instance, err := components.NewInstance(testbenchcatalog.Testbench(), 0, 1, "127.0.0.1",
+		map[int]int{analyticsservice.Port: port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	gateway := &Gateway{
+		topo:   &frameworkruntime.Topology{Instances: instances, Block: block},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, time.Millisecond),
+		base:   stubBase{},
+	}
+	ctx := tcontext.WithLocal(tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"))
+	return gateway, ctx
+}
+
+// A duplicate event can arrive after the n the scenario expects. The step counts only once the
+// path's events have stopped arriving, so the duplicate fails it.
+func TestAnalyticsPerRequestHeadersCountsALateDuplicate(t *testing.T) {
+	event := func(i int) string {
+		return fmt.Sprintf(`{"request":{"uri":"/a/v1/p","headers":{"X-Correlation-Id":["run-%d"],"X-Data":["data-%d"]}},`+
+			`"response":{"status":200}}`, i, i)
+	}
+	var served atomic.Value
+	served.Store("[" + event(1) + "," + event(2) + "]")
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
+	table := analyticsTable(t, []string{"request", "x-data", "contain", "data"})
+
+	require.NoError(t, gateway.analyticsPerRequestHeaders(ctx, "/a/v1/p", 2, "X-Correlation-Id", "run", table))
+
+	go func() {
+		time.Sleep(time.Second)
+		served.Store("[" + event(1) + "," + event(2) + "," + event(2) + "]")
+	}()
+	require.ErrorContains(t, gateway.analyticsPerRequestHeaders(ctx, "/a/v1/p", 2, "X-Correlation-Id", "run", table),
+		"expected 2 analytics events, got 3")
+}
+
+func TestSetAsideAnalyticsEventsHidesTheEarlierEventsOfThePath(t *testing.T) {
+	event := func(uri, marker string) string {
+		return fmt.Sprintf(`{"request":{"uri":%q,"headers":{"X-Marker":[%q]}},"response":{"status":200}}`, uri, marker)
+	}
+	var served atomic.Value
+	served.Store("[" + event("/a/v1/p", "before-1") + "," + event("/other", "other") + "," +
+		event("/a/v1/p", "before-2") + "]")
+
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
+
+	require.NoError(t, gateway.setAsideAnalyticsEvents(ctx, "/a/v1/p"))
+	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+
+	// No event of the path has arrived since, so the step keeps waiting instead of reading one
+	// set aside. The deadline only ends the wait.
+	waiting, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	_, err := gateway.latestAnalyticsEvent(waiting, "/a/v1/p")
+	require.ErrorContains(t, err, `reading analytics event for path "/a/v1/p"`)
+
+	served.Store("[" + event("/a/v1/p", "before-1") + "," + event("/other", "other") + "," +
+		event("/a/v1/p", "before-2") + "," + event("/a/v1/p", "after") + "," + event("/other", "other-later") + "]")
+
+	latest, err := gateway.latestAnalyticsEvent(ctx, "/a/v1/p")
+	require.NoError(t, err)
+	require.Equal(t, []string{"after"}, latest.Request.Headers["X-Marker"])
+
+	require.NoError(t, gateway.analyticsEventsText(ctx, "/a/v1/p", "contain", "after"))
+	require.ErrorContains(t, gateway.analyticsEventsText(ctx, "/a/v1/p", "contain", "before-1"),
+		`none of the 1 analytics events for path "/a/v1/p" contains "before-1"`)
+	require.NoError(t, gateway.analyticsEventsText(ctx, "/a/v1/p", "not contain", "other-later"))
+}
+
+// The warm-up requests of a scenario have answered before their events arrive. Setting aside on a
+// quiet window alone would then set aside nothing, and the late warm-up event would be read as the
+// scenario's own. The status-gated step waits for the warm-up's event first.
+func TestSetAsideAnalyticsEventsAfterStatusWaitsForTheLateEvent(t *testing.T) {
+	event := func(uri, marker string, status int) string {
+		return fmt.Sprintf(`{"request":{"uri":%q,"headers":{"X-Marker":[%q]}},"response":{"status":%d}}`,
+			uri, marker, status)
+	}
+	var served atomic.Value
+	served.Store("[" + event("/other", "other", 200) + "]")
+
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
+
+	// The warm-up's events arrive more than a quiet window apart: a 404 while the API deploys, then
+	// the 200.
+	go func() {
+		time.Sleep(analyticsQuietWindow + time.Second)
+		served.Store("[" + event("/other", "other", 200) + "," + event("/a/v1/p", "probe", 404) + "]")
+		time.Sleep(analyticsQuietWindow + time.Second)
+		served.Store("[" + event("/other", "other", 200) + "," + event("/a/v1/p", "probe", 404) + "," +
+			event("/a/v1/p", "warm-up", 200) + "]")
+	}()
+	require.NoError(t, gateway.setAsideAnalyticsEventsAfterStatus(ctx, "/a/v1/p", 200))
+	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+
+	// A second phase waits for an event after the ones set aside: the warm-up's 200 does not count.
+	waiting, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	require.ErrorContains(t, gateway.setAsideAnalyticsEventsAfterStatus(waiting, "/a/v1/p", 200),
+		`waiting for an analytics event for path "/a/v1/p" with response status 200`)
 }
 
 // Overriding a mirrored header is how the negative MCP scenarios make a header disagree with its

@@ -30,7 +30,6 @@ Feature: Analytics header filter precedence alongside unfiltered header capture
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
-    And I reset the analytics collector
 
   # Every scenario in this feature uses http://testbench:3000/analytics-headers as its
   # upstream. For every operation path under that prefix, the testbench's backend service
@@ -69,7 +68,6 @@ Feature: Analytics header filter precedence alongside unfiltered header capture
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-only" should contain request header "authorization"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-only" should not contain response header "x-denied-response"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-only" should contain response header "x-allowed-response"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -81,8 +79,8 @@ Feature: Analytics header filter precedence alongside unfiltered header capture
   # Removing the filter has no data-plane effect, so propagation of the update is observed
   # through the policy-engine config dump. The filter denies a generated marker header whose
   # name appears nowhere else in the dump, so the marker is present exactly while the filter is
-  # attached. The collector is reset beforehand so the assertions cannot match an event recorded
-  # while the filter applied.
+  # attached. The events recorded while the filter applied are set aside
+  # beforehand, so the assertions cannot match one of them.
   Scenario Outline: Removing the filter from an API restores normal analytics header collection (<side> headers)
     Given I generate a unique value from "ahf-removed-later-<side>" and store it as "apiName"
     And I generate a unique API version from "ahf-removed-later-<side>" and store it as "apiVersion"
@@ -103,8 +101,7 @@ Feature: Analytics header filter precedence alongside unfiltered header capture
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/removed-later" until status 200
     Then the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/removed-later" should not contain <side> header "<denied>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/removed-later" should contain <side> header "<kept>" with value "<keptValue>"
-    And I wait for the analytics collector to settle
-    And I reset the analytics collector
+    And I wait for the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/removed-later" to settle and set them aside
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
@@ -131,7 +128,6 @@ Feature: Analytics header filter precedence alongside unfiltered header capture
     Then the response status code should be 200
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/removed-later" should contain <side> header "<denied>" with value "<deniedValue>"
     And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/removed-later" should contain <side> header "<kept>" with value "<keptValue>"
-    And I wait for the analytics collector to settle
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
