@@ -545,7 +545,7 @@ func (p *SentenceCountGuardrailPolicy) validatePayload(payload []byte, params Se
 	sentences := sentenceSplitRegexCompiled.Split(extractedValue, -1)
 	sentenceCount := 0
 	for _, s := range sentences {
-		if s != "" {
+		if strings.TrimSpace(s) != "" {
 			sentenceCount++
 		}
 	}
