@@ -128,15 +128,18 @@ Feature: Advanced rate limit enforcement and response headers
       | spec.operations        | [{"method":"GET","path":"/get"},{"method":"GET","path":"/check","policies":[{"name":"advanced-ratelimit","version":"v1","params":{"quotas":[{"name":"request-limit","limits":[{"limit":100,"duration":"1h"}]}]}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+    # The 1h window is aligned to the clock hour. Start well inside it, as every scenario that
+    # asserts an exact remaining count does.
+    And I wait until the current "1h" rate limit window has at least 60 seconds left
 
     When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/check"
     Then the response status code should be 200
     And the response header "X-RateLimit-Limit" should be "100"
-   And the response header "X-RateLimit-Remaining" should exist
-   And the response header "X-RateLimit-Reset" should exist
+    And the response header "X-RateLimit-Remaining" should be "99"
+    And the response header "X-RateLimit-Reset" should exist
 
-   When I delete the API "${CTX:apiName}"
-   Then the response should be successful
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
   Scenario: A custom JSON error response replaces the default 429 body
