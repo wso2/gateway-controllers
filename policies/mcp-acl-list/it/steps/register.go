@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
  *
- * Choreo Labs licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -22,30 +22,10 @@
 package steps
 
 import (
-	"context"
-
 	"github.com/cucumber/godog"
 
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
-
-	sharedsteps "github.com/wso2/gateway-controllers/tests/it/common/steps"
 )
 
-// requestBase is the part of the shared steps these steps build on: where the gateway is, and the
-// headers and Host override the scenario has set so far.
-type requestBase interface {
-	GatewayURL(path string) (string, error)
-	ScenarioHeaders(ctx context.Context) map[string]string
-	RequestHost(ctx context.Context) string
-}
-
-// Steps holds the policy's own step definitions.
-type Steps struct {
-	base requestBase
-}
-
 // Register binds the policy's own steps to the scenario.
-func Register(sc *godog.ScenarioContext, base *sharedsteps.Base, _ *frameworkruntime.Topology) {
-	s := &Steps{base: base}
-	s.registerSDKClient(sc)
-}
+func Register(_ *godog.ScenarioContext, _ *frameworkruntime.Topology) {}
