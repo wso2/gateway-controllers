@@ -228,6 +228,20 @@ class GanttThemeTests(unittest.TestCase):
         for name in ("textColor", "titleColor", "sectionTitleColor", "taskTextOutsideColor", "taskTextDarkColor"):
             self.assertEqual(rt.PAGE_TEXT, theme[name], name)
 
+    def test_the_vertical_grid_lines_are_set_by_a_rule_and_contrast_with_a_light_and_a_dark_page(self):
+        css = self.theme()["themeCSS"]
+        self.assertIn(f".grid .tick line {{ stroke: {rt.GRID_LINE}; }}", css)
+        self.assertIn(".grid .tick { opacity: 1; }", css)
+
+        def luminance(colour):
+            channels = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            r, g, b = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        for page in ("#ffffff", "#0d1117"):
+            light, dark = sorted((luminance(rt.GRID_LINE), luminance(page)), reverse=True)
+            self.assertGreaterEqual((light + 0.05) / (dark + 0.05), 3, page)
+
     def test_the_lane_bands_are_transparent_so_the_page_shows_through(self):
         theme = self.theme()
         for name in ("sectionBkgColor", "sectionBkgColor2", "altSectionBkgColor"):

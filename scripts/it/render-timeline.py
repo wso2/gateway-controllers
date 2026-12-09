@@ -30,6 +30,7 @@ EPOCH = datetime(2024, 1, 1)
 # ones on a dark page. Only the bars carry their own fill: a passed block has a white bar with a green border
 # and dark text, a failed one (`crit`) a red bar.
 PAGE_TEXT = "#768390"
+GRID_LINE = "#8b949e"
 GANTT_THEME = (
     "%%{init: {'theme': 'base', 'themeVariables': {"
     f"'textColor': '{PAGE_TEXT}', 'titleColor': '{PAGE_TEXT}', 'sectionTitleColor': '{PAGE_TEXT}', "
@@ -38,7 +39,7 @@ GANTT_THEME = (
     "'taskBkgColor': '#ffffff', 'taskBorderColor': '#d1d9e0', 'taskTextColor': '#1f2328', "
     "'doneTaskBkgColor': '#ffffff', 'doneTaskBorderColor': '#1a7f37', 'doneTaskTextColor': '#1f2328', "
     "'critBkgColor': '#ffebe9', 'critBorderColor': '#cf222e', 'critTaskTextColor': '#82071e'"
-    "}}}%%"
+    f"}}, 'themeCSS': '.grid .tick {{ opacity: 1; }} .grid .tick line {{ stroke: {GRID_LINE}; }}'}}}}%%"
 )
 
 
