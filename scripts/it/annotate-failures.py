@@ -195,8 +195,11 @@ def annotations(text, gateway_version=""):
             if leaf["level"] == "scenario":
                 detail = match_detail(details, leaf["scenario"]) or {}
                 name = detail.get("name") or leaf["scenario"].replace("_", " ")
-                # The same scenario fails in every database variant of a block; those are one failure.
-                key = (leaf["runner"], name, detail.get("path", ""), detail.get("line", 0))
+                # The same scenario fails in every database variant of a block; those are one failure. Rows of
+                # an outline whose name has no placeholder share name, file and line; go test numbers them
+                # (`#01`), the same in every database, so the number tells them apart.
+                row = re.search(r"#(\d+)$", leaf["scenario"])
+                key = (leaf["runner"], name, detail.get("path", ""), detail.get("line", 0), int(row[1]) if row else 0)
                 if key not in scenarios:
                     scenarios[key] = {"runner": leaf["runner"], "name": name, "detail": detail, "jobs": []}
                     found.append(scenarios[key])

@@ -184,6 +184,40 @@ class AnnotationsTests(unittest.TestCase):
         self.assertEqual("p/sqlite / r: Row (a)", found[0]["title"])
         self.assertIn("row failed", found[0]["message"])
 
+    @staticmethod
+    def outline_rows_failed(job):
+        """The output of a block in which two rows of an outline, whose name has no placeholder, failed."""
+        step = "    Then the status is 400 # /x/policies/p/it/features/a.feature:300"
+        return lines(
+            job,
+            "--- Failed steps:", "",
+            "  Scenario Outline: Refused at deploy time # /x/policies/p/it/features/a.feature:289", step,
+            "      Error: the first row failed", "",
+            "  Scenario Outline: Refused at deploy time # /x/policies/p/it/features/a.feature:289", step,
+            "      Error: the second row failed", "",
+            "2 scenarios (2 failed)",
+            "--- FAIL: TestIntegrationSuite (1s)",
+            f"    --- FAIL: TestIntegrationSuite/{job} (1s)",
+            f"        --- FAIL: TestIntegrationSuite/{job}/r (1s)",
+            f"            --- FAIL: TestIntegrationSuite/{job}/r/Refused_at_deploy_time (1s)",
+            f"            --- FAIL: TestIntegrationSuite/{job}/r/Refused_at_deploy_time#01 (1s)",
+            "=== failed: exit status 1 in 3s ===",
+        )
+
+    def test_two_failed_rows_of_one_outline_in_one_block_are_two_failures(self):
+        found = af.annotations(self.outline_rows_failed("p/sqlite"))
+        self.assertEqual(2, len(found))
+        self.assertIn("the first row failed", found[0]["message"])
+        self.assertIn("the second row failed", found[1]["message"])
+        for annotation in found:
+            self.assertIn("Block p/sqlite, runner r", annotation["message"])
+
+    def test_the_same_failed_row_in_every_database_is_one_failure(self):
+        found = af.annotations(self.outline_rows_failed("p/sqlite") + self.outline_rows_failed("p/postgres"))
+        self.assertEqual(2, len(found))
+        for annotation in found:
+            self.assertIn("Failed in 2 blocks, runner r: p/sqlite, p/postgres.", annotation["message"])
+
     def test_a_suite_whose_blocks_cannot_be_listed_is_reported_with_the_reason(self):
         text = (lines("broken", "cannot list the blocks: read it-suite.yaml: no such file")
                 + lines("cors/sqlite", "--- PASS: TestIntegrationSuite (1s)", "=== passed in 12s ===")
