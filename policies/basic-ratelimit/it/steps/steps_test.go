@@ -20,6 +20,7 @@ package steps
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cucumber/godog"
 
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
@@ -132,6 +135,80 @@ func TestSendConcurrentSplitReportsTransportErrors(t *testing.T) {
 	s := newSteps(fakeBase{url: url}, nil)
 	if err := s.sendConcurrentSplit(scenarioContext(), 2, "GET", "/x", 2, 200, 0, 429); err == nil {
 		t.Fatal("an unreachable gateway should fail the step")
+	}
+}
+
+func TestSendRepeatedAtTargetsReplicaAndPublishesLast(t *testing.T) {
+	var firstHits, secondHits atomic.Int64
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer first.Close()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Scenario") != "yes" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if secondHits.Add(1) > 2 {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer second.Close()
+
+	s := newSteps(fakeBase{
+		headers:  map[string]string{"X-Scenario": "yes"},
+		replicas: map[string]string{"first": first.URL, "second": second.URL},
+	}, nil)
+
+	ctx := scenarioContext()
+	if err := s.sendRepeatedAt(ctx, 3, "get", "second", "/limited"); err != nil {
+		t.Fatalf("sending to the second replica: %v", err)
+	}
+	if firstHits.Load() != 0 || secondHits.Load() != 3 {
+		t.Fatalf("requests went to first=%d second=%d, want 0 and 3", firstHits.Load(), secondHits.Load())
+	}
+	published, err := httpx.Published(ctx)
+	if err != nil {
+		t.Fatalf("the last response should be published: %v", err)
+	}
+	if published.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("published status %d, want 429", published.StatusCode)
+	}
+	if got := published.Headers.Get("X-RateLimit-Remaining"); got != "0" {
+		t.Fatalf("published X-RateLimit-Remaining %q, want 0", got)
+	}
+
+	ctx = scenarioContext()
+	if err := s.sendRepeatedAt(ctx, 1, "GET", "first", "/limited"); err != nil {
+		t.Fatalf("sending to the first replica: %v", err)
+	}
+	if firstHits.Load() != 1 {
+		t.Fatalf("first replica served %d requests, want 1", firstHits.Load())
+	}
+}
+
+func TestSendRepeatedAtRejectsBadInput(t *testing.T) {
+	s := newSteps(fakeBase{replicas: map[string]string{"first": "http://127.0.0.1:1"}}, nil)
+	if err := s.sendRepeatedAt(scenarioContext(), 0, "GET", "first", "/x"); err == nil {
+		t.Fatal("a zero request count should be rejected")
+	}
+	if err := s.sendRepeatedAt(scenarioContext(), 1, "GET", "third", "/x"); err == nil {
+		t.Fatal("an unknown replica should be rejected")
+	}
+}
+
+func TestSendRepeatedAtReportsTransportErrors(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	url := server.URL
+	server.Close()
+
+	s := newSteps(fakeBase{replicas: map[string]string{"first": url}}, nil)
+	if err := s.sendRepeatedAt(scenarioContext(), 2, "GET", "first", "/x"); err == nil {
+		t.Fatal("an unreachable replica should fail the step")
 	}
 }
 
@@ -446,5 +523,132 @@ func TestRequestGatewayDateAsksTheFirstReplica(t *testing.T) {
 	}
 	if first != 1 || second != 0 {
 		t.Fatalf("requests: first %d, second %d; want only the first replica asked once", first, second)
+	}
+}
+
+func TestAssignedHandle(t *testing.T) {
+	for name, tc := range map[string]struct{ handle, id, uuid, want string }{
+		"handle first": {"h", "i", "u", "h"},
+		"id next":      {"", "i", "u", "i"},
+		"uuid last":    {"", "", "u", "u"},
+		"none":         {"", "", "", ""},
+	} {
+		if got := assignedHandle(tc.handle, tc.id, tc.uuid); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+func TestCheckAssignedHandle(t *testing.T) {
+	if err := checkAssignedHandle("", "api"); err != nil {
+		t.Fatalf("a response without a handle should pass: %v", err)
+	}
+	if err := checkAssignedHandle("api", "api"); err != nil {
+		t.Fatalf("a matching handle should pass: %v", err)
+	}
+	if err := checkAssignedHandle("uuid-1", "api"); err == nil {
+		t.Fatal("a different identifier should fail")
+	}
+}
+
+func TestGatewayHandleAt(t *testing.T) {
+	for ordinal, want := range map[string]string{"first": "it-gateway-1", "second": "it-gateway-2"} {
+		if got, err := gatewayHandleAt(ordinal); err != nil || got != want {
+			t.Errorf("%s: got %q, %v", ordinal, got, err)
+		}
+	}
+	if _, err := gatewayHandleAt("third"); err == nil {
+		t.Fatal("an unknown ordinal should be rejected")
+	}
+}
+
+func TestIsLastProjectValidation(t *testing.T) {
+	body := `{"code":"VALIDATION_FAILED","message":"Organization must have at least one project"}`
+	if !isLastProjectValidation(&httpx.Response{StatusCode: http.StatusBadRequest, Body: []byte(body)}) {
+		t.Fatal("the last-project refusal should be recognised")
+	}
+	if isLastProjectValidation(&httpx.Response{StatusCode: http.StatusBadRequest, Body: []byte(`{"code":"OTHER"}`)}) {
+		t.Fatal("another refusal must not be swallowed")
+	}
+	if isLastProjectValidation(&httpx.Response{StatusCode: http.StatusInternalServerError, Body: []byte(body)}) {
+		t.Fatal("a non-400 status must not be swallowed")
+	}
+	if isLastProjectValidation(nil) {
+		t.Fatal("a nil response is not the refusal")
+	}
+}
+
+func TestParsePolicies(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		wantErr string
+	}{
+		{name: "one policy", raw: `[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":2,"duration":"1h"}]}}]`},
+		{name: "two policies", raw: `[{"name":"basic-auth","version":"v1"},{"name":"basic-ratelimit","version":"v1"}]`},
+		{name: "not JSON", raw: `basic-ratelimit`, wantErr: "not a JSON array"},
+		{name: "an object, not a list", raw: `{"name":"basic-ratelimit","version":"v1"}`, wantErr: "not a JSON array"},
+		{name: "empty list", raw: `[]`, wantErr: "holds no policy"},
+		{name: "entry not an object", raw: `["basic-ratelimit"]`, wantErr: "policy 1 of the policies DocString is not a JSON object"},
+		{name: "no name", raw: `[{"version":"v1"}]`, wantErr: "policy 1 of the policies DocString has no name"},
+		{name: "no version", raw: `[{"name":"basic-auth","version":"v1"},{"name":"basic-ratelimit"}]`, wantErr: "policy 2 of the policies DocString has no version"},
+		{name: "version not a string", raw: `[{"name":"basic-ratelimit","version":1}]`, wantErr: "has no version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parsePolicies(tc.raw)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Fatalf("error = %v, want one containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRestAPIPayloadKeepsThePoliciesInOrderOnTheLimitedOperation(t *testing.T) {
+	policies, err := parsePolicies(`[{"name":"basic-auth","version":"v1"},{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":2,"duration":"1h"}]}}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(restAPIPayload("api-1", "proj-1", "/ctx", policies))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Policies   []any `json:"policies"`
+		Operations []struct {
+			Request struct {
+				Path     string `json:"path"`
+				Policies []struct {
+					Name string `json:"name"`
+				} `json:"policies"`
+			} `json:"request"`
+		} `json:"operations"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Policies) != 0 || len(got.Operations) != 2 || len(got.Operations[0].Request.Policies) != 0 {
+		t.Fatalf("want no API-level policy and an unprotected /health: %s", raw)
+	}
+	limited := got.Operations[1].Request
+	if limited.Path != "/limited" || len(limited.Policies) != 2 ||
+		limited.Policies[0].Name != "basic-auth" || limited.Policies[1].Name != "basic-ratelimit" {
+		t.Fatalf("/limited must carry basic-auth then basic-ratelimit: %s", raw)
+	}
+}
+
+func TestCreateRestAPIWithPoliciesValidatesBeforeCallingTheControlPlane(t *testing.T) {
+	s := newSteps(nil, nil)
+	ctx := scenarioContext()
+	if err := s.createRestAPIWithPolicies(ctx, "api", "proj", "/ctx", nil); err == nil {
+		t.Fatal("a missing DocString should be rejected")
+	}
+	for _, content := range []string{"not json", "[]", `[{"name":"basic-ratelimit"}]`} {
+		err := s.createRestAPIWithPolicies(ctx, "api", "proj", "/ctx", &godog.DocString{Content: content})
+		if err == nil || !strings.Contains(err.Error(), "policies DocString") {
+			t.Fatalf("DocString %q: error = %v, want a policies DocString error", content, err)
+		}
 	}
 }

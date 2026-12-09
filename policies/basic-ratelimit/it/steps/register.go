@@ -50,6 +50,8 @@ type Steps struct {
 	topo   *frameworkruntime.Topology
 	funnel *httpx.Funnel
 
+	controlPlane controlPlane
+
 	// now and sleep stand in for the clock in the window step; tests replace them.
 	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration) error
@@ -72,5 +74,7 @@ func newSteps(base requestBase, topo *frameworkruntime.Topology) *Steps {
 func Register(sc *godog.ScenarioContext, base *sharedsteps.Base, topo *frameworkruntime.Topology) {
 	s := newSteps(base, topo)
 	s.registerConcurrent(sc)
+	s.registerReplicas(sc)
 	s.registerWindow(sc)
+	s.registerControlPlane(sc)
 }
