@@ -411,7 +411,7 @@ Feature: Model access control after openai-to-bedrock-transformer
       """
     # The proxy's transformer wraps the provider's error in its own error format.
     Then the response status code should be 404
-    And the response body should match pattern "model_not_found|The requested model is not permitted"
+    And the response should match the expected error response "model-access-control-bedrock-proxy-denied-by-provider"
     When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/amazon.nova-lite-v1:0/converse"
     Then the response status code should be 204
     # Denied by the proxy: its fallback, which the provider allows.

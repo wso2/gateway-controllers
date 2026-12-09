@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": {
+      "code": "404",
+      "message": "{\"error\":{\"message\":\"The requested model is not permitted.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"900908\"}}",
+      "type": "not_found_error"
+    }
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 404
+}
