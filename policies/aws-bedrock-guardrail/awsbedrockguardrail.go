@@ -464,6 +464,13 @@ type AWSBedrockGuardrailPolicyParams struct {
 	// StreamingTextUnitChars is how many characters of assistant text are
 	// batched before each ApplyGuardrail call. Unused when Streaming is false.
 	StreamingTextUnitChars int
+
+	// DisablePIIRestore is request.restorePII set to false: the request phase
+	// masks each ANONYMIZED value with its type ({EMAIL}) and records nothing for
+	// the response to restore, so the response is masked as the guardrail
+	// decides. Stored inverted so the zero value keeps the default (restore).
+	// Request phase only.
+	DisablePIIRestore bool
 }
 
 // extractionPaths returns the JSONPaths to try, in order: jsonPath, then the
@@ -702,6 +709,15 @@ func parseRequestResponseParams(params map[string]interface{}, isResponse bool) 
 		} else {
 			return result, fmt.Errorf("'redactPII' must be a boolean")
 		}
+	}
+
+	// Extract optional restorePII parameter (request phase only)
+	if restorePIIRaw, ok := params["restorePII"]; ok && !isResponse {
+		restorePII, ok := restorePIIRaw.(bool)
+		if !ok {
+			return result, fmt.Errorf("'restorePII' must be a boolean")
+		}
+		result.DisablePIIRestore = !restorePII
 	}
 
 	// Extract optional passthroughOnError parameter
@@ -1610,7 +1626,10 @@ func applyPIIReplacements(content string, replacements []piiReplacement) string 
 //
 //   - redactPII: every reported value becomes "*****".
 //   - request: each ANONYMIZED value becomes a placeholder such as EMAIL_0000,
-//     recorded in metadata so the response can restore it.
+//     recorded in metadata so the response can restore it. With
+//     request.restorePII false it becomes its type in braces, such as {EMAIL},
+//     and nothing is recorded: the response then has nothing to restore, and
+//     every value the guardrail anonymizes in it is masked too.
 //   - response: each ANONYMIZED value becomes its type in braces, such as
 //     {EMAIL}. That value came from the upstream (an LLM answer, an MCP tool
 //     result), so there is nothing to restore it to. A value the request phase
@@ -1732,6 +1751,12 @@ func (p *AWSBedrockGuardrailPolicy) piiReplacements(output *bedrockruntime.Apply
 	})
 
 	replacements := make([]piiReplacement, 0, len(matches))
+	if isRequest && p.requestParams.DisablePIIRestore {
+		for _, m := range matches {
+			replacements = append(replacements, piiReplacement{match: m.match, replacement: "{" + m.entityType + "}"})
+		}
+		return replacements
+	}
 	if isRequest {
 		if restored == nil {
 			restored = make(map[string]string)
