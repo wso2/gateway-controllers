@@ -86,9 +86,10 @@ module, which the workspace does not list. Run `make it-workspace` again after a
 | Variable | Meaning |
 | --- | --- |
 | `POLICIES` | Comma-separated policies. Defaults to every policy that has an `it/it-suite.yaml`. |
-| `GATEWAY_VERSION` | `1.2.0`, `1.1.0` or `latest`. Default `1.2.0`. |
+| `GATEWAY_VERSION` | `1.2.0`, `1.1.0`, `latest`, or an update-level tag such as `1.2.0.5` (the images of that U2 update; use it with `GATEWAY_HOST=registry.wso2.com/wso2-api-platform` after `docker login registry.wso2.com`). Default `1.2.0`. |
 | `GATEWAY_HOST` | Image repository prefix for the gateway controller, runtime and builder images when they are not under `ghcr.io/wso2/api-platform`. The 1.1.0 images are patched, because the stock 1.1.0 builder cannot build policies that need a newer Go, so 1.1.0 runs use `docker.io/isurangaws`, which publishes all three. |
 | `GATEWAY_POLICIES` | Comma-separated policies to build into the shared gateway. Defaults to every policy of the repository. |
+| `GATEWAY_EXCLUDE_POLICIES` | Comma-separated policies to leave out of the shared gateway, for a gateway whose builder cannot build them. No leg uses it now. |
 | `DB` | Limit the run to `sqlite`, `postgres` or `sqlserver`. All three run by default. |
 | `BLOCK_PARALLEL` | How many blocks run at the same time across all selected suites; a block starts as soon as another ends. Each block boots its own gateway, testbench and database, so size it to the machine. Default `12`, at least `1`. `make it` ignores the `parallel` of the suite files; a suite run directly with `go test` still uses it. |
 | `IT_TIMELINE` | A file path. When set, the run writes how long each block took, when it started, which lane ran it, and the machine's CPU and RAM during the run, to that file as JSON. The workflow sets it and renders it into the run summary. |
@@ -263,9 +264,14 @@ A policy can import another one through its `go.mod`, use another one beside it 
 or rely on the policies the gateway controller requires. A change to any of them can break its
 tests, so they all run.
 
-One workflow run builds the gateway once for each of gateway 1.2.0, 1.1.0 and latest and executes
-every suite on it, each on all three databases (SQL Server only from 1.2.0). The standards check
-runs on the shared steps and on every policy's steps, features and suite file.
+One workflow run builds the gateway once for each of four legs (the GA 1.2.0 and 1.1.0, the latest
+U2 update of 1.2.0, and latest) and executes every suite on it, each on all three databases (SQL
+Server only from 1.2.0). The U2 leg resolves the newest `1.2.0.N` tag in `registry.wso2.com`
+(`scripts/it/latest-u2-tag.sh`) and needs the `HARBOR_REGISTRY_USERNAME` and
+`HARBOR_REGISTRY_PASSWORD` secrets, so a pull request from a fork runs the other three. There is
+no 1.1.0 U2 leg: the 1.1.0 U2 gateway lacks the xDS snapshot lock fix (wso2/api-platform#2739), so
+deployed APIs randomly vanish from the router. The
+standards check runs on the shared steps and on every policy's steps, features and suite file.
 
 The workflow selects them with `scripts/it/changed-policies.py --policies all`. A manual run takes
 `policies` (comma-separated, or `all`) and passes it to the same script. The script rejects an

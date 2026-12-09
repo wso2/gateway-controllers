@@ -55,7 +55,7 @@ validate-codecov-config: ## Verify codecov.yml lists every policy (used in CI)
 # to one database (sqlite, postgres or sqlserver); GATEWAY_HOST replaces the image repository prefix.
 # One run builds the gateway once, on the base images of GATEWAY_VERSION, and every selected suite
 # boots that build. It carries every policy of the repository; GATEWAY_POLICIES, a comma-separated
-# list, narrows it. BLOCK_PARALLEL is the number of blocks, each with its own gateway, testbench and
+# list, narrows it, and GATEWAY_EXCLUDE_POLICIES leaves out the policies a gateway's builder cannot build. BLOCK_PARALLEL is the number of blocks, each with its own gateway, testbench and
 # database, that run at once across all selected suites: as soon as one ends, the next starts.
 # IT_TIMELINE, a file path, makes the run write how long each block took to that file, as JSON.
 # The suites are Go modules that share one framework version, the one tests/it/go.mod requires. The
@@ -82,6 +82,7 @@ it: ## Build the gateway once, then run the integration suites of the selected p
 	@envfile=$$(mktemp); \
 	(cd tests/it && go run ./cmd/build-gateway -policies-dir ../../policies -version $(GATEWAY_VERSION) \
 		$(if $(GATEWAY_HOST),-host $(GATEWAY_HOST)) $(if $(GATEWAY_POLICIES),-policies "$(GATEWAY_POLICIES)") \
+		$(if $(GATEWAY_EXCLUDE_POLICIES),-exclude "$(GATEWAY_EXCLUDE_POLICIES)") \
 		$(if $(IT_COVERAGE_DIR),-coverage) -env-file "$$envfile") || { rm -f "$$envfile"; exit 1; }; \
 	set -a; . "$$envfile"; set +a; rm -f "$$envfile"; \
 	cd tests/it && go run ./cmd/run-suites -policies-dir ../../policies -policies "$(subst $(space),$(comma),$(IT_POLICIES))" \
