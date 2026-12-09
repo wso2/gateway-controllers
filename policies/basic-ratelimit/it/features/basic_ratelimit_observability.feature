@@ -16,16 +16,15 @@
 # under the License.
 
 @basic-ratelimit
-Feature: Basic rate limiting policy in responses, logs, analytics and metrics
+Feature: Basic rate limiting policy in responses, logs and analytics
   As an API operator
-  I want throttling to be visible to clients, in analytics and in metrics without exposing request data
+  I want throttling to be visible to clients and in analytics without exposing request data
   So that I can see when clients are throttled without leaking what they sent
 
   # A throttled request's analytics event has the API context as its path, without the
   # operation's path. Request data is marked with recognisable values, so a check can show it did
-  # not reach the 429, the gateway runtime's log or the metrics. Gateways up to 1.2.0 do not record
-  # a policy's fault in analytics, so the fault scenario skips them. The suite's gateway has the
-  # policy engine's Prometheus metrics switched on (overlays/metrics.toml).
+  # not reach the 429 or the gateway runtime's log. Gateways up to 1.2.0 do not record a policy's
+  # fault in analytics, so the fault scenario skips them.
 
   Background:
     Given the gateway services are running
@@ -113,41 +112,3 @@ Feature: Basic rate limiting policy in responses, logs, analytics and metrics
       | level     | code   | apiPolicies | opPolicies |
       | operation | 900802 | [] | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":1,"duration":"1h"}]}}] |
       | API       | 900800 | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":1,"duration":"1h"}]}}] | [] |
-
-  # A throttle is an immediate response, which the policy engine counts as a short circuit of the
-  # policy that produced it. The requests carry a marked header, which must not reach the metrics.
-  Scenario: Inspect 429 responses, logs, analytics, and metrics during normal and exceeded traffic (metrics)
-    Given I generate a unique value from "brl-metrics" and store it as "apiName"
-    And I generate a unique API version from "brl-metrics" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-metrics" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion} |
-      | name                   | ${CTX:apiName} |
-      | spec.displayName       | ${CTX:apiName} |
-      | spec.version           | ${CTX:apiVersion} |
-      | spec.context           | ${CTX:apiContext}/$version |
-      | spec.upstream.main.url | http://testbench:3000 |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/limited","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":1,"duration":"1h"}]}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-
-    When I wait until the current "1h" rate limit window has at least 60 seconds left
-    And I note the policy engine counter "short_circuits_total" for series labelled {policy_name="basic-ratelimit"}
-    And I set header "X-Brl-Secret" to "brl-metrics-secret-marker"
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
-    Then the response status code should be 200
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
-    Then the response status code should be 429
-
-    When I clear all headers
-    And I authenticate using basic auth as "admin"
-    Then the policy engine counter "short_circuits_total" for series labelled {policy_name="basic-ratelimit"} should have grown by at least 1
-
-    When I send a "GET" request to the "policy-engine-metrics" service at "/metrics"
-    Then the response status code should be 200
-    And the response body should not contain "brl-metrics-secret-marker"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404

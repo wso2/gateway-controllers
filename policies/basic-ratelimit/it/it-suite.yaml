@@ -34,17 +34,14 @@ defaults:
     propagation: 60s
 
 blocks:
-  # The policy engine's metrics are off by default. The overlay switches them on for the metrics
-  # scenario; it adds metrics servers and counters and changes no request handling. Every scenario
-  # uses an API of its own and checks only that API's counts, analytics events and log lines, and
-  # the metrics check asks only for growth, so all five runners run at once.
+  # Every scenario uses an API of its own and checks only that API's counts, analytics events and
+  # log lines, so all five runners run at once.
   - name: basic-ratelimit
     parallel: 5
     components:
       - name: platform-gateway
         db:
           matrix: [sqlite, postgres, sqlserver]
-        overlay: overlays/metrics.toml
       - name: testbench
     runners:
       - name: basic-ratelimit
@@ -63,6 +60,22 @@ blocks:
       - name: basic-ratelimit-observability
         features:
           - features/basic_ratelimit_observability.feature
+
+  # The policy engine's metrics are off by default; the overlay switches them on. The throttle
+  # counter is labelled only by policy name, so the metrics feature runs alone in this block, where
+  # no other scenario's throttle can raise it.
+  - name: basic-ratelimit-metrics
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/metrics.toml
+      - name: testbench
+    runners:
+      - name: basic-ratelimit-metrics
+        features:
+          - features/basic_ratelimit_metrics.feature
 
   # The restart scenarios restart the gateway runtime and the controller, which would break any
   # scenario running beside them, so they have a block of their own.
