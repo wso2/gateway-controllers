@@ -72,7 +72,10 @@ Feature: mcp-authz with a real MCP SDK client
       """
     Then the MCP SDK tool result text should be "The sum of 1 and 2 is 3."
 
-    When I clear all headers
+    # Close the client while the proxy still exists, so that, when the upstream keeps a session,
+    # the gateway can still pass the session's DELETE to it.
+    When I close the MCP SDK client
+    And I clear all headers
     And I authenticate using basic auth as "admin"
     And I delete the MCP proxy "${CTX:mcpName}"
     Then the response should be successful

@@ -52,6 +52,10 @@ import (
 // the gateway returned. Connecting and calling a tool therefore clear the published response, so
 // a generic response assertion placed after one fails instead of passing against an earlier
 // request.
+//
+// A scenario closes its client before it deletes the proxy: closing tells a server that keeps
+// sessions to end the session, and once the proxy is gone the gateway can no longer pass that on.
+// The After hook closes whatever client a scenario leaves open, a failed one included.
 
 const (
 	// keyMCPSDKSession is the runner-local key the open SDK session is kept under between steps.
@@ -76,6 +80,7 @@ func (g *Gateway) registerMCPClientSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the MCP SDK session should have (a|no) session id$`, g.mcpSDKSessionIDShouldBe)
 	sc.Step(`^the MCP SDK client calls the tool "([^"]*)" with arguments:$`, g.mcpSDKCallTool)
 	sc.Step(`^the MCP SDK tool result text should be "([^"]*)"$`, g.mcpSDKToolResultTextShouldBe)
+	sc.Step(`^I close the MCP SDK client$`, g.mcpSDKClose)
 	sc.After(func(ctx context.Context, _ *godog.Scenario, err error) (context.Context, error) {
 		closeMCPSDKSession(ctx)
 		return ctx, err
@@ -203,7 +208,9 @@ func (g *Gateway) mcpSDKCallTool(ctx context.Context, name string, arguments *go
 	return nil
 }
 
-// mcpSDKToolResultTextShouldBe checks the text of the last tool call's answer.
+// mcpSDKToolResultTextShouldBe checks that the last tool call succeeded and answered with the
+// text. A tool that ran but failed answers with isError set and no JSON-RPC error, so its text
+// alone does not show that the call succeeded.
 func (g *Gateway) mcpSDKToolResultTextShouldBe(ctx context.Context, want string) error {
 	opened, err := currentMCPSDKSession(ctx)
 	if err != nil {
@@ -212,9 +219,28 @@ func (g *Gateway) mcpSDKToolResultTextShouldBe(ctx context.Context, want string)
 	if opened.result == nil {
 		return errors.New("no tool has been called with the MCP SDK client yet")
 	}
+	if opened.result.IsError {
+		return fmt.Errorf("expected the tool to succeed with the text %q, but it reported an error: %q",
+			want, opened.result.Text)
+	}
 	if opened.result.Text != want {
-		return fmt.Errorf("expected the tool result text %q, got %q (isError=%v)",
-			want, opened.result.Text, opened.result.IsError)
+		return fmt.Errorf("expected the tool result text %q, got %q", want, opened.result.Text)
+	}
+	return nil
+}
+
+// mcpSDKClose ends the scenario's SDK session and forgets it. A server that keeps sessions is sent
+// a DELETE; the step fails when that DELETE fails or is answered with a status other than 2xx or
+// 404 (mcpx counts 404 as a session that is already gone).
+func (g *Gateway) mcpSDKClose(ctx context.Context) error {
+	opened, err := currentMCPSDKSession(ctx)
+	if err != nil {
+		return err
+	}
+	httpx.ClearPublished(ctx)
+	tcontext.Remove(ctx, keyMCPSDKSession)
+	if err := opened.session.Close(); err != nil {
+		return fmt.Errorf("closing the MCP SDK client: %w", err)
 	}
 	return nil
 }

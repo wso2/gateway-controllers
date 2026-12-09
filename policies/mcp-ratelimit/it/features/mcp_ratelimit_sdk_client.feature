@@ -77,7 +77,10 @@ Feature: mcp-ratelimit with a real MCP SDK client
       """
     Then the MCP SDK tool result text should be "The sum of 40 and 60 is 100."
 
-    When I delete the MCP proxy "${CTX:mcpName}"
+    # Close the client while the proxy still exists, so that, when the upstream keeps a session,
+    # the gateway can still pass the session's DELETE to it.
+    When I close the MCP SDK client
+    And I delete the MCP proxy "${CTX:mcpName}"
     Then the response should be successful
 
     Examples: handshakes

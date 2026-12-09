@@ -4911,6 +4911,7 @@ func TestMCPSDKStepsNeedAnOpenSession(t *testing.T) {
 	require.ErrorContains(t, gateway.mcpSDKSessionIDShouldBe(ctx, "a"), "no MCP SDK session is open")
 	require.ErrorContains(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()), "no MCP SDK session is open")
 	require.ErrorContains(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "x"), "no MCP SDK session is open")
+	require.ErrorContains(t, gateway.mcpSDKClose(ctx), "no MCP SDK session is open")
 
 	gateway, ctx = mcpConnected(t, mcpDiscoverServer(t))
 	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "hello"), "unknown handshake")
@@ -5029,4 +5030,55 @@ func TestMCPSDKReconnectEndsTheEarlierSession(t *testing.T) {
 
 	closeMCPSDKSession(ctx)
 	require.Equal(t, int32(2), deletes.Load())
+}
+
+// A tool that ran but failed answers with isError set and no JSON-RPC error. The result step fails
+// on it even when the text is the one expected.
+func TestMCPSDKToolResultStepRejectsAToolError(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "steps-test", Version: "1.0.0"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "add", Description: "Fails with the usual answer"},
+		func(context.Context, *mcp.CallToolRequest, mcpAddInput) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: "The sum of 1 and 2 is 3."}}}, nil, nil
+		})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Stateless: true})
+
+	gateway, ctx := mcpConnected(t, startMCPServer(t, handler))
+	require.NoError(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()))
+	require.ErrorContains(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "The sum of 1 and 2 is 3."),
+		"it reported an error")
+}
+
+// Closing the client sends the DELETE that ends the session and forgets the session, so a later
+// SDK step reports that no session is open. A DELETE the server refuses fails the step, and the
+// session is forgotten all the same.
+func TestMCPSDKCloseStepEndsTheSession(t *testing.T) {
+	var deletes atomic.Int32
+	var refuse atomic.Bool
+	legacy := mcpLegacyHandler()
+	server := startMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+			if refuse.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+		legacy.ServeHTTP(w, r)
+	}))
+
+	gateway, ctx := mcpConnected(t, server)
+	require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{StatusCode: http.StatusOK}))
+	require.NoError(t, gateway.mcpSDKClose(ctx))
+	require.Equal(t, int32(1), deletes.Load(), "closing must end the session on the server")
+	_, err := httpx.Published(ctx)
+	require.ErrorContains(t, err, "no response has been published", "closing must clear it")
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "initialize"), "no MCP SDK session is open")
+
+	refuse.Store(true)
+	require.NoError(t, gateway.mcpSDKConnect(ctx, "/mcp"))
+	require.ErrorContains(t, gateway.mcpSDKClose(ctx), "closing the MCP SDK client")
+	require.Equal(t, int32(2), deletes.Load())
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "initialize"), "no MCP SDK session is open")
 }
