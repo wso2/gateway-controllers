@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,6 +62,77 @@ func (f fakeBase) RequestHost(context.Context) string { return "" }
 
 func scenarioContext() context.Context {
 	return tcontext.WithLocal(context.Background(), tcontext.NewLocal("test-runner"))
+}
+
+func TestCheckStatusSplit(t *testing.T) {
+	tests := []struct {
+		name     string
+		statuses []int
+		want     map[int]int
+		wantErr  string
+	}{
+		{name: "exact split", statuses: []int{200, 429, 200, 429, 200}, want: map[int]int{200: 3, 429: 2}},
+		{name: "all one status", statuses: []int{200, 200}, want: map[int]int{200: 2, 429: 0}},
+		{name: "too many admitted", statuses: []int{200, 200, 200}, want: map[int]int{200: 2, 429: 1},
+			wantErr: "status 200: want 2, got 3"},
+		{name: "too many rejected", statuses: []int{200, 429, 429}, want: map[int]int{200: 2, 429: 1},
+			wantErr: "status 429: want 1, got 2"},
+		{name: "unexpected status", statuses: []int{200, 500}, want: map[int]int{200: 1, 429: 1},
+			wantErr: "status 500: want 0, got 1"},
+		{name: "no responses", statuses: nil, want: map[int]int{200: 0, 429: 0}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkStatusSplit(tc.statuses, tc.want)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case tc.wantErr != "" && err == nil:
+				t.Fatalf("expected an error containing %q", tc.wantErr)
+			case tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr):
+				t.Fatalf("error %q does not contain %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestSendConcurrentSplit(t *testing.T) {
+	var served atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Scenario") != "yes" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if served.Add(1) > 3 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	s := newSteps(fakeBase{url: server.URL, headers: map[string]string{"X-Scenario": "yes"}}, nil)
+
+	if err := s.sendConcurrentSplit(scenarioContext(), 5, "get", "/limited", 3, 200, 2, 429); err != nil {
+		t.Fatalf("a 3/2 split should match: %v", err)
+	}
+	if err := s.sendConcurrentSplit(scenarioContext(), 5, "GET", "/limited", 5, 200, 0, 429); err == nil {
+		t.Fatal("a split that does not match should fail")
+	}
+	if err := s.sendConcurrentSplit(scenarioContext(), 0, "GET", "/limited", 0, 200, 0, 429); err == nil {
+		t.Fatal("a zero request count should be rejected")
+	}
+}
+
+func TestSendConcurrentSplitReportsTransportErrors(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	url := server.URL
+	server.Close()
+
+	s := newSteps(fakeBase{url: url}, nil)
+	if err := s.sendConcurrentSplit(scenarioContext(), 2, "GET", "/x", 2, 200, 0, 429); err == nil {
+		t.Fatal("an unreachable gateway should fail the step")
+	}
 }
 
 func TestWaitForWindowRoom(t *testing.T) {

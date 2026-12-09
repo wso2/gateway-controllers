@@ -71,5 +71,6 @@ func newSteps(base requestBase, topo *frameworkruntime.Topology) *Steps {
 // Register binds the policy's own steps to the scenario.
 func Register(sc *godog.ScenarioContext, base *sharedsteps.Base, topo *frameworkruntime.Topology) {
 	s := newSteps(base, topo)
+	s.registerConcurrent(sc)
 	s.registerWindow(sc)
 }
