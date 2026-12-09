@@ -305,6 +305,10 @@ component_management:
       name: set-headers
       paths:
         - policies/set-headers/**
+    - component_id: soap-to-rest
+      name: soap-to-rest
+      paths:
+        - policies/soap-to-rest/**
     - component_id: subscription-validation
       name: subscription-validation
       paths:
