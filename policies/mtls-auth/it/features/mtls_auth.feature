@@ -97,6 +97,7 @@ Feature: Authenticating API callers with a client certificate
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with no client certificate
     Then the response status code should be 401
     And the response body should be:
@@ -140,6 +141,7 @@ Feature: Authenticating API callers with a client certificate
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid"
     Then the response status code should be 200
     And the response should not contain echoed header "x-forwarded-client-cert"
@@ -161,6 +163,7 @@ Feature: Authenticating API callers with a client certificate
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid"
     Then the response status code should be 200
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-renewed"
@@ -183,6 +186,7 @@ Feature: Authenticating API callers with a client certificate
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid"
     Then the response status code should be 200
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-renewed"
@@ -203,6 +207,7 @@ Feature: Authenticating API callers with a client certificate
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-no-san"
     Then the response status code should be 200
     When I update API "${CTX:apiName}" from "resources/templates/rest-api.yaml" with values:
@@ -234,6 +239,7 @@ Feature: Authenticating API callers with a client certificate
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-wrong-ca"
     Then the response status code should be 401
     Given the certificate fixture "ca-b" is pooled as "${CTX:caB}" with usage "downstream"
@@ -256,6 +262,7 @@ Feature: Authenticating API callers with a client certificate
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid"
     Then the response status code should be 200
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-wrong-ca"
@@ -446,6 +453,7 @@ Feature: Authenticating API callers with a client certificate
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and store it as "token"
     And I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid" and bearer token "${CTX:token}"
     Then the response status code should be 200

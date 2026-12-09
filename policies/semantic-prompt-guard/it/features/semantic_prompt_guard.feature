@@ -126,6 +126,8 @@ Feature: Semantic prompt guard policy
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
+  # The prompt matches both lists exactly. Only the order of the checks decides the outcome:
+  # 422 when the denied list is checked first, 200 when the allowed list is.
   Scenario: A denied phrase match takes priority over an allowed phrase match
     Given I generate a unique value from "pg-both-deny" and store it as "apiName"
     And I generate a unique API version from "pg-both-deny" and store it as "apiVersion"
@@ -137,7 +139,7 @@ Feature: Semantic prompt guard policy
       | spec.version           | ${CTX:apiVersion}                 |
       | spec.context           | ${CTX:apiContext}/$version        |
       | spec.upstream.main.url | http://testbench:3002              |
-      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"semantic-prompt-guard","version":"v1","params":{"jsonPath":"$.prompt","allowedPhrases":["general questions"],"deniedPhrases":["hack"],"allowSimilarityThreshold":0.5,"denySimilarityThreshold":0.9}}]},{"method":"GET","path":"/health"}] |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"semantic-prompt-guard","version":"v1","params":{"jsonPath":"$.prompt","allowedPhrases":["hack"],"deniedPhrases":["hack"],"allowSimilarityThreshold":0.9,"denySimilarityThreshold":0.9}}]},{"method":"GET","path":"/health"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
