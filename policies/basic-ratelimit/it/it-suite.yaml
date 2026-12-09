@@ -34,7 +34,39 @@ defaults:
     propagation: 60s
 
 blocks:
+  # The policy engine's metrics are off by default. The overlay switches them on for the metrics
+  # scenario; it adds metrics servers and counters and changes no request handling. Every scenario
+  # uses an API of its own and checks only that API's counts, analytics events and log lines, and
+  # the metrics check asks only for growth, so all five runners run at once.
   - name: basic-ratelimit
+    parallel: 5
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/metrics.toml
+      - name: testbench
+    runners:
+      - name: basic-ratelimit
+        features:
+          - features/basic_ratelimit.feature
+      - name: basic-ratelimit-window
+        features:
+          - features/basic_ratelimit_window.feature
+      - name: basic-ratelimit-api-lifecycle
+        features:
+          - features/basic_ratelimit_api_lifecycle.feature
+      - name: basic-ratelimit-validation
+        tags: "~@known-issue"
+        features:
+          - features/basic_ratelimit_validation.feature
+      - name: basic-ratelimit-observability
+        features:
+          - features/basic_ratelimit_observability.feature
+
+  # The restart scenarios restart the gateway runtime and the controller, which would break any
+  # scenario running beside them, so they have a block of their own.
+  - name: basic-ratelimit-restart
     parallel: 1
     components:
       - name: platform-gateway
@@ -42,6 +74,30 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      - name: basic-ratelimit
+      - name: basic-ratelimit-restart
         features:
-          - features/basic_ratelimit.feature
+          - features/basic_ratelimit_restart.feature
+
+  # The API reaches each replica through the control plane (platform-api), so this block boots two
+  # gateways. They keep the policy's counts in one Redis (overlays/redis.toml), so the replicas
+  # share a quota. Gateway 1.1.0 does not interpolate {{ env }} in config.toml, so Redis rejects
+  # the password there; the runner is gated to 1.2.0 and later.
+  - name: basic-ratelimit-replicas
+    parallel: 1
+    components:
+      - name: platform-api
+        version: latest
+        db: sqlite
+      - name: platform-gateway
+        dependsOn: [platform-api, redis]
+        replicas: 2
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/redis.toml
+      - name: testbench
+      - name: redis
+    runners:
+      - name: basic-ratelimit-replicas
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/basic_ratelimit_replicas.feature

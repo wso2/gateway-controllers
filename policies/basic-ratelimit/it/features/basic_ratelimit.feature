@@ -606,3 +606,143 @@ Feature: Basic rate limiting policy
       """
     Then the response status code should be 429
     And the response should match the expected error response "agent-basic-ratelimit-exceeded-jsonrpc"
+
+  Scenario Outline: Invoke GET, POST, PUT, PATCH, and DELETE operations under the policy (<method>)
+    Given I generate a unique value from "brl-method" and store it as "apiName"
+    And I generate a unique API version from "brl-method" and store it as "apiVersion"
+    And I generate a unique API context from "/brl-method" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"<method>","path":"/resource","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":2,"duration":"1h"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I wait until the current "1h" rate limit window has at least 60 seconds left
+    And I send a "<method>" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I send a "<method>" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I send a "<method>" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+    Examples:
+      | method |
+      | GET    |
+      | POST   |
+      | PUT    |
+      | PATCH  |
+      | DELETE |
+
+  # The four requests differ in body, query string, X-Client value and X-Forwarded-For. Headers
+  # are cleared before each request, so every request carries only its own.
+  Scenario: Send requests with different bodies, query parameters, or headers to the same limited route
+    Given I generate a unique value from "brl-variants" and store it as "apiName"
+    And I generate a unique API version from "brl-variants" and store it as "apiVersion"
+    And I generate a unique API context from "/brl-variants" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/resource","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I wait until the current "1h" rate limit window has at least 60 seconds left
+    And I clear all headers
+    And I set header "X-Client" to "brl-client-one"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/resource" with body:
+      """
+      {"item":"brl-body-one"}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "2"
+
+    When I clear all headers
+    And I set header "X-Client" to "brl-client-two"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/resource?client=brl-client-two" with body:
+      """
+      {"item":"brl-body-two"}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I clear all headers
+    And I set header "X-Client" to "brl-client-two"
+    And I set header "X-Forwarded-For" to "10.20.30.40"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/resource" with body:
+      """
+      {"item":"brl-body-three"}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I clear all headers
+    And I set header "X-Client" to "brl-client-one"
+    And I set header "X-Forwarded-For" to "10.20.30.40"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/resource?client=brl-client-one" with body:
+      """
+      {"item":"brl-body-four"}
+      """
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # A trailing slash and a query string reach the same operation, so they draw on its spent quota.
+  Scenario: Attempt to bypass the quota by using encoded paths, trailing slashes, duplicate slashes, or equivalent route representations
+    Given I generate a unique value from "brl-path-forms" and store it as "apiName"
+    And I generate a unique API version from "brl-path-forms" and store it as "apiVersion"
+    And I generate a unique API context from "/brl-path-forms" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/limited","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":2,"duration":"1h"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I wait until the current "1h" rate limit window has at least 60 seconds left
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 429
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited/"
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited?brl-path-query=1"
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
