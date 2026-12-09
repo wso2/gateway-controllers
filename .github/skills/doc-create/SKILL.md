@@ -30,13 +30,32 @@ Create/update `metadata.json` using this exact shape:
   "version": "<POLICY_VERSION>",
   "provider": "<PROVIDER_NAME>",
   "categories": ["CATEGORY_1"],
-  "description": "<DESCRIPTION>"
+  "description": "<DESCRIPTION>",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }
 ```
 
 Conventions observed in this repo:
 - `provider` is typically `WSO2`.
 - `version` is typically `0.1` for `v0.1/` docs.
+
+`flows` states which directions of the policy chain the policy acts on. Fill it from the policy's code, not from its description:
+- `supported`: the policy has active logic in this flow (an `On<Request|Response>*` handler that does work). If a flow is buffered only so another flow can read it, it is not supported. For example, llm-cost buffers the request body only to read the model name, so its request flow is not supported.
+- `configurable`: the flow can be switched on or off through the policy's parameters, either with an `enabled` flag or by adding or leaving out the flow's `request` / `response` block.
+- `defaultEnabled`: whether the flow runs when the user has not switched it on or off. For an `enabled` flag this is the flag's default in code. For a flow switched on by adding its parameter block it is `false`. A supported flow that is not configurable is `true`. An unsupported flow is `false`.
+
+Examples: aws-bedrock-guardrail is `request` {true, true, true} / `response` {true, true, false}. pii-masking-regex is {true, false, true} on both flows. llm-cost is `request` {false, false, false} / `response` {true, false, true}.
 
 ### Documentation Structure (Strict)
 

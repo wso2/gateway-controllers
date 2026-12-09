@@ -7,5 +7,17 @@
     "MCP",
     "Security"
   ],
-  "description": "Validates incoming MCP requests for conformance with the MCP specification applicable to the declared protocol version."
+  "description": "Validates incoming MCP requests for conformance with the MCP specification applicable to the declared protocol version.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

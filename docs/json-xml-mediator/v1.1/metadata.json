@@ -6,5 +6,17 @@
   "categories": [
     "Transformation"
   ],
-  "description": "Mediates request and response payloads between downstream and upstream JSON/XML formats.\nAutomatically converts requests from the downstream format to the upstream format, and responses\nfrom the upstream format back to the downstream format."
+  "description": "Mediates request and response payloads between downstream and upstream JSON/XML formats.\nAutomatically converts requests from the downstream format to the upstream format, and responses\nfrom the upstream format back to the downstream format.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    }
+  }
 }

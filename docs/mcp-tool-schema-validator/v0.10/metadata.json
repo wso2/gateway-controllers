@@ -7,5 +7,17 @@
     "MCP",
     "Security"
   ],
-  "description": "Validates MCP tools/call arguments and structured results against JSON Schemas configured per tool."
+  "description": "Validates MCP tools/call arguments and structured results against JSON Schemas configured per tool.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    }
+  }
 }

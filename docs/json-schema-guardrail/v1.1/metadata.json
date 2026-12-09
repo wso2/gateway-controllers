@@ -7,5 +7,17 @@
     "Guardrails",
     "AI"
   ],
-  "description": "Validates request or response body content against a JSON Schema.\nSupports JSONPath extraction to validate specific fields within JSON payloads.\nCan be configured with inverted logic to pass when schema validation fails.\nSupports separate configuration for request and response phases."
+  "description": "Validates request or response body content against a JSON Schema.\nSupports JSONPath extraction to validate specific fields within JSON payloads.\nCan be configured with inverted logic to pass when schema validation fails.\nSupports separate configuration for request and response phases.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    },
+    "response": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": true
+    }
+  }
 }
