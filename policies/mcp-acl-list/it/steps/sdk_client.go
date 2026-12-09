@@ -18,7 +18,7 @@
 
 package steps
 
-// The steps in this file drive an MCP proxy with a real MCP SDK client (tests/it/common/mcpsdk)
+// The steps in this file drive an MCP proxy with a real MCP SDK client (the framework's core/util/mcpx)
 // instead of JSON-RPC bodies written by hand. The SDK chooses the handshake from the server's
 // answer, so the steps check afterwards which handshake really happened.
 
@@ -32,10 +32,10 @@ import (
 
 	"github.com/cucumber/godog"
 
+	"github.com/wso2/api-platform/tests/framework/core/util/mcpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/retry"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 
-	"github.com/wso2/gateway-controllers/tests/it/common/mcpsdk"
 	stepscommon "github.com/wso2/gateway-controllers/tests/it/common/steps/common"
 )
 
@@ -49,8 +49,8 @@ const (
 
 // sdkSession is the scenario's open SDK session and the answer to its last tool call.
 type sdkSession struct {
-	session *mcpsdk.Session
-	result  *mcpsdk.ToolResult
+	session *mcpx.Session
+	result  *mcpx.ToolResult
 }
 
 // registerSDKClient binds the MCP SDK client steps, and closes a scenario's session when it ends.
@@ -80,17 +80,17 @@ func (s *Steps) connectSDKClient(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	opts := mcpsdk.Options{Endpoint: target, Headers: s.base.ScenarioHeaders(ctx), Host: s.base.RequestHost(ctx)}
+	opts := mcpx.Options{Headers: s.base.ScenarioHeaders(ctx), Host: s.base.RequestHost(ctx)}
 
 	session, err := retry.Until(ctx, retry.Options{},
-		func(ctx context.Context) (*mcpsdk.Session, error) {
-			session, connectErr := mcpsdk.Connect(ctx, opts)
+		func(ctx context.Context) (*mcpx.Session, error) {
+			session, connectErr := mcpx.Connect(ctx, target, opts)
 			if connectErr != nil {
 				return nil, retry.Transient(connectErr)
 			}
 			return session, nil
 		},
-		func(session *mcpsdk.Session) bool { return session != nil },
+		func(session *mcpx.Session) bool { return session != nil },
 	)
 	if err != nil {
 		return fmt.Errorf("connecting an MCP SDK client to %s: %w", target, err)
