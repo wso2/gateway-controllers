@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": {
+      "code": "configuration_error",
+      "message": "The request could not be processed.",
+      "type": "server_error"
+    }
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 500
+}

@@ -195,6 +195,7 @@ Feature: Client certificates relayed in a header by a front proxy
       | spec.operations        | [{"method":"GET","path":"/anything"}]                                                                                  |
     Then the response should be successful
     And I send a "GET" request to "${CTX:nofwdContext}/${CTX:nofwdVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:nofwdContext}/${CTX:nofwdVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:nofwdContext}/${CTX:nofwdVersion}/anything" with client certificate "edge-lb" and header "X-WSO2-CLIENT-CERTIFICATE" carrying certificate "client-valid"
     Then the response status code should be 200
     And the response should not contain echoed header "x-wso2-client-certificate"
@@ -221,6 +222,7 @@ Feature: Client certificates relayed in a header by a front proxy
     Then the response should be successful
     And the response should include a warning with code "MTLS_ACCEPT_NAMES_RELAY_AUTHORITY" for field "spec.policies[0].params.accept[0].ca"
     And I send a "GET" request to "${CTX:lbContext}/${CTX:lbVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:lbContext}/${CTX:lbVersion}/anything" to its upstream
     And I wait for the analytics collector to settle
     And I reset the analytics collector
     When I send a "GET" request over HTTPS to "${CTX:lbContext}/${CTX:lbVersion}/anything" with client certificate "edge-lb"

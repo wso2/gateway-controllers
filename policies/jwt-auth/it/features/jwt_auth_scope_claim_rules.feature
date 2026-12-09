@@ -41,6 +41,7 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     # Token has both required scopes -> authorized
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and scope "api:read api:deploy api:write" and store it as "token"
@@ -77,6 +78,7 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     # allOf satisfied AND one anyOf scope present -> authorized
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and scope "api:read api:deploy api:update" and store it as "token"
@@ -142,6 +144,7 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     # department in {platform, engineering} AND status=suspended AND role=internal -> authorized
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "department=platform,status=suspended,role=internal" and store it as "token"
@@ -214,6 +217,7 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     # All satisfied: scope allOf+anyOf and claim allOf+anyOf -> authorized
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token", scope "api:read api:deploy api:write" and claims "status=active,department=platform" and store it as "token"
@@ -267,6 +271,7 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/op1" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/op1" to its upstream
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/op2" until status 401
 
     # Token A: scope "api:read api:write", role=admin, status=inactive, department=sales.
@@ -313,6 +318,7 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
 
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     # Satisfies the NEW params (scope allOf+anyOf, claim allOf+anyOf); fails the deprecated ones,
     # which are ignored -> authorized.
@@ -378,6 +384,7 @@ Feature: JWT scope and claim authorization rules
       | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks"],"scopes":{"allOf":["api:admin"]}}}]}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContextB}/${CTX:apiVersionB}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContextA}/${CTX:apiVersionA}/protected" to its upstream
 
     # The first API has no scope requirement, so it accepts the token and caches the verdict.
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and scope "api:read" and store it as "token"
@@ -418,6 +425,7 @@ Feature: JWT scope and claim authorization rules
       | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks"]}}]}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     # No scope requirement yet: the token is accepted and its verdict cached.
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and scope "api:read" and store it as "token"

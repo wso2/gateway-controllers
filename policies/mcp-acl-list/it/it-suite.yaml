@@ -17,8 +17,8 @@
 # --------------------------------------------------------------------
 
 # The integration suite of the mcp-acl-list policy. Feature paths are relative to this directory.
-# Give a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release
-# newer than the oldest one tested.
+# Give a runner a tags entry, such as "gateway-version>1.2.0", only when its scenarios apply to some
+# of the gateway releases tested, not to all of them.
 
 suite: mcp-acl-list
 
@@ -42,10 +42,16 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
+      # Handshake-style requests and a version-neutral upstream path, so no version tag.
       - name: mcp-acl-list-policy
-        tags: "gateway-version>1.2.0"
         features:
           - features/mcp_acl_list.feature
+      # Gateways 1.1.0 and 1.2.0 refuse an MCP proxy with specVersion 2026-07-28 and have no MCP
+      # resolver, so the 2026-07-28 scenario needs a newer gateway.
+      - name: mcp-acl-list-latest-gateway
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_acl_list_latest_gateway.feature
       - name: mcp-acl-list
         features:
           - features/mcp_acl_list_error_compatibility.feature
