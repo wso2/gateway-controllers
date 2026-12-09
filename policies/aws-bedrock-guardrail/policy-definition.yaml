@@ -209,7 +209,9 @@ parameters:
             If true (default), PII the guardrail anonymizes is replaced with a placeholder,
             such as EMAIL_0000, that is restored in the response. If false, it is replaced
             with its type, such as {EMAIL}, and is not restored, so the response is masked
-            as the guardrail decides. Ignored when redactPII is true.
+            as the guardrail decides. false applies to the whole request: when any
+            attachment on the route sets it, no attachment restores PII, whichever runs
+            first. Ignored when redactPII is true.
           default: true
         passthroughOnError:
           type: boolean

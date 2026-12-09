@@ -469,7 +469,8 @@ type AWSBedrockGuardrailPolicyParams struct {
 	// masks each ANONYMIZED value with its type ({EMAIL}) and records nothing for
 	// the response to restore, so the response is masked as the guardrail
 	// decides. Stored inverted so the zero value keeps the default (restore).
-	// Request phase only.
+	// Request phase only. It wins over any other attachment on the same request:
+	// see disablePIIRestore.
 	DisablePIIRestore bool
 }
 
@@ -1620,6 +1621,31 @@ func applyPIIReplacements(content string, replacements []piiReplacement) string 
 	return strings.NewReplacer(pairs...).Replace(content)
 }
 
+// MetadataKeyPIIRestoreDisabled is set when any attachment on the request has
+// request.restorePII false. Every attachment of the request then masks with the
+// entity type and records nothing to restore, whatever order they run in.
+const MetadataKeyPIIRestoreDisabled = "awsbedrockguardrail:pii_restore_disabled"
+
+// disablePIIRestore makes request.restorePII false hold for the whole request,
+// whatever order its attachments run in. The gateway runs every attachment of a
+// route, API-level ones first on the request and last on the response, so an
+// API-level attachment on the default can mask the request before an
+// operation-level one with restorePII false sees it. Dropping the placeholders it
+// recorded means no attachment restores them in the response, and the flag makes
+// any attachment that runs later mask with the entity type instead of recording
+// new ones. A placeholder already sent upstream stays as it is in the response.
+func disablePIIRestore(metadata map[string]interface{}) {
+	metadata[MetadataKeyPIIRestoreDisabled] = true
+	delete(metadata, MetadataKeyPIIEntities)
+}
+
+// piiRestoreDisabled reports whether an attachment on this request has
+// request.restorePII false.
+func piiRestoreDisabled(metadata map[string]interface{}) bool {
+	disabled, _ := metadata[MetadataKeyPIIRestoreDisabled].(bool)
+	return disabled
+}
+
 // piiReplacements lists the values to replace in content that passed with
 // ANONYMIZED findings, longest first so a value containing another is replaced
 // whole:
@@ -1627,9 +1653,10 @@ func applyPIIReplacements(content string, replacements []piiReplacement) string 
 //   - redactPII: every reported value becomes "*****".
 //   - request: each ANONYMIZED value becomes a placeholder such as EMAIL_0000,
 //     recorded in metadata so the response can restore it. With
-//     request.restorePII false it becomes its type in braces, such as {EMAIL},
-//     and nothing is recorded: the response then has nothing to restore, and
-//     every value the guardrail anonymizes in it is masked too.
+//     request.restorePII false on this or any other attachment of the request,
+//     it becomes its type in braces, such as {EMAIL}, and nothing is recorded:
+//     the response then has nothing to restore, and every value the guardrail
+//     anonymizes in it is masked too.
 //   - response: each ANONYMIZED value becomes its type in braces, such as
 //     {EMAIL}. That value came from the upstream (an LLM answer, an MCP tool
 //     result), so there is nothing to restore it to. A value the request phase
@@ -1751,7 +1778,7 @@ func (p *AWSBedrockGuardrailPolicy) piiReplacements(output *bedrockruntime.Apply
 	})
 
 	replacements := make([]piiReplacement, 0, len(matches))
-	if isRequest && p.requestParams.DisablePIIRestore {
+	if isRequest && (p.requestParams.DisablePIIRestore || piiRestoreDisabled(metadata)) {
 		for _, m := range matches {
 			replacements = append(replacements, piiReplacement{match: m.match, replacement: "{" + m.entityType + "}"})
 		}
@@ -2218,6 +2245,9 @@ func (p *AWSBedrockGuardrailPolicy) OnRequestBody(ctx context.Context, reqCtx *p
 
 	if reqCtx.Metadata == nil {
 		reqCtx.Metadata = make(map[string]interface{})
+	}
+	if p.requestParams.DisablePIIRestore {
+		disablePIIRestore(reqCtx.Metadata)
 	}
 
 	var content []byte

@@ -825,6 +825,41 @@ Feature: AWS Bedrock guardrail policy
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
 
+  # restorePII false wins over another attachment on the route, whatever the order. The API-level
+  # attachment on the default runs first on the request and masks the email with a placeholder;
+  # the operation-level attachment with restorePII false then makes sure nothing is restored, so
+  # the placeholder the capture service echoes reaches the client as it is.
+  Scenario: restorePII false on the operation wins over an API-level attachment on the default
+    Given I generate a unique value from "bedrock-pii-no-restore-op" and store it as "apiName"
+    And I generate a unique API version from "bedrock-pii-no-restore-op" and store it as "apiVersion"
+    And I generate a unique API context from "/bedrock-pii-no-restore-op" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
+      | spec.policies          | [{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"jsonPath":""},"response":{"enabled":true,"jsonPath":""}}}] |
+      | spec.operations        | [{"method":"POST","path":"/anything","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"jsonPath":"","restorePII":false}}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until status 200 with body:
+      """
+      {"message":"Contact me at no-restore-op@example.com"}
+      """
+    Then the response body should contain "Contact me at EMAIL_0000"
+    And the response body should not contain "no-restore-op@example.com"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/anything"
+    Then the response status code should be 200
+    And the JSON response field "body" should contain "Contact me at EMAIL_0000"
+    And the response body should not contain "no-restore-op@example.com"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+
   Scenario: PII is permanently redacted with redactPII true
     Given I generate a unique value from "bedrock-pii-redaction" and store it as "apiName"
     And I generate a unique API version from "bedrock-pii-redaction" and store it as "apiVersion"
