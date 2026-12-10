@@ -161,8 +161,10 @@ func isJSONNumber(s string) bool {
 
 func isNil(n *xmlNode) bool {
 	for _, a := range n.attrs {
-		if a.Name.Space == xsiNS && a.Name.Local == "nil" && strings.TrimSpace(a.Value) == "true" {
-			return true
+		if a.Name.Space == xsiNS && a.Name.Local == "nil" {
+			// xsd:boolean spells true as "true" or "1".
+			v := strings.TrimSpace(a.Value)
+			return v == "true" || v == "1"
 		}
 	}
 	return false
@@ -184,13 +186,20 @@ func dataAttrs(n *xmlNode) []xml.Attr {
 // writeNode writes an element's value: null for xsi:nil, a scalar for a text
 // leaf, otherwise an object with "@attr" members, child members (repeated
 // children become arrays) and "#text" for mixed content.
+//
+// A leaf's text is its value and is kept verbatim, leading and trailing
+// whitespace included. Text beside child elements is usually indentation, so
+// it is trimmed there and dropped when nothing else remains.
 func (w *jsonWriter) writeNode(n *xmlNode) {
 	if isNil(n) {
 		w.buf.WriteString("null")
 		return
 	}
 	attrs := dataAttrs(n)
-	text := strings.TrimSpace(n.text.String())
+	text := n.text.String()
+	if len(n.children) > 0 {
+		text = strings.TrimSpace(text)
+	}
 	if len(n.children) == 0 && len(attrs) == 0 {
 		w.writeScalar(text)
 		return

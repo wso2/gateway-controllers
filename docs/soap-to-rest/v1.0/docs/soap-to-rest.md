@@ -178,11 +178,12 @@ auto mode cannot express:
 
 A placeholder inserts one value, XML-escaped, so a value can never add markup. Placeholders use
 `[[ ]]` because the gateway controller treats `{{ }}` in policy parameters as its own template
-syntax. A body placeholder
-uses a dotted path, with numeric segments for array items; it must point at a string, number or
-boolean. A missing value renders as an empty string. The template is checked when the gateway
-loads the policy configuration: it must be well-formed XML without a `DOCTYPE` or processing instruction, and use only
-the three placeholder sources.
+syntax. A placeholder may appear only in element text or a quoted attribute value, never in an
+element or attribute name, a comment or a CDATA section. A body placeholder uses a dotted path,
+with numeric segments for array items; it must point at a string, number or boolean. A missing
+value renders as an empty string. The template is checked when the gateway loads the policy
+configuration: it must be well-formed XML without a `DOCTYPE` or processing instruction, place
+every placeholder as above, and use only the three placeholder sources.
 
 ## How it Works
 
@@ -191,13 +192,15 @@ the three placeholder sources.
   request body, `Content-Type` (and `SOAPAction` for SOAP 1.1), method (`POST`) and path
   (`backendPath`).
 * **Auto mode**: mapped parameters come first, in the configured order, then the body's fields in
-  the order the client sent them. Nested objects become nested elements, arrays repeat the
-  element, and `null` omits it. A field name that is not a valid XML element name is rejected
+  the order the client sent them. The body must be a JSON object (`{}` when it has no fields).
+  Nested objects become nested elements, arrays repeat the element, and `null` omits it. A field name that is not a valid XML element name is rejected
   rather than renamed.
 * **Response**: a SOAP response (`text/xml`, `application/soap+xml` or `application/xml`) is
   parsed and the first element of `soap:Body` is converted to JSON. Attributes become `@name`
-  members, text beside child elements becomes `#text`, and namespace prefixes are dropped. Values
-  are strings unless `inferTypes` is on. An empty body returns `{}`.
+  members, text beside child elements becomes `#text`, and namespace prefixes are dropped. A leaf
+  element's text is kept exactly, including leading and trailing spaces; whitespace between child
+  elements is treated as indentation and dropped. `xsi:nil="true"` (or `"1"`) becomes `null`.
+  Values are strings unless `inferTypes` is on. An empty body returns `{}`.
 * **Faults**: a `soap:Fault` becomes `{"error":"SOAP Fault","message":"The backend service returned a fault."}`
   with the configured status; with `exposeFaultDetails` the body adds `faultCode`, `faultString`
   and `detail`.

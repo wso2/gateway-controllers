@@ -263,6 +263,18 @@ func TestConfigRejectsInvalid(t *testing.T) {
 	}
 }
 
+func TestTemplateAllowsTextAndAttributeValues(t *testing.T) {
+	for _, src := range []string{
+		`<Op a="[[query.a]]">[[body.x]]</Op>`,
+		`<Op><![CDATA[literal]]>[[body.x]]</Op>`,
+		`<Op><!-- note --><A>[[path.id]]</A></Op>`,
+	} {
+		if _, err := compileTemplate(src); err != nil {
+			t.Errorf("expected %q to compile, got %v", src, err)
+		}
+	}
+}
+
 func TestTemplateCompileErrors(t *testing.T) {
 	cases := map[string]string{
 		"unknown source":       "<a>[[header.x]]</a>",
@@ -273,6 +285,11 @@ func TestTemplateCompileErrors(t *testing.T) {
 		"not well-formed":      "<a><b></a>",
 		"doctype":              `<!DOCTYPE a [<!ENTITY x "y">]><a/>`,
 		"processing directive": `<?xml-stylesheet href="x"?><a/>`,
+		"element name":         `<Op><[[body.field]]/></Op>`,
+		"element prefix":       `<[[body.p]]:Op xmlns:x="urn:x"/>`,
+		"attribute name":       `<Op [[body.name]]="v"/>`,
+		"comment":              `<Op><!-- [[body.x]] --></Op>`,
+		"CDATA":                `<Op><![CDATA[ [[body.x]] ]]></Op>`,
 	}
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -391,6 +408,7 @@ func TestAutoRequestRejections(t *testing.T) {
 		{"empty body", phoneParams(), requestCtx("POST", "/p", "", "application/json", "  "), 400, policy.FaultCodeInvalidRequestBody, policy.FaultTypeValidation},
 		{"invalid JSON", phoneParams(), requestCtx("POST", "/p", "", "application/json", `{"a":`), 400, policy.FaultCodeInvalidRequestBody, policy.FaultTypeValidation},
 		{"trailing data", phoneParams(), requestCtx("POST", "/p", "", "application/json", `{"a":1} {"b":2}`), 400, policy.FaultCodeInvalidRequestBody, policy.FaultTypeValidation},
+		{"null body", phoneParams(), requestCtx("POST", "/p", "", "application/json", `null`), 400, policy.FaultCodeInvalidRequestBody, policy.FaultTypeValidation},
 		{"array body", phoneParams(), requestCtx("POST", "/p", "", "application/json", `[1,2]`), 400, policy.FaultCodeInvalidRequestBody, policy.FaultTypeValidation},
 		{"invalid key", phoneParams(), requestCtx("POST", "/p", "", "application/json", `{"bad key":1}`), 400, policy.FaultCodeInvalidRequestBody, policy.FaultTypeValidation},
 		{"markup key", phoneParams(), requestCtx("POST", "/p", "", "application/json", `{"a><script":1}`), 400, policy.FaultCodeInvalidRequestBody, policy.FaultTypeValidation},
@@ -475,6 +493,21 @@ func TestResponseUnwrapsAndConverts(t *testing.T) {
 	if mods.StatusCode != nil || mods.IsFault || mods.HeadersToSet["content-type"] != "application/json" {
 		t.Fatalf("unexpected success response: %+v", mods)
 	}
+}
+
+func TestResponseNilForms(t *testing.T) {
+	p := newPolicy(t, phoneParams())
+	xmlBody := envelope11(`<R xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+		`<A xsi:nil="true"/><B xsi:nil=" 1 "/><C xsi:nil="false"/><D xsi:nil="0">v</D></R>`)
+	mods := runResponse(t, p, responseCtx(200, "text/xml", xmlBody))
+	assertJSON(t, mods.Body, `{"R":{"A":null,"B":null,"C":"","D":"v"}}`)
+}
+
+func TestResponseKeepsLeafWhitespace(t *testing.T) {
+	p := newPolicy(t, phoneParams())
+	xmlBody := envelope11("<GetResponse>\n  <Name> A </Name>\n  <Tag kind=\"k\"> B </Tag>\n  <Blank>  </Blank>\n  <Box>\n    <In>1</In>\n  </Box>\n</GetResponse>")
+	mods := runResponse(t, p, responseCtx(200, "text/xml", xmlBody))
+	assertJSON(t, mods.Body, `{"Name":" A ","Tag":{"@kind":"k","#text":" B "},"Blank":"  ","Box":{"In":"1"}}`)
 }
 
 func TestResponseOptions(t *testing.T) {

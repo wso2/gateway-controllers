@@ -99,18 +99,32 @@ func compileTemplate(src string) (*template, error) {
 	return t, nil
 }
 
-// checkTemplateMarkup renders the template with a dummy value and confirms the
-// result is well-formed XML content with no DOCTYPE, entity declaration or
-// processing instruction, so a broken template fails at load time instead of
-// producing an envelope the backend rejects.
+// placeholderSentinel stands in for every placeholder while the template is
+// checked. It is a valid XML name as well as valid text, so a placeholder in an
+// element or attribute name still parses and can be found and refused.
+const placeholderSentinel = "soapToRestPlaceholder"
+
+var errPlaceholderPosition = errors.New("placeholders are allowed only in element text and attribute values")
+
+// checkTemplateMarkup renders the template with a sentinel value and confirms
+// the result is well-formed XML content with no DOCTYPE, entity declaration or
+// processing instruction, and that every placeholder sits where an escaped
+// value is safe: element text or a quoted attribute value. In a name, a value
+// would decide the markup; in a comment it would be lost; in CDATA its escaping
+// would reach the backend as literal entity text.
 func checkTemplateMarkup(t *template) error {
 	var buf bytes.Buffer
 	buf.WriteString("<root>")
+	var preceding strings.Builder
 	for _, seg := range t.segments {
 		if seg.ref != nil {
-			buf.WriteString("x")
+			if insideCDATA(preceding.String()) {
+				return errPlaceholderPosition
+			}
+			buf.WriteString(placeholderSentinel)
 			continue
 		}
+		preceding.WriteString(seg.literal)
 		buf.WriteString(seg.literal)
 	}
 	buf.WriteString("</root>")
@@ -125,13 +139,36 @@ func checkTemplateMarkup(t *template) error {
 		if err != nil {
 			return fmt.Errorf("not well-formed XML: %w", err)
 		}
-		switch tok.(type) {
+		switch tk := tok.(type) {
 		case xml.Directive:
 			return fmt.Errorf("DOCTYPE and other declarations are not allowed")
 		case xml.ProcInst:
 			return fmt.Errorf("processing instructions are not allowed")
+		case xml.Comment:
+			if bytes.Contains(tk, []byte(placeholderSentinel)) {
+				return errPlaceholderPosition
+			}
+		case xml.StartElement:
+			if nameHasSentinel(tk.Name) {
+				return errPlaceholderPosition
+			}
+			for _, a := range tk.Attr {
+				if nameHasSentinel(a.Name) {
+					return errPlaceholderPosition
+				}
+			}
 		}
 	}
+}
+
+func nameHasSentinel(n xml.Name) bool {
+	return strings.Contains(n.Local, placeholderSentinel) || strings.Contains(n.Space, placeholderSentinel)
+}
+
+// insideCDATA reports whether the template text before a placeholder leaves a
+// CDATA section open.
+func insideCDATA(preceding string) bool {
+	return strings.LastIndex(preceding, "<![CDATA[") > strings.LastIndex(preceding, "]]>")
 }
 
 // templateInput carries the values a template can reference.

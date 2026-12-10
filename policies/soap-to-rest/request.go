@@ -270,7 +270,6 @@ func (c *config) buildEnvelope(in soapRequest) ([]byte, error) {
 func (c *config) buildAutoContent(in soapRequest) ([]byte, error) {
 	var fields orderedObject
 	switch body := in.body.(type) {
-	case nil:
 	case orderedObject:
 		fields = body
 		// Accept the wrapped form {"<Operation>": {...}} as well, the shape the
