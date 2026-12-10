@@ -3463,7 +3463,11 @@ func (g *Gateway) mutateResource(
 	if err != nil || resp == nil || !resp.Succeeded() {
 		return nil //nolint:nilerr // the response is the assertion; the next Then reads it
 	}
-	expectInDump(ctx, dumpHandle, dumpPresent)
+	if method == http.MethodDelete {
+		expectDeletedInDump(ctx, collection, dumpHandle)
+	} else {
+		expectInDump(ctx, dumpHandle, dumpPresent)
+	}
 	resourceID := resolvedID
 	if method == http.MethodPost {
 		if resourceID == "" && expandedBody != "" {
@@ -3592,6 +3596,40 @@ func expectInDump(ctx context.Context, handle string, present bool) {
 		}
 	}
 	expectations[handle] = present
+	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
+}
+
+// expectDeletedInDump records what the config dump must show after handle is deleted from
+// collection.
+//
+// A Backend's name can stay in the dump after the Backend is deleted: an API whose own upstream
+// definition has that name still shows it. Waiting for the name to vanish would then time out,
+// so for a Backend the expectation is dropped instead.
+func expectDeletedInDump(ctx context.Context, collection, handle string) {
+	if collection == collBackends {
+		forgetInDump(ctx, handle)
+		return
+	}
+	expectInDump(ctx, handle, false)
+}
+
+// forgetInDump drops what the config dump was expected to show for handle.
+func forgetInDump(ctx context.Context, handle string) {
+	handle = strings.TrimSpace(handle)
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	if handle == "" || !ok {
+		return
+	}
+	existing, _ := v.(map[string]bool)
+	if _, tracked := existing[handle]; !tracked {
+		return
+	}
+	expectations := make(map[string]bool, len(existing))
+	for k, val := range existing {
+		if k != handle {
+			expectations[k] = val
+		}
+	}
 	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
 }
 
