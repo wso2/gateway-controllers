@@ -19,6 +19,7 @@ package awsbedrockguardrail
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -293,6 +294,43 @@ func TestRestorePIIFalse_UnassessedResponseCarriesTheType(t *testing.T) {
 		assertNotDelivered(t, got, clientEmail, clientPhone)
 	})
 
+	t.Run("event stream, guardrail unreachable", func(t *testing.T) {
+		// The values go back into the frames before the batch is assessed, so a
+		// failed call must not release them.
+		rc := streamCtxWithType("text/event-stream")
+		maskClientRequest(t, emailPhoneAndIPGuardrail(), rc.Metadata)
+		got, terminated := driveStream(noRestoreResponsePolicy(failing, passthrough), rc, []string{
+			sseEvent("You said EMAIL_0000 "), sseEvent("and PHONE_0001."), "data: [DONE]\n\n"})
+		if terminated {
+			t.Fatalf("expected the stream released, got a termination: %s", got)
+		}
+		if !strings.Contains(got, "You said {EMAIL} ") || !strings.Contains(got, "and {PHONE}.") {
+			t.Fatalf("expected the values written as their type, got %s", got)
+		}
+		assertNotDelivered(t, got, clientEmail, clientPhone, "EMAIL_0000", "PHONE_0001")
+	})
+
+	t.Run("event stream, a later unit unassessed", func(t *testing.T) {
+		// The first text unit is assessed and passes, the next one fails: the
+		// release is not wholly assessed, so no value goes out.
+		flaky := &failAfterClient{inner: &findingsClient{}, ok: 1}
+		rc := streamCtxWithType("text/event-stream")
+		maskClientRequest(t, emailPhoneAndIPGuardrail(), rc.Metadata)
+		filler := strings.Repeat("word ", DefaultStreamingTextUnitChars/5)
+		got, terminated := driveStream(noRestoreResponsePolicy(flaky, passthrough), rc, []string{
+			sseEvent("You said EMAIL_0000. " + filler), sseEvent("And again EMAIL_0000."), "data: [DONE]\n\n"})
+		if terminated {
+			t.Fatalf("expected the stream released, got a termination")
+		}
+		if flaky.calls < 2 {
+			t.Fatalf("expected a second, failing unit; got %d calls", flaky.calls)
+		}
+		if !strings.Contains(got, "And again {EMAIL}.") {
+			t.Fatalf("expected the unassessed value written as its type")
+		}
+		assertNotDelivered(t, got, clientEmail, "EMAIL_0000")
+	})
+
 	t.Run("streamed", func(t *testing.T) {
 		rc := streamCtxWithType("application/json")
 		maskClientRequest(t, emailPhoneAndIPGuardrail(), rc.Metadata)
@@ -365,5 +403,89 @@ func TestRestorePIIFalse_WithADefaultAttachmentInEitherOrder(t *testing.T) {
 			}
 			assertNotDelivered(t, body, clientEmail, clientPhone)
 		})
+	}
+}
+
+// failAfterClient answers its first ok calls from inner and fails every later one.
+type failAfterClient struct {
+	inner bedrockGuardrailClient
+	ok    int
+	calls int
+}
+
+func (c *failAfterClient) ApplyGuardrail(ctx context.Context, params *bedrockruntime.ApplyGuardrailInput, opts ...func(*bedrockruntime.Options)) (*bedrockruntime.ApplyGuardrailOutput, error) {
+	c.calls++
+	if c.calls > c.ok {
+		return nil, errors.New("guardrail unreachable")
+	}
+	return c.inner.ApplyGuardrail(ctx, params, opts...)
+}
+
+// With jsonPath "" the whole body is the assessed text. A value put back into a
+// JSON body is escaped, so the client still gets valid JSON, whether the
+// guardrail masks something else in it or nothing at all.
+func TestRestorePIIFalse_WholeBodyStaysValidJSON(t *testing.T) {
+	name := `Jane O"Brien\ Jr`
+	client := &findingsClient{findings: []piiFinding{
+		{name, types.GuardrailPiiEntityTypeName, types.GuardrailSensitiveInformationPolicyActionAnonymized},
+		{newEmail, types.GuardrailPiiEntityTypeEmail, types.GuardrailSensitiveInformationPolicyActionAnonymized},
+	}}
+	wholeBody := func(pp *AWSBedrockGuardrailPolicyParams) { pp.JsonPath = "" }
+
+	for label, tc := range map[string]struct{ body, want string }{
+		"guardrail masks nothing": {
+			body: `{"msg": "Hi NAME_0000"}`,
+			want: `{"msg": "Hi Jane O\"Brien\\ Jr"}`,
+		},
+		"guardrail masks another value": {
+			body: `{"msg": "Hi NAME_0000, write to ` + newEmail + `"}`,
+			want: `{"msg": "Hi Jane O\"Brien\\ Jr, write to {EMAIL}"}`,
+		},
+	} {
+		t.Run(label, func(t *testing.T) {
+			metadata := map[string]interface{}{}
+			upstream := upstreamBody(t, sendRequest(requestPolicy(client, RequestDefaultJSONPath), metadata,
+				`{"messages":[{"role":"user","content":"I am Jane O\"Brien\\ Jr."}]}`))
+			if !strings.Contains(upstream, "I am NAME_0000.") {
+				t.Fatalf("expected the name masked upstream, got %s", upstream)
+			}
+			got := clientBody(t, sendResponse(noRestoreResponsePolicy(client, wholeBody), metadata, tc.body))
+			if !json.Valid([]byte(got)) {
+				t.Fatalf("expected valid JSON, got %s", got)
+			}
+			if got != tc.want {
+				t.Fatalf("expected %s, got %s", tc.want, got)
+			}
+		})
+	}
+}
+
+// Values put back into the assessed text, with nothing for the guardrail to
+// mask, keep the upstream's own layout: key order and whitespace.
+func TestRestorePIIFalse_UnchangedResponseKeepsItsLayout(t *testing.T) {
+	client := &findingsClient{} // passes the response as it is
+	metadata := map[string]interface{}{}
+	maskClientRequest(t, emailPhoneAndIPGuardrail(), metadata)
+
+	body := `{"z": 1, "choices": [ {"index": 0, "message": {"role": "assistant", "content": "You said EMAIL_0000."}} ]}`
+	got := clientBody(t, sendResponse(noRestoreResponsePolicy(client, nil), metadata, body))
+	if want := strings.Replace(body, "EMAIL_0000", clientEmail, 1); got != want {
+		t.Fatalf("expected the upstream's bytes with the value restored\nwant %s\n got %s", want, got)
+	}
+}
+
+// A value put back is never rewritten by a later placeholder's replacement,
+// even when the value holds that placeholder's text.
+func TestRestorePIIInResponse_ReplacesInOnePass(t *testing.T) {
+	p := &AWSBedrockGuardrailPolicy{}
+	masked := map[string]string{
+		"see EMAIL_0001": "NAME_0000",
+		"a@example.com":  "EMAIL_0001",
+	}
+	if got, want := p.restorePIIInResponse("NAME_0000 / EMAIL_0001", masked), "see EMAIL_0001 / a@example.com"; got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+	if got, want := maskPlaceholders("NAME_0000 / EMAIL_0001", masked), "{NAME} / {EMAIL}"; got != want {
+		t.Fatalf("expected %q, got %q", want, got)
 	}
 }
