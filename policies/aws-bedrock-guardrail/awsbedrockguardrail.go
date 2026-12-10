@@ -465,13 +465,12 @@ type AWSBedrockGuardrailPolicyParams struct {
 	// batched before each ApplyGuardrail call. Unused when Streaming is false.
 	StreamingTextUnitChars int
 
-	// DisablePIIRestore is response.restorePII set to false. The response puts
-	// the request's values back only into the text the guardrail assesses, and
-	// masks every value the guardrail anonymizes there, the client's own
-	// included, so the client receives what the guardrail decided. A placeholder
-	// delivered without an assessment becomes its type ({EMAIL}), never the
-	// value. Stored inverted so the zero value keeps the default (restore).
-	// Response phase only.
+	// DisablePIIRestore is response.restorePII set to false: the client never
+	// gets back a value the request phase masked. Each of the request's
+	// placeholders in the response becomes its type in braces (EMAIL_0000 as
+	// {EMAIL}) wherever a value would otherwise be put back, so the value is
+	// never in the response at all, assessed or not. Stored inverted so the zero
+	// value keeps the default (restore). Response phase only.
 	DisablePIIRestore bool
 }
 
@@ -713,8 +712,13 @@ func parseRequestResponseParams(params map[string]interface{}, isResponse bool) 
 		}
 	}
 
-	// Extract optional restorePII parameter (response phase only)
-	if restorePIIRaw, ok := params["restorePII"]; ok && isResponse {
+	// Extract optional restorePII parameter. Response phase only: restoring
+	// happens in the response, so a request-side setting would be ignored, and an
+	// operator relying on it would get the client's values back unmasked.
+	if restorePIIRaw, ok := params["restorePII"]; ok {
+		if !isResponse {
+			return result, fmt.Errorf("'restorePII' is a response parameter; set it under 'response'")
+		}
 		restorePII, ok := restorePIIRaw.(bool)
 		if !ok {
 			return result, fmt.Errorf("'restorePII' must be a boolean")
@@ -1633,7 +1637,9 @@ func applyPIIReplacements(content string, replacements []piiReplacement) string 
 //     {EMAIL}. That value came from the upstream (an LLM answer, an MCP tool
 //     result), so there is nothing to restore it to. A value the request phase
 //     masked and the response phase restored is left alone: the client sent it.
-//     With response.restorePII false it is masked too, as the guardrail decided.
+//     With response.restorePII false nothing is restored, and a value of the
+//     client's the guardrail still finds in the response is masked like any
+//     other.
 //
 // partOfRequestValue reports whether a value the guardrail reported in a
 // response is the client's own value, put back from a request placeholder, so it
@@ -1774,7 +1780,7 @@ func (p *AWSBedrockGuardrailPolicy) piiReplacements(output *bedrockruntime.Apply
 	}
 
 	if p.responseParams.DisablePIIRestore {
-		// response.restorePII false: the client's own values are masked too.
+		// response.restorePII false: no value was put back, so none is exempt.
 		restored = nil
 	}
 	for _, m := range matches {
@@ -1880,7 +1886,13 @@ func (p *AWSBedrockGuardrailPolicy) responseRewrites(
 }
 
 // restorePIIInResponse puts the request's original values back in place of their
-// placeholders when redactPII is disabled.
+// placeholders when redactPII is disabled. Every path that delivers a response
+// puts values back through it.
+//
+// Under response.restorePII false it writes each placeholder as its type in
+// braces instead (maskPlaceholders), so the client's value is never put back
+// anywhere: not into the text the guardrail assesses, nor into bytes delivered
+// without an assessment.
 //
 // One strings.Replacer pass over the text, longest placeholder first so one
 // placeholder never matches inside a longer one. Replacing placeholder by
@@ -1889,6 +1901,9 @@ func (p *AWSBedrockGuardrailPolicy) responseRewrites(
 func (p *AWSBedrockGuardrailPolicy) restorePIIInResponse(originalContent string, maskedPIIEntities map[string]string) string {
 	if len(maskedPIIEntities) == 0 {
 		return originalContent
+	}
+	if p.responseParams.DisablePIIRestore {
+		return maskPlaceholders(originalContent, maskedPIIEntities)
 	}
 	return placeholderReplacer(maskedPIIEntities, func(original, _ string) string { return original }).Replace(originalContent)
 }
@@ -1918,10 +1933,8 @@ func placeholderReplacer(maskedPIIEntities map[string]string, with func(original
 }
 
 // maskPlaceholders writes each of the request's placeholders in s as its type in
-// braces, EMAIL_0000 as {EMAIL}: what the guardrail masks such a value to. Under
-// response.restorePII false it stands in for the value wherever the response is
-// delivered without the guardrail having assessed it. Longest placeholder first,
-// as restorePIIInResponse, and safe inside JSON: the braces need no escaping.
+// braces, EMAIL_0000 as {EMAIL}: what the guardrail masks such a value to in a
+// response. Safe inside JSON, where the braces need no escaping.
 func maskPlaceholders(s string, maskedPIIEntities map[string]string) string {
 	if len(maskedPIIEntities) == 0 {
 		return s
@@ -2867,10 +2880,8 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 			// complete events of this flush -- is still assessed before anything is
 			// released, as passthroughOnError promises: only the oversized line goes
 			// out unread. assessAndRelease resets that state and releases the
-			// oversized fragment with the batch. That fragment was never read, so
-			// under response.restorePII false no value restored into it may go out.
-			return p.maskUnassessedValues(
-				p.assessAndRelease(pending+newText, held+chunkStr, respCtx, rp, chunk), respCtx, rp)
+			// oversized fragment with the batch.
+			return p.assessAndRelease(pending+newText, held+chunkStr, respCtx, rp, chunk)
 		}
 		return p.unassessableEnd(true)
 	}
@@ -3003,7 +3014,7 @@ func (p *AWSBedrockGuardrailPolicy) assessAndRelease(
 	// configured batch, because the withheld-bytes limit bounds the buffer and
 	// not the request. That is the long-context case AWS's guidance says to
 	// chunk.
-	stopAction, decisions, lastOutput, lastModified, assessed, incomplete := p.assessTextInUnits(
+	stopAction, decisions, lastOutput, lastModified, assessed := p.assessTextInUnits(
 		batchText, release, respCtx, rp, chunk)
 	if stopAction != nil {
 		if stopAction.TerminateStream() {
@@ -3013,19 +3024,15 @@ func (p *AWSBedrockGuardrailPolicy) assessAndRelease(
 		}
 		// passthroughOnError: this batch was not assessed, but withholding the
 		// bytes indefinitely would stall the stream, so they are released.
-		return p.maskUnassessedValues(p.releaseBytes(release, nil, "", respCtx, rp), respCtx, rp)
+		return p.releaseBytes(release, nil, "", respCtx, rp)
 	}
 	if !assessed {
 		// Framing only -- nothing to assess, but the bytes are still owed to the
-		// client. A unit passthroughOnError let go is not framing, though.
-		return p.maskUnassessedValues(p.releaseBytes(release, nil, "", respCtx, rp), respCtx, rp)
+		// client.
+		return p.releaseBytes(release, nil, "", respCtx, rp)
 	}
 
-	action := p.releaseWithDecisions(release, decisions, lastOutput, lastModified, respCtx, rp)
-	if incomplete {
-		return p.maskUnassessedValues(action, respCtx, rp)
-	}
-	return action
+	return p.releaseWithDecisions(release, decisions, lastOutput, lastModified, respCtx, rp)
 }
 
 // assessTextInUnits assesses text one AWS text unit at a time.
@@ -3040,15 +3047,14 @@ func (p *AWSBedrockGuardrailPolicy) assessAndRelease(
 // long-context case AWS's guidance says to chunk.
 //
 // stopAction is non-nil when the caller must return immediately: a violation,
-// or a failure passthroughOnError does not excuse. incomplete reports a unit
-// passthroughOnError let go unassessed.
+// or a failure passthroughOnError does not excuse.
 func (p *AWSBedrockGuardrailPolicy) assessTextInUnits(
 	text string,
 	heldBytes string,
 	respCtx *policy.ResponseStreamContext,
 	rp AWSBedrockGuardrailPolicyParams,
 	chunk *policy.StreamBody,
-) (stopAction policy.StreamingResponseAction, decisions []interface{}, lastOutput interface{}, lastModified string, assessed, incomplete bool) {
+) (stopAction policy.StreamingResponseAction, decisions []interface{}, lastOutput interface{}, lastModified string, assessed bool) {
 	remaining := text
 	for {
 		unitText, carry := splitAtTextUnit(remaining, DefaultStreamingTextUnitChars, true)
@@ -3068,14 +3074,13 @@ func (p *AWSBedrockGuardrailPolicy) assessTextInUnits(
 		action, output, modified, stop := p.assessStreamBatch(cleaned, heldBytes, respCtx, rp, chunk)
 		if stop {
 			if action.TerminateStream() {
-				return action, nil, nil, "", false, false
+				return action, nil, nil, "", false
 			}
 			// passthroughOnError excused this unit's failure, so the rest of the
 			// release goes out as it is. The rewrites of the units already assessed
 			// still apply to the bytes they describe.
 			slog.Debug("AWSBedrockGuardrail: a unit could not be assessed, passthrough enabled; keeping earlier units' rewrites",
 				"assessed_units", len(decisions), "chunkIndex", chunk.Index)
-			incomplete = true
 			break
 		}
 		lastOutput, lastModified, assessed = output, modified, true
@@ -3088,7 +3093,7 @@ func (p *AWSBedrockGuardrailPolicy) assessTextInUnits(
 			break
 		}
 	}
-	return nil, decisions, lastOutput, lastModified, assessed, incomplete
+	return nil, decisions, lastOutput, lastModified, assessed
 }
 
 // releaseWithDecisions folds every unit's redaction into the bytes before they
@@ -3153,10 +3158,6 @@ func (p *AWSBedrockGuardrailPolicy) rewriteHeld(
 
 // restoreHeld puts the request phase's placeholders back into withheld bytes.
 // Under redactPII nothing was masked to be restored.
-//
-// Under response.restorePII false the values were already put back into the
-// frames the guardrail assessed (restoreFlushFrames), so a placeholder still
-// here at release was never assessed: it is written as its type instead.
 func (p *AWSBedrockGuardrailPolicy) restoreHeld(
 	heldBytes string,
 	respCtx *policy.ResponseStreamContext,
@@ -3168,9 +3169,6 @@ func (p *AWSBedrockGuardrailPolicy) restoreHeld(
 	maskedPII, ok := respCtx.Metadata[MetadataKeyPIIEntities].(map[string]string)
 	if !ok || len(maskedPII) == 0 {
 		return heldBytes
-	}
-	if rp.DisablePIIRestore {
-		return maskPlaceholders(heldBytes, maskedPII)
 	}
 	if rewritten, changed := rewriteSSEDeltaContent(heldBytes, rp.StreamingJsonPath, func(frameText string) string {
 		return p.restorePIIInResponse(frameText, maskedPII)
@@ -3200,7 +3198,7 @@ func (p *AWSBedrockGuardrailPolicy) assessBatchAndRelease(
 	// Every AWS call carries at most one text unit, whatever batch the
 	// attachment configured -- the same rule assessAndRelease follows. Sending
 	// the batch whole put a configured 8,000-character batch into one request.
-	stopAction, decisions, lastOutput, lastModified, assessed, incomplete := p.assessTextInUnits(
+	stopAction, decisions, lastOutput, lastModified, assessed := p.assessTextInUnits(
 		batchText, heldBytes, respCtx, rp, chunk)
 	if stopAction != nil {
 		if stopAction.TerminateStream() {
@@ -3210,12 +3208,12 @@ func (p *AWSBedrockGuardrailPolicy) assessBatchAndRelease(
 		}
 		// passthroughOnError: the batch was not assessed, but withholding the
 		// bytes indefinitely would stall the stream, so they are released.
-		return p.maskUnassessedValues(p.releaseBytes(heldBytes, nil, "", respCtx, rp), respCtx, rp)
+		return p.releaseBytes(heldBytes, nil, "", respCtx, rp)
 	}
 	if !assessed {
 		// Framing only -- nothing to assess, but the bytes are still owed to the
-		// client. A unit passthroughOnError let go is not framing, though.
-		return p.maskUnassessedValues(p.releaseBytes(heldBytes, nil, "", respCtx, rp), respCtx, rp)
+		// client.
+		return p.releaseBytes(heldBytes, nil, "", respCtx, rp)
 	}
 
 	// The batch boundary generally falls inside a frame, and that frame stays
@@ -3258,9 +3256,6 @@ func (p *AWSBedrockGuardrailPolicy) assessBatchAndRelease(
 	action := p.releaseWithDecisions(heldBytes, decisions, lastOutput, lastModified, respCtx, rp)
 	if !action.TerminateStream() {
 		p.carryDecisions(respCtx, carry)
-	}
-	if incomplete {
-		action = p.maskUnassessedValues(action, respCtx, rp)
 	}
 	return action
 }
@@ -3427,65 +3422,6 @@ func (p *AWSBedrockGuardrailPolicy) restoreFlushFrames(
 		return chunkStr
 	}
 	return rewritten
-}
-
-// maskUnassessedValues covers a streamed release that passthroughOnError let go
-// without a complete assessment, under response.restorePII false.
-//
-// restoreFlushFrames put the request's values back into the frames before they
-// were assessed, so when the guardrail call then fails those values are already
-// in the bytes, and restoreHeld (which handles placeholders) cannot see them.
-// Each is written as its type here instead, as the buffered path delivers it:
-// no value of the client's reaches the client unassessed. In a batch that was
-// assessed in part, a value an assessed unit let through is masked too; there
-// is no telling it apart from one in the unit that was not.
-func (p *AWSBedrockGuardrailPolicy) maskUnassessedValues(
-	action policy.StreamingResponseAction,
-	respCtx *policy.ResponseStreamContext,
-	rp AWSBedrockGuardrailPolicyParams,
-) policy.StreamingResponseAction {
-	if !rp.DisablePIIRestore || rp.RedactPII {
-		return action
-	}
-	forward, ok := action.(policy.ForwardResponseChunk)
-	if !ok || len(forward.Body) == 0 {
-		return action
-	}
-	maskedPII, _ := respCtx.Metadata[MetadataKeyPIIEntities].(map[string]string)
-	if len(maskedPII) == 0 {
-		return action
-	}
-	if rewritten, changed := rewriteSSEDeltaContent(string(forward.Body), rp.StreamingJsonPath, func(frameText string) string {
-		return maskOriginals(frameText, maskedPII)
-	}); changed {
-		forward.Body = []byte(rewritten)
-	}
-	return forward
-}
-
-// maskOriginals writes each of the request's original values in s as its
-// placeholder's type in braces, longest value first, in a single pass.
-func maskOriginals(s string, maskedPIIEntities map[string]string) string {
-	originals := make([]string, 0, len(maskedPIIEntities))
-	for original, placeholder := range maskedPIIEntities {
-		if original != "" && placeholder != "" {
-			originals = append(originals, original)
-		}
-	}
-	if len(originals) == 0 {
-		return s
-	}
-	sort.Slice(originals, func(i, j int) bool {
-		if len(originals[i]) != len(originals[j]) {
-			return len(originals[i]) > len(originals[j])
-		}
-		return originals[i] < originals[j]
-	})
-	args := make([]string, 0, 2*len(originals))
-	for _, original := range originals {
-		args = append(args, original, "{"+placeholderEntityType(maskedPIIEntities[original])+"}")
-	}
-	return strings.NewReplacer(args...).Replace(s)
 }
 
 // effectiveTextUnit returns the batch size to assess at.
@@ -3898,7 +3834,6 @@ func (p *AWSBedrockGuardrailPolicy) dropAccumulated(respCtx *policy.ResponseStre
 
 // forwardRestored forwards bytes released without an assessment, with the
 // request's placeholders put back, as every other delivered response has them.
-// Under response.restorePII false they are written as their type instead.
 // It returns a nil body (forward unchanged) when there is nothing to restore.
 func (p *AWSBedrockGuardrailPolicy) forwardRestored(s string, respCtx *policy.ResponseStreamContext) policy.ForwardResponseChunk {
 	if p.responseParams.RedactPII {
@@ -3907,10 +3842,6 @@ func (p *AWSBedrockGuardrailPolicy) forwardRestored(s string, respCtx *policy.Re
 	masked, _ := respCtx.Metadata[MetadataKeyPIIEntities].(map[string]string)
 	if len(masked) == 0 || !containsPlaceholder(s, masked) {
 		return policy.ForwardResponseChunk{}
-	}
-	if p.responseParams.DisablePIIRestore {
-		// Unassessed, so the client gets the value's type, never the value.
-		return policy.ForwardResponseChunk{Body: []byte(maskPlaceholders(s, masked))}
 	}
 	// The body cannot be parsed whole here, so its Content-Type decides: inside a
 	// JSON document a restored value is escaped, or a quote or backslash in it
@@ -4805,39 +4736,13 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 	// response whose own request had masked something. The restoration now
 	// happens in place and the assessment continues on the restored text, which
 	// is what the client will receive.
-	//
-	// With response.restorePII false the values go back only into the text the
-	// guardrail assesses (restoreInSegments), and a placeholder anywhere else is
-	// delivered as its type, so no value of the client's reaches the client
-	// without the guardrail having seen it.
-	//
-	// unassessed is the body to deliver when the payload is passed on without an
-	// assessment (nil: unchanged); passed is the body to deliver when the
-	// assessment changes nothing.
-	var unassessed, passed []byte
-	var restoreInSegments map[string]string
-	original := payload
+	restored := false
 	if !params.RedactPII && isResponse {
-		if maskedPIIMap, ok := metadata[MetadataKeyPIIEntities].(map[string]string); ok && len(maskedPIIMap) > 0 {
-			switch {
-			case params.DisablePIIRestore && containsPlaceholder(string(payload), maskedPIIMap):
-				unassessed = []byte(maskPlaceholders(string(payload), maskedPIIMap))
-				if params.JsonPath == "" {
-					// The whole body is the assessed text, so every value goes back,
-					// JSON-escaped where the body is JSON, as restorePayload writes it.
-					// Restored into the segment as plain text instead, a value with a
-					// quote, a backslash or a newline broke the JSON the client got.
-					payload, _ = p.restorePayload(payload, maskedPIIMap)
-					passed = payload
-				} else {
-					restoreInSegments = maskedPIIMap
-					passed = unassessed
-				}
-			case !params.DisablePIIRestore:
+		if maskedPII, exists := metadata[MetadataKeyPIIEntities]; exists {
+			if maskedPIIMap, ok := maskedPII.(map[string]string); ok {
 				if restoredContent, changed := p.restorePayload(payload, maskedPIIMap); changed {
 					payload = restoredContent
-					unassessed = payload
-					passed = payload
+					restored = true
 				}
 			}
 		}
@@ -4875,14 +4780,14 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 	eventStream := isResponse && params.JsonPath != "" && isEventStreamResponse(mediaType, payload)
 	if eventStream {
 		if !forceJSONRPC && !sseCarriesJSONRPC(payload) {
-			return p.validateStreamedBody(payload, params, metadata, unassessed, restoreInSegments)
+			return p.validateStreamedBody(payload, params, metadata, restored)
 		}
 		// A JSON-RPC event stream: an event whose data is not JSON would be
 		// skipped by the extraction below and delivered without being read.
 		if !params.PassthroughOnError && unreadableEventStream(string(payload)) {
 			err := errors.New("the event stream has text outside any event, or a data payload that is not JSON")
 			return p.passOrBlock("Error extracting value from JSONPath", err, params, true, nil,
-				extractionFault("Error extracting value from JSONPath", err, true), unassessed)
+				extractionFault("Error extracting value from JSONPath", err, true), payload, restored)
 		}
 	}
 
@@ -4902,20 +4807,7 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 	}
 	if err != nil {
 		return p.passOrBlock("Error extracting value from JSONPath", err, params, isResponse, nil,
-			extractionFault("Error extracting value from JSONPath", err, isResponse), unassessed)
-	}
-
-	segmentsRestored := false
-	var segmentTexts []string
-	if restoreInSegments != nil {
-		for _, segment := range extracted.segments {
-			segmentTexts = append(segmentTexts, segment.value)
-			if restoredValue := p.restorePIIInResponse(segment.value, restoreInSegments); restoredValue != segment.value {
-				segment.set(restoredValue)
-				segment.value = restoredValue
-				segmentsRestored = true
-			}
-		}
+			extractionFault("Error extracting value from JSONPath", err, isResponse), payload, restored)
 	}
 
 	contents := make([]string, 0, len(extracted.segments))
@@ -4928,10 +4820,10 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 		// Nothing to assess: an MCP initialize or tools/list, say, or a JSON-RPC
 		// notification. Deliver whatever restoration did.
 		slog.Debug("AWSBedrockGuardrail: no text to validate", "paths", params.extractionPaths(), "isResponse", isResponse)
-		return noModification(isResponse, passed)
+		return noModification(isResponse, restoredBody(payload, restored))
 	}
 
-	output, stop := p.assessContents(contents, params, isResponse, unassessed)
+	output, stop := p.assessContents(contents, params, isResponse, payload, restored)
 	if stop != nil {
 		return stop
 	}
@@ -4939,7 +4831,7 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 	violation, replacements, err := p.decide(output, params, isResponse, metadata, strings.Join(contents, "\n"))
 	if err != nil {
 		return p.passOrBlock("Error evaluating guardrail response", err, params, isResponse, output,
-			checkFailureFault("Error evaluating guardrail response", isResponse), unassessed)
+			checkFailureFault("Error evaluating guardrail response", isResponse), payload, restored)
 	}
 	if violation {
 		slog.Debug("AWSBedrockGuardrail: Violation detected", "isResponse", isResponse)
@@ -4953,20 +4845,11 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 			changed = true
 		}
 	}
-	if !changed && !segmentsRestored {
+	if !changed {
 		slog.Debug("AWSBedrockGuardrail: Validation passed", "isResponse", isResponse)
-		return noModification(isResponse, passed)
+		return noModification(isResponse, restoredBody(payload, restored))
 	}
-	if !changed && placeholdersAllIn(string(original), segmentTexts, restoreInSegments) {
-		// Values went back into the assessed text and the guardrail masked
-		// nothing. When every placeholder in the body sat in that text, restoring
-		// the upstream's own bytes delivers the same content and keeps their
-		// layout; rebuilding would re-encode the document, reordering its keys.
-		slog.Debug("AWSBedrockGuardrail: Validation passed", "isResponse", isResponse)
-		restored, _ := p.restorePayload(original, restoreInSegments)
-		return noModification(isResponse, restored)
-	}
-	if changed && isResponse && extracted.stripLogprobs != nil {
+	if isResponse && extracted.stripLogprobs != nil {
 		// The masked value is also in the tokens of the response's log
 		// probabilities.
 		extracted.stripLogprobs()
@@ -4981,92 +4864,49 @@ func (p *AWSBedrockGuardrailPolicy) validatePayloadAs(payload []byte, params AWS
 		return withFault(p.buildErrorResponse("Error updating payload with masked content", err, isResponse, params.ShowAssessment, output),
 			checkFailureFault("Error updating payload with masked content", isResponse))
 	}
-	if restoreInSegments != nil {
-		// Placeholders outside the assessed text were not restored.
-		modifiedPayload = []byte(maskPlaceholders(string(modifiedPayload), restoreInSegments))
-	}
 	slog.Debug("AWSBedrockGuardrail: Content modified by guardrail", "isResponse", isResponse)
 	return noModification(isResponse, modifiedPayload)
 }
 
-// placeholdersAllIn reports whether every occurrence of each of the request's
-// placeholders in body is accounted for by the assessed texts: none sits in a
-// key, a field outside jsonPath, or an escaped form the texts do not show.
-func placeholdersAllIn(body string, texts []string, maskedPIIEntities map[string]string) bool {
-	if len(maskedPIIEntities) == 0 || len(texts) == 0 {
-		return false
-	}
-	for _, placeholder := range maskedPIIEntities {
-		if placeholder == "" {
-			continue
-		}
-		inTexts := 0
-		for _, text := range texts {
-			inTexts += strings.Count(text, placeholder)
-		}
-		if strings.Count(body, placeholder) != inTexts {
-			return false
-		}
-	}
-	return true
-}
-
 // validateStreamedBody assesses an LLM event stream that arrived whole on the
 // buffered path, reading assistant text with streamingJsonPath.
-//
-// unassessed is the body to deliver when the stream passes without an
-// assessment. restoreInText is set under response.restorePII false: the
-// request's values are then put back only into the assistant text the guardrail
-// assesses, and any other placeholder is delivered as its type.
-func (p *AWSBedrockGuardrailPolicy) validateStreamedBody(payload []byte, params AWSBedrockGuardrailPolicyParams, metadata map[string]interface{}, unassessed []byte, restoreInText map[string]string) interface{} {
+func (p *AWSBedrockGuardrailPolicy) validateStreamedBody(payload []byte, params AWSBedrockGuardrailPolicyParams, metadata map[string]interface{}, restored bool) interface{} {
 	if refusesUnreadableBody(string(payload), params) {
 		// Text this reader cannot extract would be delivered unassessed; finding no
 		// frames in it is not the same as it carrying no text. With
 		// passthroughOnError the readable text is still assessed below.
 		err := errors.New("the event stream has text outside any event, a data payload that is not JSON, or output streamingJsonPath does not read")
 		return p.passOrBlock("Error extracting value from JSONPath", err, params, true, nil,
-			extractionFault("Error extracting value from JSONPath", err, true), unassessed)
+			extractionFault("Error extracting value from JSONPath", err, true), payload, restored)
 	}
 	if key := streamingPathKey(params.StreamingJsonPath); key != "" && !params.PassthroughOnError {
 		if matched, unmatched := streamingPathMatches(string(payload), key); !matched && unmatched {
 			err := errors.New("streamingJsonPath matches no event of the event stream")
 			return p.passOrBlock("Error extracting value from JSONPath", err, params, true, nil,
-				extractionFault("Error extracting value from JSONPath", err, true), unassessed)
-		}
-	}
-	// deliver is the body to send after an assessment that changed nothing.
-	deliver := unassessed
-	finish := func(body string) string { return body }
-	if restoreInText != nil {
-		finish = func(body string) string { return maskPlaceholders(body, restoreInText) }
-		if rewritten, changed := rewriteSSEDeltaContent(string(payload), params.StreamingJsonPath, func(frameText string) string {
-			return p.restorePIIInResponse(frameText, restoreInText)
-		}); changed {
-			payload = []byte(rewritten)
-			deliver = []byte(finish(rewritten))
+				extractionFault("Error extracting value from JSONPath", err, true), payload, restored)
 		}
 	}
 	extractedValue := strings.TrimSpace(textCleanRegexCompiled.ReplaceAllString(
 		extractSSEDeltaContent(string(payload), params.StreamingJsonPath), ""))
 	if extractedValue == "" {
 		// Framing only — nothing to assess. Deliver whatever restoration did.
-		return noModification(true, unassessed)
+		return noModification(true, restoredBody(payload, restored))
 	}
 
-	output, stop := p.assessContents([]string{extractedValue}, params, true, unassessed)
+	output, stop := p.assessContents([]string{extractedValue}, params, true, payload, restored)
 	if stop != nil {
 		return stop
 	}
 	violation, replacements, err := p.decide(output, params, true, metadata, extractedValue)
 	if err != nil {
 		return p.passOrBlock("Error evaluating guardrail response", err, params, true, output,
-			checkFailureFault("Error evaluating guardrail response", true), unassessed)
+			checkFailureFault("Error evaluating guardrail response", true), payload, restored)
 	}
 	if violation {
 		return p.buildErrorResponse("Violation of AWS Bedrock Guardrails detected", nil, true, params.ShowAssessment, output)
 	}
 	if len(replacements) == 0 || applyPIIReplacements(extractedValue, replacements) == extractedValue {
-		return noModification(true, deliver)
+		return noModification(true, restoredBody(payload, restored))
 	}
 
 	// A value spanning several events is written back across them; one that still
@@ -5080,12 +4920,12 @@ func (p *AWSBedrockGuardrailPolicy) validateStreamedBody(payload []byte, params 
 			errRedactionFailed, true, false, nil),
 			checkFailureFault("Sensitive content could not be redacted in a streamed response", true))
 	}
-	return noModification(true, []byte(finish(rewritten)))
+	return noModification(true, []byte(rewritten))
 }
 
 // assessContents calls ApplyGuardrail on every text in one request. A failure to
 // reach or configure AWS returns the action to take instead of an assessment.
-func (p *AWSBedrockGuardrailPolicy) assessContents(contents []string, params AWSBedrockGuardrailPolicyParams, isResponse bool, unassessed []byte) (*bedrockruntime.ApplyGuardrailOutput, interface{}) {
+func (p *AWSBedrockGuardrailPolicy) assessContents(contents []string, params AWSBedrockGuardrailPolicyParams, isResponse bool, payload []byte, restored bool) (*bedrockruntime.ApplyGuardrailOutput, interface{}) {
 	loadConfig := p.loadAWSConfigFunc
 	if loadConfig == nil {
 		loadConfig = p.loadAWSConfig
@@ -5093,12 +4933,12 @@ func (p *AWSBedrockGuardrailPolicy) assessContents(contents []string, params AWS
 	awsCfg, err := loadConfig(context.Background(), p.region)
 	if err != nil {
 		return nil, p.passOrBlock("Error loading AWS config", err, params, isResponse, nil,
-			checkFailureFault("Error loading AWS config", isResponse), unassessed)
+			checkFailureFault("Error loading AWS config", isResponse), payload, restored)
 	}
 	output, err := p.applyBedrockGuardrail(context.Background(), awsCfg, p.guardrailID, p.guardrailVersion, guardrailSource(isResponse), contents...)
 	if err != nil {
 		return nil, p.passOrBlock("Error calling AWS Bedrock Guardrail", err, params, isResponse, nil,
-			checkFailureFault("Error calling AWS Bedrock Guardrail", isResponse), unassessed)
+			checkFailureFault("Error calling AWS Bedrock Guardrail", isResponse), payload, restored)
 	}
 	return output, nil
 }
@@ -5120,13 +4960,12 @@ func (p *AWSBedrockGuardrailPolicy) decide(output *bedrockruntime.ApplyGuardrail
 // passthroughOnError is set, and blocks it otherwise. The fault says why the check
 // could not run (there is no guardrail verdict), so it replaces the verdict fault
 // buildErrorResponse declares.
-func (p *AWSBedrockGuardrailPolicy) passOrBlock(reason string, err error, params AWSBedrockGuardrailPolicyParams, isResponse bool, output interface{}, fault *policy.FaultDetails, unassessed []byte) interface{} {
+func (p *AWSBedrockGuardrailPolicy) passOrBlock(reason string, err error, params AWSBedrockGuardrailPolicyParams, isResponse bool, output interface{}, fault *policy.FaultDetails, payload []byte, restored bool) interface{} {
 	if params.PassthroughOnError {
 		slog.Debug("AWSBedrockGuardrail: "+reason+", passthrough enabled", "error", err, "isResponse", isResponse)
-		// unassessed carries what restoration did (or, under response.restorePII
-		// false, the placeholders masked with their type); passing through without
-		// it would send the placeholder to the client.
-		return noModification(isResponse, unassessed)
+		// Restoration already happened in place, so passing through without the
+		// body would send the placeholder to the client.
+		return noModification(isResponse, restoredBody(payload, restored))
 	}
 	slog.Debug("AWSBedrockGuardrail: "+reason, "error", err, "isResponse", isResponse)
 	return withFault(p.buildErrorResponse(reason, err, isResponse, params.ShowAssessment, output), fault)
@@ -5138,6 +4977,13 @@ func noModification(isResponse bool, body []byte) interface{} {
 		return policy.DownstreamResponseModifications{Body: body}
 	}
 	return policy.UpstreamRequestModifications{Body: body}
+}
+
+func restoredBody(payload []byte, restored bool) []byte {
+	if restored {
+		return payload
+	}
+	return nil
 }
 
 // sseCarriesJSONRPC reports whether any event of an SSE body is a JSON-RPC

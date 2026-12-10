@@ -261,10 +261,9 @@ parameters:
           description: |
             If true (default), values the request masked with a placeholder, such as
             EMAIL_0000, are restored in the response and not masked again. If false, they
-            are restored only for the guardrail to assess, and the response is masked as
-            the guardrail decides, the client's own values included: a value it anonymizes
-            becomes its type, such as {EMAIL}. A placeholder delivered without an
-            assessment becomes its type too. Ignored when redactPII is true.
+            are never restored: each placeholder in the response becomes its type, such as
+            {EMAIL}, so the client never gets back a value the request masked. Ignored when
+            redactPII is true. Response only; rejected under request.
           default: true
         passthroughOnError:
           type: boolean
