@@ -7,5 +7,17 @@
     "Guardrails",
     "AI"
   ],
-  "description": "Blocks or allows prompts based on semantic similarity to configured allow/deny\nphrase embeddings. The incoming prompt is embedded via the configured embedding provider\nand compared using cosine similarity against pre-computed vectors.\nSupports JSONPath extraction to validate specific fields within JSON payloads.\nValidates prompts in the request phase before they are sent to the LLM."
+  "description": "Blocks or allows prompts based on semantic similarity to configured allow/deny\nphrase embeddings. The incoming prompt is embedded via the configured embedding provider\nand compared using cosine similarity against pre-computed vectors.\nSupports JSONPath extraction to validate specific fields within JSON payloads.\nValidates prompts in the request phase before they are sent to the LLM.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

@@ -9,5 +9,17 @@
     "WebSub",
     "WebBroker"
   ],
-  "description": "This policy provides the capability to remove headers from either the request or the response.\nHeader removal is performed by header name matching (case-insensitive). If a header does not exist, the removal operation is ignored without error."
+  "description": "This policy provides the capability to remove headers from either the request or the response.\nHeader removal is performed by header name matching (case-insensitive). If a header does not exist, the removal operation is ignored without error.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    },
+    "response": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    }
+  }
 }
