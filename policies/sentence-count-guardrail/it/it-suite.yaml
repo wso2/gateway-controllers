@@ -35,7 +35,7 @@ defaults:
 
 blocks:
   - name: sentence-count-guardrail
-    parallel: 1
+    parallel: 5
     components:
       - name: platform-gateway
         db:
