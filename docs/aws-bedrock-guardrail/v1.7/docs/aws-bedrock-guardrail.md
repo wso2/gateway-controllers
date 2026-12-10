@@ -613,7 +613,7 @@ A request with neither `messages` nor `input` matches no path and is answered wi
 1. **Content extraction**: Extracts content using `jsonPath`, then the first `fallbackJsonPaths` entry that finds text when it finds none, or uses the entire payload.
 2. **Guardrail evaluation**: Calls `ApplyGuardrail` once with every extracted string, using the effective region, guardrail ID, and version, and the identity resolved from `awsAuth` or the gateway-wide settings. The content is sent as `INPUT`, so the guardrail's input settings apply.
 3. **Violation handling**: Blocks and returns HTTP `422` when any finding has the action `BLOCKED`, such as a prompt attack, denied topic, blocked word, or a PII type configured to block. This applies even when PII was also found.
-4. **PII processing**: When every finding is `ANONYMIZED`, masks PII. With `redactPII: false`, masks PII with placeholders for later restoration. With `redactPII: true`, replaces PII with `*****` permanently.
+4. **PII processing**: When no finding is `BLOCKED` and at least one is `ANONYMIZED`, masks the anonymized PII; a finding the guardrail only detects (action `NONE`) is left unchanged. With `redactPII: false`, masks PII with placeholders for later restoration. With `redactPII: true`, replaces PII with `*****` permanently.
 5. **Error Strategy**: Applies `passthroughOnError` behavior to decide whether to fail closed or allow traffic on Bedrock API failures.
 
 #### Response Phase
@@ -634,7 +634,7 @@ The credentials provider is built **once**, when the policy attachment is create
 
 - **Masking mode (`redactPII: false`)**: In the request, PII entities are replaced with placeholders such as `EMAIL_0000`, `PHONE_0001`, restorable in the response phase. In the response, new PII is replaced with its type, such as `{EMAIL}`, and is not restored. A value the request masked is restored, not replaced with its type.
 - **Redaction mode (`redactPII: true`)**: PII entities are permanently replaced with `*****`.
-- **No-restore masking mode (`restorePII: false` on the response)**: The request is masked with placeholders as in masking mode, so the upstream receives `EMAIL_0000`. The response never restores them: each placeholder becomes its type, such as `{EMAIL}`, wherever it appears in the response, inside the assessed text or not, including a response passed on by `passthroughOnError` and one with no text to assess. This attachment never puts back a value the request masked. The guardrail still assesses the response, with `{EMAIL}` in place of the value, and masks any new PII the upstream adds as in masking mode. This applies to buffered and streamed responses alike.
+- **No-restore masking mode (`restorePII: false` on the response)**: The request is masked with placeholders as in masking mode, so the upstream receives `EMAIL_0000`. The response never restores them: each placeholder becomes its type, such as `{EMAIL}`. In a buffered response this happens wherever the placeholder appears, inside the assessed text or not, including a response passed on by `passthroughOnError` and one with no text to assess. In a streamed response it happens in the text `streamingJsonPath` reads, including a stream passed on by `passthroughOnError`; a placeholder elsewhere in an event is delivered as the placeholder, such as `EMAIL_0000`. This attachment never puts back a value the request masked. The guardrail still assesses the response, with `{EMAIL}` in place of the value, and masks any new PII the upstream adds as in masking mode.
 
   Because the value is never put back, the response guardrail's settings for that entity type do not apply to it: a type the response guardrail only detects, or would block, is still delivered as `{EMAIL}`. A placeholder the model splits across two streamed events reaches the client as the placeholder, such as `EMAIL_0000`, rather than its type; it never reaches the client as the value.
 
@@ -669,7 +669,7 @@ The credentials provider is built **once**, when the policy attachment is create
 - PII masking with restoration stores the mapping between original and masked values in request metadata.
 - Content modifications (PII masking) are forwarded upstream if no blocking violation occurs.
 - Request and response phases are validated independently when both are configured.
-- A guardrail intervention is masked only when every finding is `ANONYMIZED`. Any `BLOCKED` finding blocks the content, and an intervention with no finding the policy can identify, or an `ANONYMIZED` finding with no matched text to mask, is blocked.
+- A guardrail intervention is masked when no finding is `BLOCKED` and at least one is `ANONYMIZED`: the anonymized values are masked and values the guardrail only detects (action `NONE`) are left unchanged. Any `BLOCKED` finding blocks the content, and an intervention with no finding the policy can identify, or an `ANONYMIZED` finding with no matched text to mask, is blocked.
 - Keep `showAssessment` set to `false` in production. The assessment tells the caller which filter matched, which helps an attacker tune a bypass.
 - Credential material is never written to logs. The session name, not the credentials, is what identifies the gateway in the target account's CloudTrail.
 
