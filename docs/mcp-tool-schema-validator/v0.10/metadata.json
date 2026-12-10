@@ -11,13 +11,13 @@
   "flows": {
     "request": {
       "supported": true,
-      "configurable": false,
-      "defaultEnabled": true
+      "configurable": true,
+      "defaultEnabled": false
     },
     "response": {
       "supported": true,
-      "configurable": false,
-      "defaultEnabled": true
+      "configurable": true,
+      "defaultEnabled": false
     }
   }
 }
