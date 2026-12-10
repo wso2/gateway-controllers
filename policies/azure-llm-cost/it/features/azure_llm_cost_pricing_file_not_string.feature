@@ -51,12 +51,15 @@ Feature: Azure LLM Cost policy with a non-string pricing file setting
       """
       {"model":"chat-mini","messages":[{"role":"user","content":"Hello"}],"x_testbench_reply":{"body":{"model":"gpt-4o-mini","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}}}
       """
-    Then the response body should be:
+    # The engine answers 500 itself until it has tried to build the route's policy chain, so
+    # wait for its log of the failure before checking a fresh response.
+    Then the "gateway-runtime" service logs should contain "pricing_file system parameter is required but not set"
+    When I send a "POST" request to "${CTX:providerContext}/scripted/openai/v1/chat/completions" with body:
       """
-      {"error":"Internal Server Error"}
+      {"model":"chat-mini","messages":[{"role":"user","content":"Hello"}],"x_testbench_reply":{"body":{"model":"gpt-4o-mini","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}}}
       """
+    Then the response should match the expected error response "azure-llm-cost-policy-chain-failed"
     And the response header "X-Testbench-Scripted" should not exist
-    And the "gateway-runtime" service logs should contain "pricing_file system parameter is required but not set"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
