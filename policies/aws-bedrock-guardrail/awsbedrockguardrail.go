@@ -465,12 +465,14 @@ type AWSBedrockGuardrailPolicyParams struct {
 	// batched before each ApplyGuardrail call. Unused when Streaming is false.
 	StreamingTextUnitChars int
 
-	// DisablePIIRestore is response.restorePII set to false: the client never
-	// gets back a value the request phase masked. Each of the request's
-	// placeholders in the response becomes its type in braces (EMAIL_0000 as
-	// {EMAIL}) wherever a value would otherwise be put back, so the value is
-	// never in the response at all, assessed or not. Stored inverted so the zero
-	// value keeps the default (restore). Response phase only.
+	// DisablePIIRestore is response.restorePII set to false: this attachment
+	// never puts back a value the request phase masked. Each of the request's
+	// placeholders it finds in the response becomes its type in braces
+	// (EMAIL_0000 as {EMAIL}) wherever a value would otherwise be put back,
+	// assessed or not. It holds for this attachment only: another response
+	// attachment on the default that runs first has already restored the values,
+	// and this one then masks only those its guardrail anonymizes. Stored
+	// inverted so the zero value keeps the default (restore). Response phase only.
 	DisablePIIRestore bool
 }
 

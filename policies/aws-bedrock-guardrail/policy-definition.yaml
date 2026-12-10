@@ -260,10 +260,12 @@ parameters:
           x-wso2-policy-advanced-param: true
           description: |
             If true (default), values the request masked with a placeholder, such as
-            EMAIL_0000, are restored in the response and not masked again. If false, they
-            are never restored: each placeholder in the response becomes its type, such as
-            {EMAIL}, so the client never gets back a value the request masked. Ignored when
-            redactPII is true. Response only; rejected under request.
+            EMAIL_0000, are restored in the response and not masked again. If false, this
+            attachment never restores them: each placeholder it finds in the response
+            becomes its type, such as {EMAIL}. A response attachment on the same route that
+            keeps the default and runs first still restores them, so set restorePII to false
+            on every response attachment of the route. Ignored when redactPII is true.
+            Response only; rejected under request.
           default: true
         passthroughOnError:
           type: boolean
