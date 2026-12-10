@@ -88,7 +88,7 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"model":"m-other","messages":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-header"
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
       {"model":"m-allowed","messages":[{"role":"user","content":"header-and-body"}]}
@@ -115,7 +115,7 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"messages":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-header"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
@@ -147,7 +147,7 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"messages":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-uri"
 
     # The path matches the /v2/* mapping only when case is ignored. An upstream that
     # ignores case would serve it, so it is rejected.
@@ -156,7 +156,7 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"messages":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-uri"
     When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/V2/chat"
     Then the response status code should be 204
     When I reset the request
@@ -166,12 +166,12 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"messages":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-uri"
     When I send a "POST" request to "${CTX:providerContext}/v2/chat?model=m-allowed&model=m-denied" with body:
       """
       {"messages":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-uri"
 
     # /v2/body: the exact mapping wins over /v2/* and reads the body.
     When I send a "POST" request to "${CTX:providerContext}/v2/body?model=m-denied" with body:
@@ -209,7 +209,7 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"messages":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-header"
     When I set header "X-Model" to "m-allowed"
     And I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
@@ -228,7 +228,7 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"messages":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-uri"
 
     # A long denied name falls back; analytics cut it at a character boundary.
     When I send a "POST" request to "${CTX:providerContext}/v2/body" with body:
@@ -364,7 +364,7 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"tag":"path-matrix"}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-uri"
 
     # /g/*: the model is the expression's capture group.
     When I send a "POST" request to "${CTX:nestedProviderContext}/g/models/m-allowed:run" with body:
@@ -387,7 +387,7 @@ Feature: Model access control on header, query and resource-mapped locations
       """
       {"tag":"group-unreadable"}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-uri"
 
     # /a/*: the model is in the second array item, and only that item is replaced.
     When I send a "POST" request to "${CTX:nestedProviderContext}/a/run" with body:

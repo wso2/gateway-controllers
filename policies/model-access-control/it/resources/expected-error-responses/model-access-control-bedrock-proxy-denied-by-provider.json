@@ -1,0 +1,13 @@
+{
+  "body": {
+    "error": {
+      "code": "404",
+      "message": "{\"error\":{\"message\":\"The model does not exist or you do not have access to it.\",\"type\":\"invalid_request_error\",\"param\":\"model\",\"code\":\"model_not_found\"}}",
+      "type": "not_found_error"
+    }
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 404
+}
