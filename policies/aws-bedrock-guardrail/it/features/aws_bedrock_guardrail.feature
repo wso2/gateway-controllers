@@ -792,8 +792,8 @@ Feature: AWS Bedrock guardrail policy
     Then the response should be successful
 
   # With response.restorePII false the request is masked with a placeholder as usual, and the
-  # response puts the value back only for the guardrail to assess, then masks it as the guardrail
-  # decides: the capture service's echo reaches the client with the value's type.
+  # response never puts the value back: the placeholder in the capture service's echo reaches the
+  # client as the value's type.
   Scenario: PII the client sent is masked with its type in the response with restorePII false
     Given I generate a unique value from "bedrock-pii-no-restore" and store it as "apiName"
     And I generate a unique API version from "bedrock-pii-no-restore" and store it as "apiVersion"
@@ -856,6 +856,35 @@ Feature: AWS Bedrock guardrail policy
     Then the response status code should be 200
     And the JSON response field "body" should contain "Contact me at EMAIL_0000"
     And the response body should not contain "no-restore-split@example.com"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+
+  # With restorePII false and nothing for the guardrail to mask, the client gets the upstream's own
+  # bytes with the placeholder written as its type: key order and whitespace are kept, not
+  # re-encoded.
+  Scenario: restorePII false keeps the upstream's layout when the guardrail masks nothing
+    Given I generate a unique value from "bedrock-pii-no-restore-layout" and store it as "apiName"
+    And I generate a unique API version from "bedrock-pii-no-restore-layout" and store it as "apiVersion"
+    And I generate a unique API context from "/bedrock-pii-no-restore-layout" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3008/scripted    |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"jsonPath":"$.messages[-1].content"},"response":{"enabled":true,"restorePII":false}}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
+      """
+      {"messages":[{"role":"user","content":"My email is layout@example.com"}],"x_testbench_reply":{"contentType":"application/json","raw":"{\"z\": 1, \"choices\": [ {\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"Mail EMAIL_0000s inbox\"}} ]}"}}
+      """
+    Then the response body should contain "[ {"
+    And the response body should contain "Mail {EMAIL}s inbox"
+    And the response body should not contain "layout@example.com"
+    And the response body should not contain "EMAIL_0000"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
