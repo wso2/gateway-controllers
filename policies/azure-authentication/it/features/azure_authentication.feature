@@ -697,7 +697,7 @@ Feature: Azure Authentication policy
       """
       {"model":"chat","messages":[{"role":"user","content":"hello"}]}
       """
-    Then the response should match the expected error response "azure-authentication-upstream-auth-failed"
+    Then the response should match the expected error response "azure-authentication-llm-upstream-auth-failed"
     And the response body should not contain "testbench-federated-identity-token"
     And the response body should not contain "testbench-entra."
 
@@ -744,8 +744,7 @@ Feature: Azure Authentication policy
       """
       {"model":"chat","messages":[{"role":"user","content":"hello"}]}
       """
-    Then the response status code should be 500
-    And the JSON response field "error" should be "Internal Server Error"
+    Then the response should match the expected error response "azure-authentication-llm-policy-not-built"
     And the response body should not contain "<param>"
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat/completions"
     Then the response status code should be 200
