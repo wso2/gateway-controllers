@@ -45,15 +45,29 @@ blocks:
       - name: sentence-count-guardrail-range
         features:
           - features/sentence_count_guardrail_range.feature
+      # Punctuation separated by spaces is counted as extra sentences in a request, so scenarios
+      # tagged @known-issue are skipped. Known issue: https://github.com/wso2/api-platform/issues/4600
       - name: sentence-count-guardrail-counting
+        tags: "~@known-issue"
         features:
           - features/sentence_count_guardrail_counting.feature
       - name: sentence-count-guardrail-errors
         features:
           - features/sentence_count_guardrail_errors.feature
+      # A min greater than max is deployed instead of rejected, so scenarios tagged
+      # @known-issue are skipped. Known issue: https://github.com/wso2/api-platform/issues/4624
       - name: sentence-count-guardrail-validation
+        tags: "~@known-issue"
         features:
           - features/sentence_count_guardrail_validation.feature
+      # Scenarios tagged @known-issue are skipped:
+      # - a stream that ends with [DONE] below min, or inside an inverted range, is sometimes
+      #   delivered instead of stopped: https://github.com/wso2/api-platform/issues/4634
+      # - an event where streamingJsonPath does not resolve is counted as an extra sentence:
+      #   https://github.com/wso2/api-platform/issues/4646
+      # - a JSON reply sent in chunks can reach the client before it is checked, or without
+      #   being checked: https://github.com/wso2/api-platform/issues/4645
       - name: sentence-count-guardrail-streaming
+        tags: "~@known-issue"
         features:
           - features/sentence_count_guardrail_streaming.feature

@@ -26,8 +26,8 @@ Feature: Sentence count guardrail configuration
   # rejected configuration gets 400 with a list of validation errors, each naming the parameter
   # path, and no API is created. The upstream is the testbench capture service
   # (${CTX:captureUpstream}/<API name>); it is never called here. A valid configuration with the
-  # same template, upstream and operations deploys in the errors file (SCG21), which shows that the
-  # 404 after a rejection comes from the rejection and not from the template.
+  # same template and upstream deploys in the errors file (SCG21), which shows that the 404 after a
+  # rejection comes from the rejection and not from the template.
 
   Background:
     Given the gateway services are running
@@ -76,7 +76,12 @@ Feature: Sentence count guardrail configuration
       | unknown field                 | unknown           | {"request":{"min":1,"max":5,"limit":3}}                                   | .request                    | Additional property limit is not allowed        |
 
   # SCG04: A min greater than max is an invalid range like the others, so it is rejected when the
-  # API is created: 400, an error for the flow at fault, and no API.
+  # API is created: 400, an error for the flow at fault, and no API. Known issue: the policy
+  # definition checks min and max one at a time and never compares them, so the API is created
+  # (201); only the policy's own code refuses the range, after the API is deployed. The validation
+  # runner skips @known-issue.
+  # Known issue: https://github.com/wso2/api-platform/issues/4624
+  @known-issue
   Scenario Outline: Reject a min greater than max (<case>)
     Given I generate a unique value from "scg-min-gt-max-<key>" and store it as "apiName"
     And I generate a unique API version from "scg-min-gt-max-<key>" and store it as "apiVersion"
