@@ -85,6 +85,10 @@ component_management:
       name: aws-bedrock-guardrail
       paths:
         - policies/aws-bedrock-guardrail/**
+    - component_id: azure-authentication
+      name: azure-authentication
+      paths:
+        - policies/azure-authentication/**
     - component_id: azure-content-safety-content-moderation
       name: azure-content-safety-content-moderation
       paths:

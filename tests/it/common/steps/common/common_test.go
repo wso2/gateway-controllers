@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -76,6 +76,24 @@ func TestGenerateAPIVersionAndStore(t *testing.T) {
 	value, err := StoredValue(ctx, "apiVersion")
 	require.NoError(t, err)
 	require.Regexp(t, `^v1\.0\.[1-9][0-9]{0,5}$`, value)
+}
+
+func TestGenerateUUIDAndStore(t *testing.T) {
+	ctx := commonContext()
+	require.NoError(t, GenerateUUIDAndStore(ctx, "first"))
+	require.NoError(t, GenerateUUIDAndStore(ctx, "second"))
+
+	first, err := StoredValue(ctx, "first")
+	require.NoError(t, err)
+	second, err := StoredValue(ctx, "second")
+	require.NoError(t, err)
+	uuidV4 := `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
+	require.Regexp(t, uuidV4, first)
+	require.Regexp(t, uuidV4, second)
+	require.NotEqual(t, first, second)
+
+	require.ErrorContains(t, GenerateUUIDAndStore(context.Background(), "id"), "runner context")
+	require.ErrorContains(t, GenerateUUIDAndStore(ctx, " "), "empty key")
 }
 
 func TestGenerateAndStoreRejectsInvalidContext(t *testing.T) {
