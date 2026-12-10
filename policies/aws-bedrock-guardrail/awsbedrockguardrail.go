@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package awsbedrockguardrail
@@ -464,6 +465,16 @@ type AWSBedrockGuardrailPolicyParams struct {
 	// StreamingTextUnitChars is how many characters of assistant text are
 	// batched before each ApplyGuardrail call. Unused when Streaming is false.
 	StreamingTextUnitChars int
+
+	// DisablePIIRestore is response.restorePII set to false: this attachment
+	// never puts back a value the request phase masked. Each of the request's
+	// placeholders it finds in the response becomes its type in braces
+	// (EMAIL_0000 as {EMAIL}) wherever a value would otherwise be put back,
+	// assessed or not. It holds for this attachment only: another response
+	// attachment on the default that runs first has already restored the values,
+	// and this one then masks only those its guardrail anonymizes. Stored
+	// inverted so the zero value keeps the default (restore). Response phase only.
+	DisablePIIRestore bool
 }
 
 // extractionPaths returns the JSONPaths to try, in order: jsonPath, then the
@@ -702,6 +713,20 @@ func parseRequestResponseParams(params map[string]interface{}, isResponse bool) 
 		} else {
 			return result, fmt.Errorf("'redactPII' must be a boolean")
 		}
+	}
+
+	// Extract optional restorePII parameter. Response phase only: restoring
+	// happens in the response, so a request-side setting would be ignored, and an
+	// operator relying on it would get the client's values back unmasked.
+	if restorePIIRaw, ok := params["restorePII"]; ok {
+		if !isResponse {
+			return result, fmt.Errorf("'restorePII' is a response parameter; set it under 'response'")
+		}
+		restorePII, ok := restorePIIRaw.(bool)
+		if !ok {
+			return result, fmt.Errorf("'restorePII' must be a boolean")
+		}
+		result.DisablePIIRestore = !restorePII
 	}
 
 	// Extract optional passthroughOnError parameter
@@ -1615,6 +1640,9 @@ func applyPIIReplacements(content string, replacements []piiReplacement) string 
 //     {EMAIL}. That value came from the upstream (an LLM answer, an MCP tool
 //     result), so there is nothing to restore it to. A value the request phase
 //     masked and the response phase restored is left alone: the client sent it.
+//     With response.restorePII false nothing is restored, and a value of the
+//     client's the guardrail still finds in the response is masked like any
+//     other.
 //
 // partOfRequestValue reports whether a value the guardrail reported in a
 // response is the client's own value, put back from a request placeholder, so it
@@ -1754,6 +1782,10 @@ func (p *AWSBedrockGuardrailPolicy) piiReplacements(output *bedrockruntime.Apply
 		return replacements
 	}
 
+	if p.responseParams.DisablePIIRestore {
+		// response.restorePII false: no value was put back, so none is exempt.
+		restored = nil
+	}
 	for _, m := range matches {
 		if partOfRequestValue(m.match, m.entityType, text, restored) {
 			continue
@@ -1856,40 +1888,63 @@ func (p *AWSBedrockGuardrailPolicy) responseRewrites(
 	return p.piiReplacements(typed, rp.RedactPII, false, metadata, text)
 }
 
-// restorePIIInResponse handles PII restoration in responses when redactPII is disabled
+// restorePIIInResponse puts the request's original values back in place of their
+// placeholders when redactPII is disabled. Every path that delivers a response
+// puts values back through it.
+//
+// Under response.restorePII false it writes each placeholder as its type in
+// braces instead (maskPlaceholders), so the client's value is never put back
+// anywhere: not into the text the guardrail assesses, nor into bytes delivered
+// without an assessment.
+//
+// One strings.Replacer pass over the text, longest placeholder first so one
+// placeholder never matches inside a longer one. Replacing placeholder by
+// placeholder instead would rewrite a value just put back whenever it contains
+// the text of a placeholder replaced after it.
 func (p *AWSBedrockGuardrailPolicy) restorePIIInResponse(originalContent string, maskedPIIEntities map[string]string) string {
-	if maskedPIIEntities == nil || len(maskedPIIEntities) == 0 {
+	if len(maskedPIIEntities) == 0 {
 		return originalContent
 	}
-
-	// Collect placeholder-original pairs and sort by placeholder length (longest first)
-	// to prevent substring collisions when restoring
-	type restorePair struct {
-		placeholder string
-		original    string
+	if p.responseParams.DisablePIIRestore {
+		return maskPlaceholders(originalContent, maskedPIIEntities)
 	}
+	return placeholderReplacer(maskedPIIEntities, func(original, _ string) string { return original }).Replace(originalContent)
+}
 
-	var pairs []restorePair
+// placeholderReplacer replaces each of the request's placeholders with what
+// with(original, placeholder) returns, in a single pass, longest placeholder
+// first. An empty placeholder is skipped: it would match everywhere.
+func placeholderReplacer(maskedPIIEntities map[string]string, with func(original, placeholder string) string) *strings.Replacer {
+	type pair struct{ placeholder, original string }
+	pairs := make([]pair, 0, len(maskedPIIEntities))
 	for original, placeholder := range maskedPIIEntities {
-		pairs = append(pairs, restorePair{
-			placeholder: placeholder,
-			original:    original,
-		})
-	}
-
-	// Sort by placeholder length (longest first) to prevent substring collisions
-	sort.Slice(pairs, func(i, j int) bool {
-		return len(pairs[i].placeholder) > len(pairs[j].placeholder)
-	})
-
-	transformedContent := originalContent
-	for _, pair := range pairs {
-		if strings.Contains(transformedContent, pair.placeholder) {
-			transformedContent = strings.ReplaceAll(transformedContent, pair.placeholder, pair.original)
+		if placeholder != "" {
+			pairs = append(pairs, pair{placeholder: placeholder, original: original})
 		}
 	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if len(pairs[i].placeholder) != len(pairs[j].placeholder) {
+			return len(pairs[i].placeholder) > len(pairs[j].placeholder)
+		}
+		return pairs[i].placeholder < pairs[j].placeholder
+	})
+	args := make([]string, 0, 2*len(pairs))
+	for _, pr := range pairs {
+		args = append(args, pr.placeholder, with(pr.original, pr.placeholder))
+	}
+	return strings.NewReplacer(args...)
+}
 
-	return transformedContent
+// maskPlaceholders writes each of the request's placeholders in s as its type in
+// braces, EMAIL_0000 as {EMAIL}: what the guardrail masks such a value to in a
+// response. Safe inside JSON, where the braces need no escaping.
+func maskPlaceholders(s string, maskedPIIEntities map[string]string) string {
+	if len(maskedPIIEntities) == 0 {
+		return s
+	}
+	return placeholderReplacer(maskedPIIEntities, func(_, placeholder string) string {
+		return "{" + placeholderEntityType(placeholder) + "}"
+	}).Replace(s)
 }
 
 // restorePayload puts the request's placeholders back into a whole response body.
