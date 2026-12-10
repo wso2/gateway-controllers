@@ -1,0 +1,10 @@
+{
+  "name": "dynamic-endpoint",
+  "displayName": "Dynamic Endpoint",
+  "version": "1.1",
+  "provider": "Choreo Labs",
+  "categories": [
+    "Transformation"
+  ],
+  "description": "Routes requests to a named upstream at request time.\nUses a single required targetUpstream parameter: one of the API's upstream definitions or, when the API has none of that name, a gateway-wide Backend.\nBackends are changed on the gateway without editing or redeploying the APIs that route to them."
+}
