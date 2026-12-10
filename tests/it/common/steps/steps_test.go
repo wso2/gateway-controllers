@@ -209,10 +209,11 @@ func TestJSONFieldContainsBefore(t *testing.T) {
 }
 
 func TestJSONFieldEqualsJSON(t *testing.T) {
-	// The response every case reads: two messages, the second with a number, true and null.
+	// The response every case reads: two messages, the second with a number, true and null; and an
+	// id above 2^53, where a float64 can no longer hold every integer.
 	const first = `{"role":"system","content":"Be brief."}`
 	const second = `{"role":"user","content":"Hi","n":1,"ok":true,"tool":null}`
-	const body = `{"json":{"messages":[` + first + `,` + second + `]}}`
+	const body = `{"json":{"messages":[` + first + `,` + second + `],"id":9007199254740993}}`
 
 	tests := []struct {
 		name    string
@@ -251,6 +252,11 @@ func TestJSONFieldEqualsJSON(t *testing.T) {
 			field: "json.messages[1].tool",
 			want:  `null`,
 		},
+		{
+			name:  "a large integer, exactly",
+			field: "json.id",
+			want:  `9007199254740993`,
+		},
 
 		// Cases that must fail.
 		{
@@ -288,6 +294,12 @@ func TestJSONFieldEqualsJSON(t *testing.T) {
 			field:   "json.messages[1].n",
 			want:    `"1"`,
 			wantErr: `JSON field "json.messages[1].n": expected`,
+		},
+		{
+			name:    "a large integer that rounds to the same float64",
+			field:   "json.id",
+			want:    `9007199254740992`,
+			wantErr: `expected 9007199254740992, got 9007199254740993`,
 		},
 		{
 			name:    "absent field",

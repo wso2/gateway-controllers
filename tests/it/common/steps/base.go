@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"math/big"
 	"net/textproto"
 	"reflect"
 	"regexp"
@@ -2086,18 +2087,17 @@ func (b *Base) jsonFieldIsDoc(ctx context.Context, field string, want *godog.Doc
 // the JSON in the doc string. The doc string can contain ${CTX:...} values. They are pasted in
 // as-is, so a value used inside a JSON string must not contain quotes, backslashes or line
 // breaks. Both sides are parsed before comparing, so spacing, key order inside objects and number
-// format (1 vs 1.0) don't matter, but array order and every value do. Like the other JSON steps,
-// it decodes numbers as float64, so integers above 2^53 (9007199254740992), or decimals with more
-// than about 15 significant digits, may compare equal when they differ. Use it for objects and
-// arrays: "should be:" can't compare those, because it turns them into Go's own text format, not
-// JSON.
+// format (1 vs 1.0) don't matter, but array order and every value do. Numbers are compared
+// exactly, not as float64, so two different large integers never compare equal. Use it for
+// objects and arrays: "should be:" can't compare those, because it turns them into Go's own text
+// format, not JSON.
 func (b *Base) jsonFieldEqualsJSON(ctx context.Context, field string, want *godog.DocString) error {
 	expanded, err := stepscommon.Expand(ctx, want.Content)
 	if err != nil {
 		return err
 	}
 	var expected any
-	if err := json.Unmarshal([]byte(expanded), &expected); err != nil {
+	if err := unmarshalExactNumbers([]byte(expanded), &expected); err != nil {
 		return fmt.Errorf("the expected value of JSON field %q is not valid JSON after filling in "+
 			"stored values: %w\n%s", field, err, expanded)
 	}
@@ -2109,18 +2109,62 @@ func (b *Base) jsonFieldEqualsJSON(ctx context.Context, field string, want *godo
 		return fmt.Errorf("reading JSON field %s: response has no body: %s", field, resp.Describe())
 	}
 	var doc map[string]any
-	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+	if err := unmarshalExactNumbers(resp.Body, &doc); err != nil {
 		return fmt.Errorf("response is not a JSON object: %w (%s)", err, resp.Describe())
 	}
 	got, present := traverseJSON(doc, field)
 	if !present {
 		return fmt.Errorf("JSON field %q is absent from %s", field, resp.Describe())
 	}
-	if !reflect.DeepEqual(got, expected) {
+	if !reflect.DeepEqual(exactNumbers(got), exactNumbers(expected)) {
 		return fmt.Errorf("JSON field %q: expected %s, got %s: %s",
 			field, compactJSON(expected), compactJSON(got), resp.Describe())
 	}
 	return nil
+}
+
+// unmarshalExactNumbers is json.Unmarshal that keeps every number as its text (json.Number)
+// instead of rounding it to a float64. Invalid JSON goes through json.Unmarshal, so the errors
+// are the same as before.
+func unmarshalExactNumbers(data []byte, v any) error {
+	if !json.Valid(data) {
+		return json.Unmarshal(data, v)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(v)
+}
+
+// exactNumber is a JSON number in one exact form, so 1, 1.0 and 1e0 are equal. It is a type of
+// its own so that the number 1 never equals the string "1".
+type exactNumber string
+
+// exactNumbers returns a copy of a decoded value with every json.Number as an exactNumber, for
+// reflect.DeepEqual to compare. Error messages print the original value, not this copy.
+func exactNumbers(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for key, item := range v {
+			out[key] = exactNumbers(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = exactNumbers(item)
+		}
+		return out
+	case json.Number:
+		if r, ok := new(big.Rat).SetString(string(v)); ok {
+			return exactNumber(r.RatString())
+		}
+		// big.Rat refuses an exponent above 1000000 (such as 1e1000001), so compare those numbers
+		// by their text.
+		return exactNumber(v)
+	default:
+		return value
+	}
 }
 
 // compactJSON turns a parsed JSON value back into one line of JSON, with object keys sorted, so
