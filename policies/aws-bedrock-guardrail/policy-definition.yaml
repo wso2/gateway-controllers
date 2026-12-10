@@ -200,19 +200,8 @@ parameters:
           x-wso2-policy-advanced-param: true
           description: |
             If true, redacts PII by replacing with "*****".
-            If false (default), masks PII as restorePII sets.
+            If false (default), masks PII with placeholders that can be restored in responses.
           default: false
-        restorePII:
-          type: boolean
-          x-wso2-policy-advanced-param: true
-          description: |
-            If true (default), PII the guardrail anonymizes is replaced with a placeholder,
-            such as EMAIL_0000, that is restored in the response. If false, it is replaced
-            with its type, such as {EMAIL}, and is not restored, so the response is masked
-            as the guardrail decides. false applies to the whole request: when any
-            attachment on the route sets it, no attachment restores PII, whichever runs
-            first. Ignored when redactPII is true.
-          default: true
         passthroughOnError:
           type: boolean
           x-wso2-policy-advanced-param: true
@@ -263,9 +252,20 @@ parameters:
           description: |
             If true, PII the guardrail anonymizes in the response is replaced with "*****",
             and request placeholders are not restored. If false (default), it is replaced
-            with its type, such as {EMAIL}, and request placeholders are restored (see
-            request.restorePII). Always true when request.redactPII is true.
+            with its type, such as {EMAIL}, and request placeholders are restored as
+            restorePII sets. Always true when request.redactPII is true.
           default: false
+        restorePII:
+          type: boolean
+          x-wso2-policy-advanced-param: true
+          description: |
+            If true (default), values the request masked with a placeholder, such as
+            EMAIL_0000, are restored in the response and not masked again. If false, they
+            are restored only for the guardrail to assess, and the response is masked as
+            the guardrail decides, the client's own values included: a value it anonymizes
+            becomes its type, such as {EMAIL}. A placeholder delivered without an
+            assessment becomes its type too. Ignored when redactPII is true.
+          default: true
         passthroughOnError:
           type: boolean
           x-wso2-policy-advanced-param: true

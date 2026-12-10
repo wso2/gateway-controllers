@@ -791,9 +791,10 @@ Feature: AWS Bedrock guardrail policy
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
 
-  # With request.restorePII false the request is masked with the value's type and nothing is
-  # recorded for restoration, so the capture service's echo reaches the client masked as well.
-  Scenario: PII is masked with its type and not restored with restorePII false
+  # With response.restorePII false the request is masked with a placeholder as usual, and the
+  # response puts the value back only for the guardrail to assess, then masks it as the guardrail
+  # decides: the capture service's echo reaches the client with the value's type.
+  Scenario: PII the client sent is masked with its type in the response with restorePII false
     Given I generate a unique value from "bedrock-pii-no-restore" and store it as "apiName"
     And I generate a unique API version from "bedrock-pii-no-restore" and store it as "apiVersion"
     And I generate a unique API context from "/bedrock-pii-no-restore" and store it as "apiContext"
@@ -804,7 +805,7 @@ Feature: AWS Bedrock guardrail policy
       | spec.version           | ${CTX:apiVersion}                 |
       | spec.context           | ${CTX:apiContext}/$version        |
       | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
-      | spec.operations        | [{"method":"POST","path":"/anything","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"jsonPath":"","restorePII":false},"response":{"enabled":true,"jsonPath":""}}}]},{"method":"GET","path":"/health"}] |
+      | spec.operations        | [{"method":"POST","path":"/anything","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"jsonPath":""},"response":{"enabled":true,"jsonPath":"","restorePII":false}}}]},{"method":"GET","path":"/health"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
@@ -818,21 +819,19 @@ Feature: AWS Bedrock guardrail policy
 
     When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/anything"
     Then the response status code should be 200
-    And the JSON response field "body" should contain "Contact me at {EMAIL}"
+    And the JSON response field "body" should contain "Contact me at EMAIL_0000"
     And the response body should not contain "no-restore@example.com"
-    And the response body should not contain "EMAIL_0000"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
 
-  # restorePII false wins over another attachment on the route, whatever the order. The API-level
-  # attachment on the default runs first on the request and masks the email with a placeholder;
-  # the operation-level attachment with restorePII false then makes sure nothing is restored, so
-  # the placeholder the capture service echoes reaches the client as it is.
-  Scenario: restorePII false on the operation wins over an API-level attachment on the default
-    Given I generate a unique value from "bedrock-pii-no-restore-op" and store it as "apiName"
-    And I generate a unique API version from "bedrock-pii-no-restore-op" and store it as "apiVersion"
-    And I generate a unique API context from "/bedrock-pii-no-restore-op" and store it as "apiContext"
+  # The same with the request and the response checked by separate attachments: an API-level
+  # request-only attachment on its defaults, and an operation-level response-only attachment with
+  # restorePII false. The response-only attachment needs nothing from the request-only one.
+  Scenario: restorePII false on a response-only attachment masks what a request-only attachment masked
+    Given I generate a unique value from "bedrock-pii-no-restore-split" and store it as "apiName"
+    And I generate a unique API version from "bedrock-pii-no-restore-split" and store it as "apiVersion"
+    And I generate a unique API context from "/bedrock-pii-no-restore-split" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}                    |
@@ -840,22 +839,23 @@ Feature: AWS Bedrock guardrail policy
       | spec.version           | ${CTX:apiVersion}                 |
       | spec.context           | ${CTX:apiContext}/$version        |
       | spec.upstream.main.url | ${CTX:captureUpstream}/${CTX:apiName} |
-      | spec.policies          | [{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"jsonPath":""},"response":{"enabled":true,"jsonPath":""}}}] |
-      | spec.operations        | [{"method":"POST","path":"/anything","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"jsonPath":"","restorePII":false}}}]},{"method":"GET","path":"/health"}] |
+      | spec.policies          | [{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"jsonPath":""}}}] |
+      | spec.operations        | [{"method":"POST","path":"/anything","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIAIOSFODNN7TEST","awsSecretAccessKey":"testsecretaccesskeytestsecretaccesskey1"},"request":{"enabled":false},"response":{"enabled":true,"jsonPath":"","restorePII":false}}}]},{"method":"GET","path":"/health"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until status 200 with body:
       """
-      {"message":"Contact me at no-restore-op@example.com"}
+      {"message":"Contact me at no-restore-split@example.com"}
       """
-    Then the response body should contain "Contact me at EMAIL_0000"
-    And the response body should not contain "no-restore-op@example.com"
+    Then the response body should contain "Contact me at {EMAIL}"
+    And the response body should not contain "no-restore-split@example.com"
+    And the response body should not contain "EMAIL_0000"
 
     When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/anything"
     Then the response status code should be 200
     And the JSON response field "body" should contain "Contact me at EMAIL_0000"
-    And the response body should not contain "no-restore-op@example.com"
+    And the response body should not contain "no-restore-split@example.com"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful

@@ -157,8 +157,7 @@ For `irsa`, the web identity token file path is never a policy parameter — it 
 | `enabled` | boolean | No | `true` | Enables validation for the request flow. |
 | `jsonPath` | string | No | `"$.messages[-1].content"` | JSONPath expression selecting the request content to validate. When it selects an object or array, every string inside it is validated. If empty, validates the entire payload as a string. Tried before `fallbackJsonPaths`. See [JSONPath Support](#jsonpath-support). |
 | `fallbackJsonPaths` | array of strings | No | – | JSONPaths tried in order when `jsonPath` finds no text, for a route that receives more than one request format. The first path that finds text is validated. See [Several formats on one route](#several-formats-on-one-route-fallbackjsonpaths). |
-| `redactPII` | boolean | No | `false` | If `true`, redacts PII by replacing with `*****` (permanent). If `false`, masks PII as `restorePII` sets. |
-| `restorePII` | boolean | No | `true` | If `true`, PII the guardrail anonymizes is replaced with a placeholder, such as `EMAIL_0000`, that is restored in the response. If `false`, it is replaced with its type, such as `{EMAIL}`, and is not restored, so the response is masked as the guardrail decides. `false` applies to the whole request: when any attachment on the route sets it, no attachment restores PII, whichever runs first. Ignored when `redactPII` is `true`. |
+| `redactPII` | boolean | No | `false` | If `true`, redacts PII by replacing with `*****` (permanent). If `false`, masks PII with placeholders, such as `EMAIL_0000`, that the response can restore (see the response's `restorePII`). |
 | `passthroughOnError` | boolean | No | `false` | If `true`, allows the request to proceed when the Amazon Bedrock Guardrails API call fails. If `false`, blocks on API errors. |
 | `showAssessment` | boolean | No | `false` | If `true`, includes detailed assessment information from Amazon Bedrock Guardrails in error responses. |
 
@@ -170,6 +169,7 @@ For `irsa`, the web identity token file path is never a policy parameter — it 
 | `jsonPath` | string | No | `"$.choices[0].message.content"` | JSONPath expression selecting the response content to validate. When it selects an object or array, every string inside it is validated. For a Server-Sent Events response, it is applied to the JSON in each event. If empty, validates the entire payload as a string. Tried before `fallbackJsonPaths`. See [JSONPath Support](#jsonpath-support). |
 | `fallbackJsonPaths` | array of strings | No | – | JSONPaths tried in order when `jsonPath` finds no text, for a route whose upstream returns more than one response format. The first path that finds text is validated. Streamed LLM responses are read with `streamingJsonPath`. See [Several formats on one route](#several-formats-on-one-route-fallbackjsonpaths). |
 | `redactPII` | boolean | No | `false` | If `true`, PII the guardrail anonymizes in the response is replaced with `*****`, and the request's placeholders are not restored. If `false`, it is replaced with its type, such as `{EMAIL}`, and the request's placeholders are restored. Always `true` when the request's `redactPII` is `true`. Setting it to `true` while the request's `redactPII` is `false` delivers the request's placeholders (such as `EMAIL_0000`) unrestored. |
+| `restorePII` | boolean | No | `true` | If `true`, values the request masked with a placeholder, such as `EMAIL_0000`, are restored and not masked again. If `false`, they are restored only for the guardrail to assess, and the response is masked as the guardrail decides, the client's own values included: a value it anonymizes becomes its type, such as `{EMAIL}`. A placeholder delivered without an assessment becomes its type too. Ignored when `redactPII` is `true`. See [PII Handling Modes](#pii-handling-modes). |
 | `passthroughOnError` | boolean | No | `false` | If `true`, allows the response to proceed when the Amazon Bedrock Guardrails API call fails. If `false`, blocks on API errors. |
 | `showAssessment` | boolean | No | `false` | If `true`, includes detailed assessment information from Amazon Bedrock Guardrails in error responses. |
 | `applicableStatusCodes` | string | No | – | Comma-separated upstream response status codes and inclusive ranges to validate, such as `"200-299,422"`. Codes must be between `100` and `599`, and a range must not start after it ends. Responses with any other status code are passed through to the client unchanged. If not set, every response is validated. |
@@ -613,17 +613,17 @@ A request with neither `messages` nor `input` matches no path and is answered wi
 1. **Content extraction**: Extracts content using `jsonPath`, then the first `fallbackJsonPaths` entry that finds text when it finds none, or uses the entire payload.
 2. **Guardrail evaluation**: Calls `ApplyGuardrail` once with every extracted string, using the effective region, guardrail ID, and version, and the identity resolved from `awsAuth` or the gateway-wide settings. The content is sent as `INPUT`, so the guardrail's input settings apply.
 3. **Violation handling**: Blocks and returns HTTP `422` when any finding has the action `BLOCKED`, such as a prompt attack, denied topic, blocked word, or a PII type configured to block. This applies even when PII was also found.
-4. **PII processing**: When every finding is `ANONYMIZED`, masks PII. With `redactPII: false`, masks PII with placeholders for later restoration, or with its type, such as `{EMAIL}`, when `restorePII` is `false`. With `redactPII: true`, replaces PII with `*****` permanently.
+4. **PII processing**: When every finding is `ANONYMIZED`, masks PII. With `redactPII: false`, masks PII with placeholders for later restoration. With `redactPII: true`, replaces PII with `*****` permanently.
 5. **Error Strategy**: Applies `passthroughOnError` behavior to decide whether to fail closed or allow traffic on Bedrock API failures.
 
 #### Response Phase
 
 1. **Status check**: When `applicableStatusCodes` is set, a response whose upstream status code is not listed is passed through unchanged and the remaining steps are skipped. A response with an unknown status code is always validated.
-2. **PII restoration**: In masking mode, restores the request's placeholders with the original values when mappings are available from request metadata. The restored text is what the guardrail assesses, because it is what the client receives.
+2. **PII restoration**: In masking mode, restores the request's placeholders with the original values when mappings are available from request metadata. The restored text is what the guardrail assesses, because it is what the client receives. With `restorePII: false`, only the text the guardrail assesses gets the original values back.
 3. **Content extraction**: Extracts content using `jsonPath`, then the first `fallbackJsonPaths` entry that finds text when it finds none, from a JSON body or from each event of an MCP Server-Sent Events body, using `streamingJsonPath` for a streamed LLM response, or uses the entire payload.
 4. **Guardrail evaluation**: Validates the response content through the guardrail. The content is sent as `OUTPUT`, so the guardrail's output settings apply, streamed or not.
 5. **Violation handling**: Blocks and returns HTTP `422` (or ends a stream) when any finding has the action `BLOCKED`.
-6. **PII masking**: PII that the guardrail anonymizes in the response is replaced with its type in braces, such as `{EMAIL}` (or `*****` with `redactPII: true`). This covers PII that the upstream adds, such as an LLM answer or an MCP tool result. A value the request masked and this phase restored, or part of one, is not masked again. A masked JSON response is re-encoded: its object keys are sorted and insignificant whitespace is removed.
+6. **PII masking**: PII that the guardrail anonymizes in the response is replaced with its type in braces, such as `{EMAIL}` (or `*****` with `redactPII: true`). This covers PII that the upstream adds, such as an LLM answer or an MCP tool result. A value the request masked and this phase restored, or part of one, is not masked again, unless `restorePII` is `false`. A masked JSON response is re-encoded: its object keys are sorted and insignificant whitespace is removed.
 7. **Error Strategy**: Applies `passthroughOnError` behavior for extraction errors and Bedrock API failures.
 
 #### Credential resolution
@@ -634,11 +634,11 @@ The credentials provider is built **once**, when the policy attachment is create
 
 - **Masking mode (`redactPII: false`)**: In the request, PII entities are replaced with placeholders such as `EMAIL_0000`, `PHONE_0001`, restorable in the response phase. In the response, new PII is replaced with its type, such as `{EMAIL}`, and is not restored. A value the request masked is restored, not replaced with its type.
 - **Redaction mode (`redactPII: true`)**: PII entities are permanently replaced with `*****`.
-- **Guardrail masking mode (`restorePII: false` on the request)**: In the request, PII entities are replaced with their type, such as `{EMAIL}`, and nothing is recorded for restoration. The response therefore has nothing to restore: every value the guardrail anonymizes in it, including the client's own values that the upstream repeats, is replaced with its type, in buffered and streamed responses alike. Values the guardrail only detects are left unchanged, and blocked values still block.
+- **Guardrail masking mode (`restorePII: false` on the response)**: The request is masked with placeholders as in masking mode, so the upstream receives `EMAIL_0000`. The response puts the original values back only into the text the guardrail assesses, and then masks it as the guardrail decides, the client's own values that the upstream repeats included: a value the guardrail anonymizes becomes its type, such as `{EMAIL}`, a value it only detects is left unchanged, and a blocked value blocks. This applies to buffered and streamed responses alike.
 
-  `restorePII: false` wins over any other attachment on the route, at API or operation level, whichever runs first. The gateway runs API-level policies before operation-level ones on the request, so an API-level attachment on the default may already have replaced a value with a placeholder such as `EMAIL_0000` before an operation-level attachment with `restorePII: false` sees it. That placeholder is then not restored: the client receives it as the upstream returned it. An attachment on the default that runs after one with `restorePII: false` masks with the type, such as `{EMAIL}`, too.
+  A value of the client's never reaches the client without the guardrail having assessed it. A placeholder the response delivers without an assessment becomes its type, such as `{EMAIL}`, instead of the value: one outside the assessed text (outside `jsonPath` or `streamingJsonPath`), a response passed on by `passthroughOnError`, or a response with no text to assess.
 
-  The setting belongs to the attachment that checks the request. A response-only attachment on the same route follows it without any setting of its own:
+  The setting belongs to the attachment that checks the response. A request-only attachment on the same route needs no setting of its own:
 
   ```yaml
   policies:
@@ -646,7 +646,7 @@ The credentials provider is built **once**, when the policy attachment is create
       version: v1
       params:
         request:
-          restorePII: false
+          enabled: true
         response:
           enabled: false
     - name: aws-bedrock-guardrail
@@ -656,6 +656,7 @@ The credentials provider is built **once**, when the policy attachment is create
           enabled: false
         response:
           enabled: true
+          restorePII: false
   ```
 
 ## Notes
