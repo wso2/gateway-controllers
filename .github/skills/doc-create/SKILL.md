@@ -52,7 +52,7 @@ Conventions observed in this repo:
 
 `flows` states which directions of the policy chain the policy acts on. Fill it from the policy's code, not from its description:
 - `supported`: the policy has active logic in this flow (an `On<Request|Response>*` handler that does work). If a flow is buffered only so another flow can read it, it is not supported. For example, llm-cost buffers the request body only to read the model name, so its request flow is not supported.
-- `configurable`: the flow can be switched on or off through the policy's parameters, either with an `enabled` flag or by adding or leaving out the flow's `request` / `response` block.
+- `configurable`: the flow can be switched on or off through the policy's parameters, either with an `enabled` flag or by adding or leaving out the flow's `request` / `response` block. Look for flags nested inside other parameters too. For example, mcp-tool-schema-validator switches request and response validation per tool with `tools[].input.enabled` and `tools[].output.enabled`.
 - `defaultEnabled`: whether the flow runs when the user has not switched it on or off. For an `enabled` flag this is the flag's default in code. For a flow switched on by adding its parameter block it is `false`. A supported flow that is not configurable is `true`. An unsupported flow is `false`.
 
 Examples: aws-bedrock-guardrail is `request` {true, true, true} / `response` {true, true, false}. pii-masking-regex is {true, false, true} on both flows. llm-cost is `request` {false, false, false} / `response` {true, false, true}.
