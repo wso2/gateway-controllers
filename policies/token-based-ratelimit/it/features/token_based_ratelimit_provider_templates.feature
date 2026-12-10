@@ -44,13 +44,14 @@ Feature: Token-based rate limiting with built-in provider templates
     Then the response status code should be 201
     # The quota is global to the provider, so every path consumes it — there is no operation left
     # unattached to serve as a free readiness canary. The first real request doubles as the
-    # readiness check: retry until the route (and its policy chain) is actually live, then assert
-    # on that same, now-published response.
-    And I send a "POST" request to "${CTX:providerContext}/anthropic/v1/messages" until status 200 with body:
+    # readiness check: it is retried until it reports the configured limit, and the assertion reads
+    # that same, now-published response.
+    And I send a "POST" request to "${CTX:providerContext}/anthropic/v1/messages" until header "X-RateLimit-Limit" is "75" with body:
       """
       {"model":"claude-3-5-haiku-20241022","messages":[{"role":"user","content":"Hi"}],"max_tokens":100}
       """
-    Then the response header "X-RateLimit-Remaining" should be "0"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
 
     When I send a "POST" request to "${CTX:providerContext}/anthropic/v1/messages" with body:
       """
@@ -84,14 +85,16 @@ Feature: Token-based rate limiting with built-in provider templates
       | accessControl.mode     | allow_all                          |
       | spec.globalPolicies    | [{"name":"token-based-ratelimit","version":"v1","params":{"totalTokenLimits":[{"count":1000,"duration":"1h"}]}}] |
     Then the response status code should be 201
-    And I send a "POST" request to "${CTX:providerContext}/mistral/v1/chat/completions" until status 200 with body:
+    # Wait until the response reports the configured limit.
+    And I send a "POST" request to "${CTX:providerContext}/mistral/v1/chat/completions" until header "X-RateLimit-Limit" is "1000" with body:
       """
       {"model":"mistral-small-latest","messages":[{"role":"user","content":"Hi"}]}
       """
     # The "mistralai" template defines promptTokens, completionTokens, AND totalTokens. Charging
     # must use totalTokens alone (100+50=150) — never the sum of all three fields (100+50+150=300)
     # — so remaining is 1000-150=850, not 1000-300=700.
-    Then the response header "X-RateLimit-Remaining" should be "850"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "850"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
@@ -112,11 +115,13 @@ Feature: Token-based rate limiting with built-in provider templates
       | accessControl.mode     | allow_all                          |
       | spec.policies          | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/*","methods":["*"],"params":{"totalTokenLimits":[{"count":1000,"duration":"1h"}],"consumerBased":true}}]}] |
     Then the response status code should be 201
-    And I send a "POST" request to "${CTX:providerContext}/anthropic/v1/messages" until status 200 with body:
+    # Wait until the response reports the configured limit.
+    And I send a "POST" request to "${CTX:providerContext}/anthropic/v1/messages" until header "X-RateLimit-Limit" is "1000" with body:
       """
       {"model":"claude-3-5-haiku-20241022","messages":[{"role":"user","content":"Hi"}],"max_tokens":100}
       """
-    Then the response header "X-RateLimit-Remaining" should be "925"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "925"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful

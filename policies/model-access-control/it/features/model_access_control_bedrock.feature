@@ -346,7 +346,9 @@ Feature: Model access control after openai-to-bedrock-transformer
       | spec.globalPolicies | [{"name":"model-access-control","version":"v0","params":{"models":["amazon.nova-lite-v1:0"]}}] |
     Then the response status code should be 201
 
-    When I send a "POST" request to "${CTX:proxyAContext}/chat/completions" until status 500 with body:
+    # The wait also needs the policy's own text: until the policy engine holds the new route's policy
+    # chain it answers 500 {"error":"Internal Server Error"} itself, which ends a wait on the status alone.
+    When I send a "POST" request to "${CTX:proxyAContext}/chat/completions" until status 500 and the response body contains "configuration_error" with body:
       """
       {"model":"amazon.nova-lite-v1:0","messages":[{"role":"user","content":"order-a-listed"}]}
       """
@@ -356,7 +358,7 @@ Feature: Model access control after openai-to-bedrock-transformer
       {"model":"anthropic.claude-v2","messages":[{"role":"user","content":"order-a-denied"}]}
       """
     Then the response should match the expected error response "model-access-control-configuration-error"
-    When I send a "POST" request to "${CTX:proxyBContext}/chat/completions" until status 500 with body:
+    When I send a "POST" request to "${CTX:proxyBContext}/chat/completions" until status 500 and the response body contains "configuration_error" with body:
       """
       {"model":"anthropic.claude-v2","messages":[{"role":"user","content":"order-b-denied"}]}
       """

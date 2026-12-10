@@ -76,6 +76,7 @@ Feature: Believing the relayed certificate from any connection on a trusted netw
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     And the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with no client certificate and header "X-WSO2-CLIENT-CERTIFICATE" carrying certificate "client-valid"
     Then the response status code should be 200
     And the response should not contain echoed header "x-wso2-client-certificate"
@@ -93,6 +94,7 @@ Feature: Believing the relayed certificate from any connection on a trusted netw
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     And the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with no client certificate and header "X-WSO2-CLIENT-CERTIFICATE" carrying certificate "client-valid"
     Then the response status code should be 200
     And the response should not contain echoed header "x-wso2-client-certificate"

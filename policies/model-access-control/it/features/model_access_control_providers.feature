@@ -117,7 +117,9 @@ Feature: Model access control on Gemini and Anthropic providers
     Then the response status code should be 204
 
     # Proxy B, the policy before the transformer: 500, and nothing reaches the provider.
-    When I send a "POST" request to "${CTX:proxyBContext}/chat/completions" until status 500 with body:
+    # The wait also needs the policy's own text: until the policy engine holds the new route's policy
+    # chain it answers 500 {"error":"Internal Server Error"} itself, which ends a wait on the status alone.
+    When I send a "POST" request to "${CTX:proxyBContext}/chat/completions" until status 500 and the response body contains "configuration_error" with body:
       """
       {"model":"gemini-2.5-flash","messages":[{"role":"user","content":"wrong-order"}]}
       """

@@ -37,7 +37,7 @@ blocks:
   # Runners on the default gateway configuration, whose runtime has no AWS workload credentials.
   # They create their own APIs and run at the same time.
   - name: aws-bedrock-guardrail
-    parallel: 4
+    parallel: 6
     components:
       - name: platform-gateway
         db:
@@ -65,6 +65,12 @@ blocks:
       - name: aws-bedrock-guardrail-error-compatibility
         features:
           - features/aws_bedrock_guardrail_error_compatibility.feature
+      - name: aws-bedrock-guardrail-streaming
+        features:
+          - features/aws_bedrock_guardrail_streaming.feature
+      - name: aws-bedrock-guardrail-response-formats
+        features:
+          - features/aws_bedrock_guardrail_response_formats.feature
       - name: aws-bedrock-guardrail-mcp
         tags: "gateway-version>=1.2.0"
         features:
@@ -111,3 +117,19 @@ blocks:
       - name: aws-bedrock-guardrail-policy-timeout
         features:
           - features/aws_bedrock_guardrail_policy_timeout.feature
+
+  # The gateway-settings overlay gives the gateway a region, a guardrail, an access key and
+  # allowlists for every attachment. They apply to every runner in a block, so this runner gets a
+  # block of its own.
+  - name: aws-bedrock-guardrail-gateway-settings
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/gateway-settings.toml
+      - name: testbench
+    runners:
+      - name: aws-bedrock-guardrail-gateway-settings
+        features:
+          - features/aws_bedrock_guardrail_gateway_settings.feature
