@@ -496,6 +496,7 @@ Feature: API key authentication policy
       | spec.operations        | [{"method":"GET","path":"/s12/secure","policies":[{"name":"api-key-auth","version":"v1","params":{"key":"API-Key","in":"header"}}]},{"method":"GET","path":"/s12/open"}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:akaCtx}/s12/secure" until status 401
+    And I wait until the router can forward "${CTX:akaCtx}/s12/open" to its upstream
     When I send a "GET" request to "${CTX:akaCtx}/s12/open"
     Then the response status code should be 200
     When I send a "POST" request to the "gateway-controller" service at "/rest-apis/${CTX:akaApi}/api-keys" with body:
@@ -526,6 +527,7 @@ Feature: API key authentication policy
       | spec.operations        | [{"method":"GET","path":"/s13/res","policies":[{"name":"api-key-auth","version":"v1","params":{"key":"API-Key","in":"header"}}]},{"method":"POST","path":"/s13/res"},{"method":"DELETE","path":"/s13/res","policies":[{"name":"api-key-auth","version":"v1","params":{"key":"API-Key","in":"header"}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:akaCtx}/s13/res" until status 401
+    And I wait until the router can forward "${CTX:akaCtx}/s13/res" to its upstream
     When I send a "DELETE" request to "${CTX:akaCtx}/s13/res"
     Then the response status code should be 401
     And the JSON response field "error" should be "Unauthorized"
@@ -2352,6 +2354,7 @@ Feature: API key authentication policy
       | spec.operations        | [{"method":"GET","path":"/s61/data"},{"method":"OPTIONS","path":"/s61/data"}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:akaCtx}/s61/data" until status 401
+    And I wait until the router can forward "${CTX:akaCtx}/s61/data" to its upstream
     When I set header "Origin" to "http://example.com"
     And I set header "Access-Control-Request-Method" to "GET"
     And I set header "Access-Control-Request-Headers" to "API-Key"

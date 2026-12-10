@@ -45,10 +45,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # Read from tests/it/go.mod, so a framework bump that raises the Go version cannot leave this
+      # workflow behind. It runs on main only, so a mismatch would show up only after the merge.
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version: '1.26.10'
+          go-version-file: tests/it/go.mod
           cache-dependency-path: |
             tests/it/go.sum
             policies/*/it/go.sum

@@ -69,11 +69,13 @@ Feature: Policies that act on the application identity from a JWT
     And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=grace" and store it as "graceToken"
     And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=heidi" and store it as "heidiToken"
     And I set header "Authorization" to "Bearer ${CTX:aliceToken}"
-    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 200 with body:
+    # The first counted request waits until the response reports the configured limit.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is "20" with body:
       """
       {"model":"gpt-4o-mini","usage":{"total_tokens":10}}
       """
-    And I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+    Then the response status code should be 200
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
       {"model":"gpt-4o-mini","usage":{"total_tokens":10}}
       """
