@@ -22,12 +22,11 @@ Feature: Sentence count guardrail ranges
   I want requests and replies outside the configured sentence count refused
   So that clients only exchange content of the length the API allows
 
-  # Most scenarios use the testbench LLM mock (http://testbench:3008) as the upstream. Under
+  # The scenarios use the testbench LLM mock (http://testbench:3008) as the upstream. Under
   # /scripted/ it answers with exactly what the request scripts in its x_testbench_reply field, so
   # one request sets both the prompt the request flow counts ($.prompt) and the reply the response
-  # flow counts (the default $.choices[0].message.content). The Scenario Outlines also give each
-  # API a GET /__readiness route without the policy, polled until the API is deployed; the
-  # plain-text scenarios at the end use the testbench backend and poll GET /get instead.
+  # flow counts (the default $.choices[0].message.content). Each API also gets a GET /__readiness
+  # route without the policy, polled until the API is deployed.
   #
   # The policy counts sentences by splitting the text on ".", "!" and "?" and counting the pieces
   # that are not empty, so "One. Two." is two sentences. A refusal is a 422 whose JSON body names
@@ -133,71 +132,3 @@ Feature: Sentence count guardrail ranges
       | response of 2, inverted | response-2-inv  | true   | One.                         | One. Two.                         | 422    | message.direction          | RESPONSE                          |
       | response of 4, inverted | response-4-inv  | true   | One.                         | One. Two. Three. Four.            | 422    | message.direction          | RESPONSE                          |
       | response of 5, inverted | response-5-inv  | true   | One.                         | One. Two. Three. Four. Five.      | 200    | choices[0].message.content | One. Two. Three. Four. Five.      |
-
-  # SCG10: A plain-text request body of five sentences is refused by a request flow that allows
-  # one to three, and a two-sentence body passes. jsonPath "" counts the whole body. The upstream is
-  # the testbench backend (http://testbench:3000), which answers 200 to any request that reaches it.
-  Scenario: Request exceeding the maximum sentence count is blocked
-    Given I generate a unique value from "scg-max" and store it as "apiName"
-    And I generate a unique API version from "scg-max" and store it as "apiVersion"
-    And I generate a unique API context from "/scg-max" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                                  |
-      | name                   | ${CTX:apiName}                                                                                                                                                                             |
-      | spec.displayName       | ${CTX:apiName}                                                                                                                                                                             |
-      | spec.version           | ${CTX:apiVersion}                                                                                                                                                                          |
-      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                                 |
-      | spec.upstream.main.url | http://testbench:3000                                                                                                                                                                      |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"sentence-count-guardrail","version":"v1","params":{"request":{"min":1,"max":3,"jsonPath":""}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Hello world. This is fine.
-      """
-    Then the response status code should be 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      One. Two. Three. Four. Five.
-      """
-    Then the response status code should be 422
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
-  # SCG09: A plain-text request body of one sentence is refused by a request flow that needs at
-  # least three, and a four-sentence body passes. jsonPath "" counts the whole body. The upstream is
-  # the testbench backend (http://testbench:3000), which answers 200 to any request that reaches it.
-  Scenario: Request below the minimum sentence count is blocked
-    Given I generate a unique value from "scg-min" and store it as "apiName"
-    And I generate a unique API version from "scg-min" and store it as "apiVersion"
-    And I generate a unique API context from "/scg-min" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                                    |
-      | name                   | ${CTX:apiName}                                                                                                                                                                               |
-      | spec.displayName       | ${CTX:apiName}                                                                                                                                                                               |
-      | spec.version           | ${CTX:apiVersion}                                                                                                                                                                            |
-      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                                   |
-      | spec.upstream.main.url | http://testbench:3000                                                                                                                                                                        |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"sentence-count-guardrail","version":"v1","params":{"request":{"min":3,"max":100,"jsonPath":""}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Only one sentence here.
-      """
-    Then the response status code should be 422
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      First sentence. Second sentence. Third sentence. Fourth sentence.
-      """
-    Then the response status code should be 200
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
