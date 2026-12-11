@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -31,7 +31,7 @@ import (
 // make it already contains every policy; these matter only to a suite run directly with go test.
 var config = suite.Config{
 	RegisterWithBase: steps.Register,
-	Companions:       []string{"request-rewrite", "api-key-auth", "basic-ratelimit"},
+	Companions:       []string{"request-rewrite", "api-key-auth", "basic-ratelimit", "remove-headers", "subscription-validation"},
 }
 
 func TestMain(m *testing.M) {
