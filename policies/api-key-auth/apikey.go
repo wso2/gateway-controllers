@@ -40,6 +40,13 @@ const (
 	// recorded under.
 	authPropertyAPIKeyOperations = "APIKeyOperations"
 
+	// The identity of the key that authenticated the request, for a policy that needs
+	// a per-key handle without the key value: the key's UUID (stable across
+	// regeneration), its name (unique within an API) and the user who created it.
+	authPropertyAPIKeyID    = "APIKeyID"
+	authPropertyAPIKeyName  = "APIKeyName"
+	authPropertyAPIKeyOwner = "APIKeyOwner"
+
 	applicationIDMetadataKey   = "x-wso2-application-id"
 	applicationNameMetadataKey = "x-wso2-application-name"
 )
@@ -267,8 +274,11 @@ func (p *APIKeyPolicy) authenticate(
 		AuthType:      AuthType,
 		Previous:      shared.AuthContext,
 		Properties: map[string]string{
-			"ApplicationName": resolvedKey.ApplicationName,
-			"ApplicationID":   resolvedKey.ApplicationID,
+			"ApplicationName":       resolvedKey.ApplicationName,
+			"ApplicationID":         resolvedKey.ApplicationID,
+			authPropertyAPIKeyID:    resolvedKey.ID,
+			authPropertyAPIKeyName:  resolvedKey.Name,
+			authPropertyAPIKeyOwner: resolvedKey.CreatedBy,
 			// The operations the key reaches ("*", or a JSON array of them), for a
 			// policy that answers per operation itself: a model endpoint's catalog
 			// lists only the Models a scoped key reaches.
