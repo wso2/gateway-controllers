@@ -57,3 +57,6 @@ blocks:
       - name: regex-guardrail-response
         features:
           - features/regex_guardrail_response.feature
+      - name: regex-guardrail-streaming
+        features:
+          - features/regex_guardrail_streaming.feature
