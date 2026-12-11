@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -32,14 +32,19 @@ defaults:
     propagation: 60s
 
 blocks:
+  # Every scenario creates and deletes its own uniquely named API, so the runners share no state
+  # and run at the same time.
   - name: regex-guardrail
-    parallel: 1
+    parallel: 4
     components:
       - name: platform-gateway
         db:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
+      - name: regex-guardrail-request
+        features:
+          - features/regex_guardrail_request.feature
       - name: regex-guardrail
         features:
           - features/regex_guardrail.feature
