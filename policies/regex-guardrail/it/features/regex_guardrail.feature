@@ -26,37 +26,6 @@ Feature: Regex guardrail policy
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  Scenario: A request-only regex policy still declares a response pattern without enforcing it
-    Given I generate a unique value from "rg-combined" and store it as "apiName"
-    And I generate a unique API version from "rg-combined" and store it as "apiVersion"
-    And I generate a unique API context from "/rg-combined" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"regex-guardrail","version":"v1","params":{"request":{"jsonPath":"","regex":"^[A-Za-z0-9 ]+$"},"response":{"jsonPath":"","regex":".*"}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Valid Content 123
-      """
-    Then the response status code should be 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      Invalid@Content#
-      """
-    Then the response status code should be 422
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
   Scenario: A response-side pattern is validated against a reflected JSON field
     Given I generate a unique value from "rg-response-json" and store it as "apiName"
     And I generate a unique API version from "rg-response-json" and store it as "apiVersion"
