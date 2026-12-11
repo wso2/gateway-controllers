@@ -620,3 +620,68 @@ func TestCrossFlush_FinalUnterminatedLineIsRestoredBeforeAssessment(t *testing.T
 	}
 	assertNoPlaceholderFragmentAssessed(t, client, crossFlushPlaceholder)
 }
+
+// An oversized incomplete data line overrides the prefix hold, which is the one
+// path where a batch can end part-way through a placeholder. Raised in review
+// against the v1.8 page saying a batch is "never" cut there. With
+// passthroughOnError the withheld text is assessed and released at that point,
+// held prefix and all, well below the withheld-bytes limit; without it the
+// stream ends instead, so nothing unassessed reaches the client either way.
+func TestCrossFlush_OversizedLineOverridesTheHold(t *testing.T) {
+	// One data line longer than maxPartialLineBytes and never terminated, so
+	// flushText can never read it and reports the flush unassessable.
+	oversized := "data: {\"choices\":[{\"delta\":{\"content\":\"" + strings.Repeat("x", maxPartialLineBytes+1)
+
+	t.Run("passthroughOnError releases the held prefix", func(t *testing.T) {
+		client := &countingBedrockClient{output: makeNoInterventionOutput()}
+		p := streamingPolicy(client, func(params *AWSBedrockGuardrailPolicyParams) {
+			params.StreamingTextUnitChars = 20
+			params.PassthroughOnError = true
+		})
+		respCtx := crossFlushCtx(map[string]string{crossFlushOriginal: crossFlushPlaceholder})
+
+		// Flush 1 ends in a placeholder prefix, so the hold keeps it back.
+		// Flush 2 is the unreadable line, which forces the release.
+		delivered := feedFlushes(t, p, respCtx, []string{
+			sseEvent("your email is EMAIL"),
+			oversized,
+		})
+
+		if delivered == "" {
+			t.Fatal("the oversized line must force a release, not withhold for ever")
+		}
+		if held, _ := respCtx.Metadata[p.stateKey(metaKeyHeldBytes)].(string); len(held) > maxHeldFlushBytes {
+			t.Errorf("withheld bytes must stay within the limit, got %d", len(held))
+		}
+		// The documented cost: the prefix goes out as "EMAIL", never as the
+		// value it would have stood for.
+		if strings.Contains(deliveredText(delivered), crossFlushOriginal) {
+			t.Errorf("a prefix whose second half never arrived must not deliver the value: %q", deliveredText(delivered))
+		}
+		if strings.Contains(assessedText(client), crossFlushOriginal) {
+			t.Errorf("the guardrail must not be handed a value that was never completed: %q", client.texts)
+		}
+		// Positive control: the prefix really is released here, so this test
+		// fails if the override ever stops firing and the text is withheld.
+		if got := deliveredText(delivered); got != "your email is EMAIL" {
+			t.Errorf("expected the held prefix to be released as written, got %q", got)
+		}
+	})
+
+	t.Run("without passthroughOnError the stream ends", func(t *testing.T) {
+		client := &countingBedrockClient{output: makeNoInterventionOutput()}
+		p := streamingPolicy(client, func(params *AWSBedrockGuardrailPolicyParams) {
+			params.StreamingTextUnitChars = 20
+			params.PassthroughOnError = false
+		})
+		respCtx := crossFlushCtx(map[string]string{crossFlushOriginal: crossFlushPlaceholder})
+
+		action := p.OnResponseBodyChunk(context.Background(), respCtx, &policy.StreamBody{
+			Chunk: []byte(oversized), Index: 0,
+		}, map[string]interface{}{})
+
+		if !action.TerminateStream() {
+			t.Error("an unassessable line must end the stream when passthroughOnError is false")
+		}
+	})
+}

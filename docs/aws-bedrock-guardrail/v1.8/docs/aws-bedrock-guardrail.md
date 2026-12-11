@@ -122,7 +122,7 @@ Therefore "self-contained" applies strictly only to `iam-user-access-key`. The o
 
 Two consequences worth internalising:
 
-- A stale field left behind by an edit does not change which identity is used, and it is not otherwise read. Its format is still checked, though: a malformed `awsRoleARN` or `awsRoleRegion` fails the deployment even under an `authenticationType` that does not use it. **Read `authenticationType` to determine which identity an attachment uses — not which fields are present.**
+- A stale field left behind by an edit does not change which identity is used, but it is not inert either. Two deploy-time checks still apply to it, whatever `authenticationType` says. Its **format** is checked: a malformed `awsRoleARN` or `awsRoleRegion` fails the deployment even under a mode that does not use it. Its value is also checked against the gateway's **allowlists**: a non-empty `awsRoleARN` is matched against `allowedRoleARNs` even under `default-credential-chain`, `irsa` or `iam-user-access-key`, so an unused role ARN the gateway does not permit fails the deployment on a mode that would never have assumed it. Delete credential fields the selected mode does not use rather than leaving them behind. **Read `authenticationType` to determine which identity an attachment uses — not which fields are present.**
 - Fields a mode *requires* are still enforced. `sts-assume-role` without `awsRoleARN`, or `iam-user-access-key` without a key and secret, is rejected at deploy time.
 
 | Parameter | Type | Required | Default | Description |
@@ -271,9 +271,13 @@ When another policy on the route requires the whole response body, the gateway b
 
 Place this policy before `openai-to-bedrock-transformer` in the policy list. Response policies run in reverse order, so the transformer has already turned Bedrock's event stream into OpenAI Server-Sent Events by the time this policy reads it.
 
-A batch is never cut part-way through a request placeholder: when the text to assess ends in what could be the start of one, such as `EMAIL` where `EMAIL_0000` was issued, those characters are held back for the next batch. Holding costs at most the length of one placeholder, and ordinary text is never held, since only a prefix of a placeholder this request actually issued counts.
+A batch is not cut part-way through a request placeholder: when the text to assess ends in what could be the start of one, such as `EMAIL` where `EMAIL_0000` was issued, those characters are held back for the next batch. Holding costs at most the length of one placeholder, and ordinary text is never held, since only a prefix of a placeholder this request actually issued counts. One path overrides this, below.
 
-Known limitations, all in masking mode. A placeholder the model never finishes is delivered as it stands once the withheld response reaches its size limit, rather than being held any longer. A placeholder split across two events of a choice the policy does not read is not restored, which only arises with `n` greater than 1 and `passthroughOnError: true`. And an event stream assessed whole rather than incrementally, as described above, does not restore a placeholder split across events at all. A non-streamed JSON response is not affected by any of them.
+Known limitations, all in masking mode. A placeholder the model never finishes is delivered as it stands once the withheld response reaches its size limit, rather than being held any longer. A placeholder split across two events of a choice the policy does not read is not restored, which only arises with `n` greater than 1 and `passthroughOnError: true`. And an event stream assessed whole rather than incrementally, as described above, does not restore a placeholder split across events at all.
+
+The prefix hold has one override of its own. With `passthroughOnError: true`, a single `data:` line too large to retain (64 KiB) can never be read, so everything withheld is assessed and released at that point — including a held placeholder prefix whose second half has not arrived. That batch therefore can end part-way through a placeholder, and the prefix reaches the client as `EMAIL`, below the 256 KiB withheld limit rather than at it. With `passthroughOnError: false` the same line ends the stream instead, so nothing unassessed is delivered.
+
+A non-streamed JSON response is not affected by any of them.
 
 ## Reference Scenarios
 
