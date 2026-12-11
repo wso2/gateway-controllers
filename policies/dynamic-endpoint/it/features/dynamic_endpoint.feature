@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -11,10 +10,9 @@
 # Unless required by applicable law or agreed to in writing,
 # software distributed under the License is distributed on an
 # "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-# KIND, either express or implied. See the License for the
+# KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @dynamic-endpoint
 Feature: Dynamic endpoint routing
@@ -356,3 +354,96 @@ Feature: Dynamic endpoint routing
     When I send a "GET" request to "${CTX:apiContext11}/v1.0/whoami?statusCode=404"
     Then the response status code should be 404
     And the JSON response field "path" should be "/alternate/whoami"
+
+  Scenario: A targetUpstream naming a Backend answers 503 until it exists, and the Backend cannot be deleted while named
+    Given the gateway version satisfies ">1.2.0"
+    And I generate a unique value from "global-backend-fixed" and store it as "apiName14"
+    And I generate a unique API context from "/global-backend-fixed" and store it as "apiContext14"
+    And I generate a unique resource name from "ep-fixed" and store it as "backendF14"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}          |
+      | name                   | ${CTX:apiName14}                    |
+      | spec.displayName       | Global-Backend-Fixed-API           |
+      | spec.version           | v1.0                                |
+      | spec.context           | ${CTX:apiContext14}/$version        |
+      | spec.upstream.main.url | http://testbench:3000               |
+      | spec.operations        | [{"method":"GET","path":"/items","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"${CTX:backendF14}"}}]}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext14}/v1.0/items" until status 503
+    # The policy engine's own reply for a Backend it doesn't hold: its body carries the same error
+    # ID as the x-error-id header, which Envoy's and a backend's 503s don't. The fault code
+    # (905008) goes to analytics and fault policies, never to the caller.
+    And the response header "x-error-id" should exist
+    And I store the response header "x-error-id" as "errorId14"
+    And the JSON response field "error" should be "Service Unavailable"
+    And the JSON response field "error_id" should be "${CTX:errorId14}"
+
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion      | ${CTX:backendSpecVersion}           |
+      | name            | ${CTX:backendF14}                  |
+      | metadata.labels | {"team":"fixed"}                    |
+      | spec.basePath   | /fixed                              |
+      | spec.endpoints  | [{"url":"http://testbench:3000"}]   |
+    Then the response status code should be 201
+    And I send a "GET" request to "${CTX:apiContext14}/v1.0/items" until status 200
+    And the JSON response field "path" should be "/fixed/items"
+
+    When I delete the Backend "${CTX:backendF14}"
+    Then the response status code should be 409
+    And the response body should contain "${CTX:apiName14}"
+
+
+  Scenario: An API's own upstream definition takes precedence over a Backend of the same name
+    Given the gateway version satisfies ">1.2.0"
+    And I generate a unique value from "global-backend-shadow" and store it as "apiName17"
+    And I generate a unique value from "global-backend-control" and store it as "apiName17c"
+    And I generate a unique API context from "/global-backend-shadow" and store it as "apiContext17"
+    And I generate a unique API context from "/global-backend-control" and store it as "apiContext17c"
+    And I generate a unique resource name from "ep-shadow" and store it as "backendS17"
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion      | ${CTX:backendSpecVersion}           |
+      | name            | ${CTX:backendS17}                   |
+      | spec.basePath   | /shared                             |
+      | spec.endpoints  | [{"url":"http://testbench:3000"}]   |
+    Then the response status code should be 201
+    # This API defines an upstream of the Backend's name, so targetUpstream resolves to it.
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}          |
+      | name                   | ${CTX:apiName17}                    |
+      | spec.displayName       | Global-Backend-Shadow-API           |
+      | spec.version           | v1.0                                |
+      | spec.context           | ${CTX:apiContext17}/$version        |
+      | spec.upstream.main.url | http://testbench:3000               |
+      | spec.upstreamDefinitions | [{"name":"${CTX:backendS17}","basePath":"/own","upstreams":[{"url":"http://testbench:3000"}]}] |
+      | spec.operations        | [{"method":"GET","path":"/items","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"${CTX:backendS17}"}}]}] |
+    Then the response should be successful
+    # This one has no such definition, so the same targetUpstream reaches the Backend.
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}          |
+      | name                   | ${CTX:apiName17c}                   |
+      | spec.displayName       | Global-Backend-Control-API          |
+      | spec.version           | v1.0                                |
+      | spec.context           | ${CTX:apiContext17c}/$version       |
+      | spec.upstream.main.url | http://testbench:3000               |
+      | spec.operations        | [{"method":"GET","path":"/items","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"${CTX:backendS17}"}}]}] |
+    Then the response should be successful
+
+    And I send a "GET" request to "${CTX:apiContext17c}/v1.0/items" until status 200
+    And the JSON response field "path" should be "/shared/items"
+    And I send a "GET" request to "${CTX:apiContext17}/v1.0/items" until status 200
+    And the JSON response field "path" should be "/own/items"
+
+    # Only the API that reaches the Backend holds it: the delete names the control API, and not
+    # the API whose own definition shadows the Backend.
+    When I delete the Backend "${CTX:backendS17}"
+    Then the response status code should be 409
+    And the response body should contain "${CTX:apiName17c}"
+    And the response body should not contain "${CTX:apiName17}"
+
+    When I delete the API "${CTX:apiName17c}"
+    Then the response should be successful
+    When I delete the Backend "${CTX:backendS17}"
+    Then the response status code should be 200
+    When I send a "GET" request to "${CTX:apiContext17}/v1.0/items"
+    Then the response should be successful
+    And the JSON response field "path" should be "/own/items"
