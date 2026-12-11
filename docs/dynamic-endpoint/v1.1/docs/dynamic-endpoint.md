@@ -137,5 +137,5 @@ The gateway refuses to delete `orders-shared` with `409` while a deployed API na
 - `targetUpstream` is matched exactly as written, including case.
 - The selected upstream definition can include its own `basePath` and one or more weighted `upstreams`; a Backend has its own `basePath`, weighted endpoints and `tls` settings, which apply to every request routed to it.
 - This policy only changes request routing. It does not modify headers, body content, or responses.
-- Routing to a Backend requires a gateway that supports the `Backend` kind (later than 1.2.0).
+- Routing to a Backend requires a gateway that supports the `Backend` kind. On a gateway without it, `targetUpstream` names only the API's upstream definitions, as in v1.0.
 - Upgrading from v1.0: with v1.0, a `targetUpstream` that names none of the API's upstream definitions was ignored when the API had no upstream definitions or sandbox upstream, and the request silently went to the API's own upstream. In v1.1 such a name refers to a Backend, so those requests fail closed with `503` until a Backend of that name exists, the same as on an API that has upstream definitions. Configurations whose `targetUpstream` names one of the API's upstream definitions are unaffected.

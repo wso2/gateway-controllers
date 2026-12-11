@@ -6,5 +6,17 @@
   "categories": [
     "Transformation"
   ],
-  "description": "Routes requests to a named upstream definition or gateway-wide Backend at request time.\nUses a single required targetUpstream parameter: the API's upstream definition of that name or, when the API has none, a Backend of that name.\nBackends are changed on the gateway without editing or redeploying the APIs that route to them."
+  "description": "Routes requests to a named upstream definition or gateway-wide Backend at request time.\nUses a single required targetUpstream parameter: the API's upstream definition of that name or, when the API has none, a Backend of that name.\nBackends are changed on the gateway without editing or redeploying the APIs that route to them.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }
