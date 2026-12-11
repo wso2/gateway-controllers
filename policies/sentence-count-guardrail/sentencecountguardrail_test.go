@@ -541,6 +541,45 @@ func TestValidatePayload_ResponsePaths(t *testing.T) {
 	}
 }
 
+func TestValidatePayload_SentenceSegmentsMatchStreamingCount(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want int
+	}{
+		{name: "whitespace-separated punctuation", text: "Hi. . .", want: 1},
+		{name: "consecutive punctuation", text: "Really?!...", want: 1},
+		{name: "multiple genuine sentences", text: "One. Two? Three!", want: 3},
+		{name: "whitespace-only input", text: " \t\r\n ", want: 0},
+	}
+
+	p := &SentenceCountGuardrailPolicy{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := countSentences(tc.text); got != tc.want {
+				t.Fatalf("streaming countSentences() = %d, want %d", got, tc.want)
+			}
+
+			params := SentenceCountGuardrailPolicyParams{Min: tc.want, Max: tc.want, JsonPath: ""}
+			if tc.want == 0 {
+				params.Min, params.Max, params.Invert = 1, 1, true
+			}
+			t.Run("request", func(t *testing.T) {
+				got := p.validatePayload([]byte(tc.text), params, false)
+				if _, ok := got.(policy.UpstreamRequestModifications); !ok {
+					t.Fatalf("expected request to pass with %d sentences, got %T", tc.want, got)
+				}
+			})
+			t.Run("non-streamed response", func(t *testing.T) {
+				got, ok := p.validatePayload([]byte(tc.text), params, true).(policy.DownstreamResponseModifications)
+				if !ok || got.StatusCode != nil {
+					t.Fatalf("expected non-streamed response to pass with %d sentences, got %#v", tc.want, got)
+				}
+			})
+		})
+	}
+}
+
 func TestValidatePayload_InvertMode(t *testing.T) {
 	p := &SentenceCountGuardrailPolicy{}
 	params := SentenceCountGuardrailPolicyParams{
