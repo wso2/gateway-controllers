@@ -54,6 +54,6 @@ blocks:
       - name: regex-guardrail-configuration
         features:
           - features/regex_guardrail_configuration.feature
-      - name: regex-guardrail
+      - name: regex-guardrail-response
         features:
-          - features/regex_guardrail.feature
+          - features/regex_guardrail_response.feature
