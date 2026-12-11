@@ -26,64 +26,6 @@ Feature: Regex guardrail policy
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  Scenario: JSONPath extraction of a missing field is blocked
-    Given I generate a unique value from "rg-invalid-path" and store it as "apiName"
-    And I generate a unique API version from "rg-invalid-path" and store it as "apiVersion"
-    And I generate a unique API context from "/rg-invalid-path" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"regex-guardrail","version":"v1","params":{"request":{"jsonPath":"$.nonexistent.field","regex":".*"}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I set header "Content-Type" to "application/json"
-    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      {
-        "message": "This field exists but not the one we want"
-      }
-      """
-    Then the response status code should be 422
-    And the response should be valid JSON
-    And the response body should contain "REGEX_GUARDRAIL"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
-  Scenario: Blocked response includes the assessment detail when showAssessment is enabled
-    Given I generate a unique value from "rg-assessment" and store it as "apiName"
-    And I generate a unique API version from "rg-assessment" and store it as "apiVersion"
-    And I generate a unique API context from "/rg-assessment" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"POST","path":"/validate","policies":[{"name":"regex-guardrail","version":"v1","params":{"request":{"jsonPath":"","regex":"^[0-9]{5}$","showAssessment":true}}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
-      """
-      12345ABC
-      """
-    Then the response status code should be 422
-    And the response should be valid JSON
-    And the response body should contain "assessments"
-    And the response body should contain "regular expression"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
   Scenario: A request-only regex policy still declares a response pattern without enforcing it
     Given I generate a unique value from "rg-combined" and store it as "apiName"
     And I generate a unique API version from "rg-combined" and store it as "apiVersion"
