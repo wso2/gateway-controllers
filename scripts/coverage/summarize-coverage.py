@@ -102,10 +102,13 @@ def render(totals, collapse=False):
         key=lambda p: (percent(*totals[p]), p),
     )
     out = [
-        "## Policy integration-test coverage",
+        "## Integration-test statement coverage (each policy's own suite)",
         "",
         f"**Global coverage: {percent(covered, total):.1f}%** "
         f"({covered:,} of {total:,} statements, {len(totals)} policies)",
+        "",
+        "Statements covered over all statements, from each policy's own integration suite. "
+        "Codecov's dashboard shows the same data as lines, so its figures differ a little.",
         "",
     ]
     if below:
