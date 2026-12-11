@@ -60,3 +60,9 @@ blocks:
       - name: regex-guardrail-streaming
         features:
           - features/regex_guardrail_streaming.feature
+      - name: regex-guardrail-scope
+        features:
+          - features/regex_guardrail_scope.feature
+      - name: regex-guardrail-lifecycle
+        features:
+          - features/regex_guardrail_lifecycle.feature
