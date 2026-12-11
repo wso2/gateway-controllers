@@ -66,3 +66,9 @@ blocks:
       - name: regex-guardrail-lifecycle
         features:
           - features/regex_guardrail_lifecycle.feature
+      - name: regex-guardrail-chains
+        features:
+          - features/regex_guardrail_chains.feature
+      - name: regex-guardrail-analytics
+        features:
+          - features/regex_guardrail_analytics.feature
