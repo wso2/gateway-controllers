@@ -45,6 +45,9 @@ blocks:
       - name: regex-guardrail-request
         features:
           - features/regex_guardrail_request.feature
+      - name: regex-guardrail-jsonpath
+        features:
+          - features/regex_guardrail_jsonpath.feature
       - name: regex-guardrail
         features:
           - features/regex_guardrail.feature
