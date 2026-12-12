@@ -80,6 +80,30 @@ func TestCallerContextSetOnSuccess(t *testing.T) {
 	}
 }
 
+// With userIdClaim naming another claim, the layer's subject comes from that claim, and the
+// caller carries the same value on a verdict miss and a hit.
+func TestCallerUserIDClaim(t *testing.T) {
+	resetJWTAuthSingletonCache(t)
+	priv, pub := generateTestKeys(t)
+	srv := createJWKSServer(t, pub, "k1")
+	defer srv.Close()
+	params := callerParams(t, srv.URL+"/jwks.json", auth0Caller)
+	params["userIdClaim"] = "email"
+	claims := delegatedClaims()
+	claims["email"] = "alice@example.com"
+	token := createRS256TokenWithKid(t, priv, claims, "k1")
+
+	for _, label := range []string{"miss", "hit"} {
+		reqCtx, action := executeOnRequestHeaders(t, params, authHeader("Authorization", "Bearer", token))
+		assertAuthSuccess(t, reqCtx, action)
+		layer := reqCtx.SharedContext.AuthContext
+		c, ok := policy.ResolveCaller(layer)
+		if !ok || layer.Subject != "alice@example.com" || c.Subject != layer.Subject || c.User() != "alice@example.com" || c.Agent() != "ag-travel" {
+			t.Fatalf("%s: layer subject %q, caller subject %q, user %q, agent %q", label, layer.Subject, c.Subject, c.User(), c.Agent())
+		}
+	}
+}
+
 // Without a caller block the chain is still filled structurally and every type is unknown.
 func TestCallerContextWithoutRules(t *testing.T) {
 	resetJWTAuthSingletonCache(t)

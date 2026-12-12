@@ -67,7 +67,7 @@ func TestForwardAllowlistAndCaller(t *testing.T) {
 	}
 	// mcp-auth relabels the layer's auth type only, so the caller's ids still match the layer.
 	layer := policy.CallerLayer(ctx.SharedContext.AuthContext)
-	if layer == nil || c.Subject == "" || c.Subject != layer.Subject || c.Issuer != layer.Issuer || c.Agent() != "ag-travel" {
+	if layer == nil || layer.AuthType != AuthType || c.Subject == "" || c.Subject != layer.Subject || c.Issuer != layer.Issuer || c.Agent() != "ag-travel" {
 		t.Fatalf("caller ids %q/%q, layer %+v", c.Subject, c.Issuer, layer)
 	}
 }

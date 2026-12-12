@@ -127,6 +127,10 @@ type IntrospectionResult struct {
 	Iss       string      `json:"iss"`
 	Jti       string      `json:"jti"`
 	raw       map[string]interface{}
+	// issuer is the token's effective issuer: the response's iss, or the provider's configured
+	// issuer when the response has none. Classification compares actors with it, and the auth
+	// layer (and so the caller) reports it, so the two always agree.
+	issuer string
 	// caller is the claim-derived caller context (steps 1–6) of an active result, cached with
 	// it. Shared across requests: never modified; callerctx.Finish clones it.
 	caller *callerctx.Derived
@@ -353,6 +357,7 @@ func (p *OpaqueTokenAuthPolicy) introspect(ctx context.Context, token string, pr
 				if iss == "" {
 					iss = provider.Issuer
 				}
+				result.issuer = iss
 				result.caller = callerctx.Derive(raw, provider.callerCfg, iss, provider.Name)
 			}
 			if !expiresAt.IsZero() && expiresAt.After(time.Now()) {
@@ -461,12 +466,12 @@ func (p *OpaqueTokenAuthPolicy) handleAuthSuccessHeaders(shared *policy.SharedCo
 		}
 	}
 
-	slog.Debug("Opaque Token Auth Policy: Building auth context", "issuer", result.Iss, "forwardToken", forwardToken, "forwardedTokenHeader", forwardedTokenHeader)
+	slog.Debug("Opaque Token Auth Policy: Building auth context", "issuer", result.issuer, "forwardToken", forwardToken, "forwardedTokenHeader", forwardedTokenHeader)
 	shared.AuthContext = &policy.AuthContext{
 		Authenticated: true,
 		AuthType:      AuthType,
 		Subject:       subject,
-		Issuer:        result.Iss,
+		Issuer:        result.issuer,
 		Audience:      parseAudience(result.raw["aud"]),
 		Scopes:        buildScopesMap(result.raw),
 		CredentialID:  result.ClientID,

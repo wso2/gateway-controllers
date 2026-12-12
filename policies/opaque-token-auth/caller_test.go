@@ -110,3 +110,72 @@ func TestOpaqueCallerNotSetOnFailure(t *testing.T) {
 		t.Fatal("caller set on a rejected request")
 	}
 }
+
+// The issuer the gateway compares actors with is the issuer the layer and the caller report:
+// the response's iss, else the provider's configured issuer, else none. Checked on a fresh and a
+// cached request, with an actor from the token's issuer and one from another issuer.
+func TestOpaqueEffectiveIssuer(t *testing.T) {
+	for _, tc := range []struct {
+		name, respIss, providerIss, want string
+	}{
+		{"response iss", "https://as.example.com", "https://configured.example", "https://as.example.com"},
+		{"configured fallback", "", "https://company.example", "https://company.example"},
+		{"no issuer", "", "", ""},
+	} {
+		for _, actorIss := range []string{"", "https://partner.example"} {
+			t.Run(tc.name+"/actor iss "+actorIss, func(t *testing.T) {
+				resp := map[string]interface{}{"active": true, "sub": "u-alice", "sub_type": "user"}
+				act := map[string]interface{}{"sub": "ag-travel", "kind": "agent"}
+				if actorIss != "" {
+					act["iss"] = actorIss
+				}
+				resp["act"] = act
+				if tc.respIss != "" {
+					resp["iss"] = tc.respIss
+				}
+				srv := newServer(t, activeResponder(resp))
+				prov := provider("as", srv.URL, nil)
+				prov["caller"] = opaqueCaller
+				if tc.providerIss != "" {
+					prov["issuer"] = tc.providerIss
+				}
+				params := baseParams(prov)
+				p := newPolicy()
+				// An actor is external only when its iss differs from a known token issuer.
+				wantExternal := actorIss != "" && tc.want != "" && actorIss != tc.want
+				for i := 0; i < 2; i++ { // fresh, then cached
+					reqCtx, action := execute(t, p, params, bearerHeader("tok-iss"))
+					assertSuccess(t, reqCtx, action)
+					layer := reqCtx.SharedContext.AuthContext
+					c, ok := policy.ResolveCaller(layer)
+					if !ok || layer.Issuer != tc.want || c.Issuer != tc.want || c.ExternalActor() != wantExternal {
+						t.Fatalf("request %d: layer issuer %q, caller issuer %q, external %v; want %q, external %v",
+							i, layer.Issuer, c.Issuer, c.ExternalActor(), tc.want, wantExternal)
+					}
+				}
+			})
+		}
+	}
+}
+
+// With userIdClaim naming another claim, the layer's subject comes from that claim, and the
+// caller carries the same value on fresh and cached requests.
+func TestOpaqueCallerUserIDClaim(t *testing.T) {
+	resp := delegatedIntrospection()
+	resp["username"] = "alice@example.com"
+	srv := newServer(t, activeResponder(resp))
+	prov := provider("as", srv.URL, nil)
+	prov["caller"] = opaqueCaller
+	params := baseParams(prov)
+	params["userIdClaim"] = "username"
+	p := newPolicy()
+	for i := 0; i < 2; i++ {
+		reqCtx, action := execute(t, p, params, bearerHeader("tok-uid"))
+		assertSuccess(t, reqCtx, action)
+		layer := reqCtx.SharedContext.AuthContext
+		c, ok := policy.ResolveCaller(layer)
+		if !ok || layer.Subject != "alice@example.com" || c.Subject != layer.Subject || c.User() != "alice@example.com" || c.Agent() != "ag-travel" {
+			t.Fatalf("request %d: layer subject %q, caller subject %q, user %q, agent %q", i, layer.Subject, c.Subject, c.User(), c.Agent())
+		}
+	}
+}
