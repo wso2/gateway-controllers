@@ -211,7 +211,7 @@ systemParameters:
                   whose value, when it differs from `sub` and the conditions hold, is taken as the
                   delegating actor.
                 properties:
-                  claim: { type: string, pattern: '^\\$' }
+                  claim: { type: string, pattern: '^\$' }
                   match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
               lookup:
                 type: object
