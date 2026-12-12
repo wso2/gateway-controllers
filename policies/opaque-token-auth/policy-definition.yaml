@@ -1,5 +1,5 @@
 name: opaque-token-auth
-version: v1.1.1
+version: v1.2.0
 description: |
   Validates opaque OAuth 2.0 access tokens by calling an authorization server's
   RFC 7662 token introspection endpoint. The gateway forwards the bearer token to
@@ -122,6 +122,102 @@ systemParameters:
               this to route tokens to the correct authorization server based on
               their format (e.g. a UUID prefix for one IdP, an "opaque_" prefix
               for another).
+          caller:
+            type: object
+            additionalProperties: false
+            description: >-
+              Optional rules that classify who is calling for tokens this provider reports active:
+              the subject (user, agent or application), the delegating actor read from the `act`
+              claim chain, a trust tier, and an optional per-request lookup against an agent
+              registry. The result is exposed to later policies and to executionCondition as
+              `caller.*`. A provider whose caller block is invalid is refused: it stays in the
+              list and fails the tokens that reach it with the configuration fault (code 960000); the
+              gateway logs the provider and field path of the problem.
+            properties:
+              subjectType:
+                type: object
+                additionalProperties: false
+                required: ["claim"]
+                minProperties: 2
+                description: >-
+                  Types the subject from one claim whose value names the type. `claim` is a path from the
+                  token root (for example `$.sub_type`); each of `agent`, `application` and `user` lists
+                  the claim values that mean that type, and a value may appear under one type only. Tried
+                  before the subject rules; a value that is not listed leaves the rules to decide.
+                properties:
+                  claim: { type: string, pattern: '^\$' }
+                  agent: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                  application: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                  user: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+              subject:
+                type: array
+                maxItems: 32
+                description: >-
+                  Ordered rules that set the subject type; the first whose conditions all hold wins.
+                  Every claim path is a JSONPath from the token root, such as `$.sub_type`.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: ["type", "match"]
+                  properties:
+                    type: { type: string, enum: [user, agent, application] }
+                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+              actorType:
+                type: object
+                additionalProperties: false
+                required: ["claim"]
+                minProperties: 2
+                description: >-
+                  Types the acting party from one claim whose value names the type. `claim` is a path from the
+                  token root (for example `$.act.sub_type`); each of `agent`, `application` and `user` lists
+                  the claim values that mean that type, and a value may appear under one type only. Tried
+                  before the actor rules; a value that is not listed leaves the rules to decide.
+                properties:
+                  claim: { type: string, pattern: '^\$' }
+                  agent: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                  application: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                  user: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+              actor:
+                type: array
+                maxItems: 32
+                description: >-
+                  Ordered rules that set the acting party's type (the outermost actor); the first whose
+                  conditions all hold wins. Paths are read from the token root, so a claim inside the
+                  act object is written `$.act.<name>`. Inner actors of a nested chain are not typed.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: ["type", "match"]
+                  properties:
+                    type: { type: string, enum: [user, agent, application] }
+                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+              trustTiers:
+                type: array
+                maxItems: 32
+                description: Ordered named tiers; the first whose conditions all hold names the caller's tier.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: ["name", "match"]
+                  properties:
+                    name: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+              actorFromClaims:
+                type: object
+                additionalProperties: false
+                required: ["claim", "match"]
+                description: >-
+                  For providers that do not issue an `act` claim: a claim path from the token root (for example `$.azp`)
+                  whose value, when it differs from `sub` and the conditions hold, is taken as the
+                  delegating actor.
+                properties:
+                  claim: { type: string, pattern: '^\$' }
+                  match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+              lookup:
+                type: object
+                description: >-
+                  Optional per-request lookup of the subject or actor in a registry over HTTPS,
+                  cached and bounded. Runs only after every other check has passed.
           introspection:
             type: object
             additionalProperties: false

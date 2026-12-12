@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/wso2/api-platform/sdk/core/callerctx"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	"github.com/wso2/api-platform/sdk/core/utils/cache"
 )
@@ -230,6 +231,10 @@ type cachedVerdict struct {
 	reason        string
 	code          string // the live failure's error code, so a cached verdict reports the same one
 	expiresAt     time.Time
+	// caller holds the claim-derived caller context (steps 1–6) and callerCfg the compiled
+	// rules of the key manager that verified the token, for the per-request lookup (D13).
+	caller    *callerctx.Derived
+	callerCfg *callerctx.Config
 }
 
 // KeyManager represents a key manager with either remote JWKS or local certificate
@@ -577,8 +582,20 @@ func (p *JwtAuthPolicy) Mode() policy.ProcessingMode {
 }
 
 // validateTokenWithSignature validates JWT signature using JWKS
+// orderedKeyManagers lists the key managers in config order, so selection never depends on Go's
+// random map order (D18).
+func orderedKeyManagers(keyManagers map[string]*KeyManager, order []string) []*KeyManager {
+	out := make([]*KeyManager, 0, len(order))
+	for _, name := range order {
+		if km, ok := keyManagers[name]; ok {
+			out = append(out, km)
+		}
+	}
+	return out
+}
+
 func (p *JwtAuthPolicy) validateTokenWithSignature(tokenString string, unverifiedToken *jwt.Token,
-	keyManagers map[string]*KeyManager, userIssuers []string, validateIssuer bool,
+	keyManagers map[string]*KeyManager, ordered []*KeyManager, userIssuers []string, validateIssuer bool,
 	leeway time.Duration, cacheTTL time.Duration, fetchTimeout time.Duration, retryCount int, retryInterval time.Duration) (jwt.MapClaims, *KeyManager, error) {
 
 	if debugEnabled() {
@@ -694,7 +711,7 @@ func (p *JwtAuthPolicy) validateTokenWithSignature(tokenString string, unverifie
 
 			// 2) Treat as actual issuer value.
 			if tokenIssuer == userIssuer {
-				for _, km := range keyManagers {
+				for _, km := range ordered {
 					if km.Issuer == userIssuer {
 						if _, seen := seenKeyManagers[km.Name]; seen {
 							continue
@@ -730,7 +747,7 @@ func (p *JwtAuthPolicy) validateTokenWithSignature(tokenString string, unverifie
 				"validateIssuer", validateIssuer,
 			)
 		}
-		for _, km := range keyManagers {
+		for _, km := range ordered {
 			if km.Issuer == tokenIssuer {
 				applicableKeyManagers = append(applicableKeyManagers, km)
 				if debugEnabled() {
@@ -747,7 +764,7 @@ func (p *JwtAuthPolicy) validateTokenWithSignature(tokenString string, unverifie
 		if len(applicableKeyManagers) == 0 {
 			if validateIssuer {
 				// Strict mode: reject if token issuer doesn't match any key manager unless wildcard key managers exist
-				for _, km := range keyManagers {
+				for _, km := range ordered {
 					if km.Issuer == "" {
 						applicableKeyManagers = append(applicableKeyManagers, km)
 					}
@@ -769,7 +786,7 @@ func (p *JwtAuthPolicy) validateTokenWithSignature(tokenString string, unverifie
 			} else {
 				// Lenient mode: try all key managers
 				slog.Debug("JWT Auth Policy: No issuer match found, using all key managers (validateIssuer=false)")
-				for _, km := range keyManagers {
+				for _, km := range ordered {
 					applicableKeyManagers = append(applicableKeyManagers, km)
 				}
 			}
@@ -782,7 +799,7 @@ func (p *JwtAuthPolicy) validateTokenWithSignature(tokenString string, unverifie
 		}
 		// Lenient mode: try all key managers
 		slog.Debug("JWT Auth Policy: No issuer in token, using all key managers (validateIssuer=false)")
-		for _, km := range keyManagers {
+		for _, km := range ordered {
 			applicableKeyManagers = append(applicableKeyManagers, km)
 		}
 	}
@@ -2407,8 +2424,8 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 	// exactly what the verdict cache exists to skip on a repeat presentation of the same token
 	// under the same verification config (see tokenConfigFingerprint).
 	var cacheKey string
+	kmDigest := keyManagersConfigDigest(keyManagersRaw)
 	if tokenCaching {
-		kmDigest := keyManagersConfigDigest(keyManagersRaw)
 		fingerprint := tokenConfigFingerprintFromDigest(kmDigest, validateIssuer, userIssuers, leeway, tokenCacheTtl, negativeCacheTtl)
 		cacheKey = buildTokenCacheKey(fingerprint, token)
 		if verdict, hit := p.getCachedVerdict(ctx, cacheKey); hit {
@@ -2419,9 +2436,12 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 						"expiresAt", verdict.expiresAt,
 					)
 				}
-				return p.finishAuthentication(reqCtx, verdict.claims, verdict.scopes, verdict.applicationID, onFailureStatusCode, onAuthorizationFailureStatusCode, errorMessageFormat, errorMessage,
+				authBefore := reqCtx.SharedContext.AuthContext
+				action := p.finishAuthentication(reqCtx, verdict.claims, verdict.scopes, verdict.applicationID, onFailureStatusCode, onAuthorizationFailureStatusCode, errorMessageFormat, errorMessage,
 					userAudiences, scopeConstraints, claimConstraints, userClaimMappings, userIdClaim,
 					headerName, authHeader, token, forwardToken, forwardedTokenHeader, forwardTokenStripScheme, authHeaderScheme)
+				attachCaller(ctx, reqCtx.SharedContext, authBefore, action, verdict.caller, verdict.callerCfg)
+				return action
 			}
 			if debugEnabled() {
 				slog.Debug("JWT Auth Policy: Token verdict cache hit (failure)",
@@ -2444,6 +2464,7 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 	slog.Debug("JWT Auth Policy: Starting to parse key managers configuration")
 
 	keyManagers := make(map[string]*KeyManager)
+	var keyManagerOrder []string // names in config order (D18); a repeated name keeps its first position
 	keyManagersList, ok := keyManagersRaw.([]interface{})
 	if ok {
 		for _, km := range keyManagersList {
@@ -2588,6 +2609,9 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 					}
 					if jwksConfig.Remote != nil || jwksConfig.Local != nil {
 						keyManager.JWKS = jwksConfig
+						if _, seen := keyManagers[name]; !seen {
+							keyManagerOrder = append(keyManagerOrder, name)
+						}
 						keyManagers[name] = keyManager
 						if debugEnabled() {
 							slog.Debug("JWT Auth Policy: Key manager added successfully",
@@ -2646,7 +2670,7 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 		)
 	}
 
-	claims, matchedKeyManager, err := p.validateTokenWithSignature(token, unverifiedToken, keyManagers, userIssuers, validateIssuer,
+	claims, matchedKeyManager, err := p.validateTokenWithSignature(token, unverifiedToken, keyManagers, orderedKeyManagers(keyManagers, keyManagerOrder), userIssuers, validateIssuer,
 		leeway, jwksCacheTtl, jwksFetchTimeout, jwksFetchRetryCount, jwksFetchRetryInterval)
 	if err != nil {
 		if debugEnabled() {
@@ -2679,6 +2703,15 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 
 	slog.Debug("JWT Auth Policy: Token signature validated successfully")
 
+	// Caller context (agent identity). A key manager whose caller block was refused rejects
+	// the tokens it verifies (D14); otherwise steps 1–6 run here and are cached with the verdict.
+	callerEntryForKM := compiledCallers(kmDigest, keyManagersRaw)[matchedKeyManager.Name]
+	if callerEntryForKM.refused {
+		policy.RecordDecision(reqCtx.SharedContext, policy.Decision{Outcome: policy.DecisionDeny, Reason: callerConfigInvalidReason})
+		return p.handleAuthFailureHeaders(reqCtx.SharedContext, onFailureStatusCode, errorMessageFormat, errorMessage, "key manager refused: invalid caller configuration", policy.FaultCodeAuthGeneral, policy.FaultTypeAuthentication, authHeaderScheme)
+	}
+	derivedCaller := deriveCaller(claims, callerEntryForKM, matchedKeyManager.Name)
+
 	// Resolve and cache scopes and the application identity while the matched key manager is
 	// known, to keep cache-hit behavior consistent.
 	scopes := resolveScopes(claims, matchedKeyManager)
@@ -2702,7 +2735,8 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 					"expiresAt", expiresAt,
 				)
 			}
-			p.putVerdict(ctx, cacheKey, cachedVerdict{ok: true, claims: claims, scopes: scopes, applicationID: applicationID, expiresAt: expiresAt})
+			p.putVerdict(ctx, cacheKey, cachedVerdict{ok: true, claims: claims, scopes: scopes, applicationID: applicationID, expiresAt: expiresAt,
+				caller: derivedCaller, callerCfg: callerEntryForKM.cfg})
 		} else {
 			if debugEnabled() {
 				slog.Debug("JWT Auth Policy: Skipping positive cache write, computed expiry is not in the future",
@@ -2713,9 +2747,12 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 		}
 	}
 
-	return p.finishAuthentication(reqCtx, claims, scopes, applicationID, onFailureStatusCode, onAuthorizationFailureStatusCode, errorMessageFormat, errorMessage,
+	authBefore := reqCtx.SharedContext.AuthContext
+	action := p.finishAuthentication(reqCtx, claims, scopes, applicationID, onFailureStatusCode, onAuthorizationFailureStatusCode, errorMessageFormat, errorMessage,
 		userAudiences, scopeConstraints, claimConstraints, userClaimMappings, userIdClaim,
 		headerName, authHeader, token, forwardToken, forwardedTokenHeader, forwardTokenStripScheme, authHeaderScheme)
+	attachCaller(ctx, reqCtx.SharedContext, authBefore, action, derivedCaller, callerEntryForKM.cfg)
+	return action
 }
 
 // finishAuthentication runs the checks that must always be re-evaluated even on a verdict-cache
