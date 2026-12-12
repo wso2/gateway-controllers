@@ -303,7 +303,7 @@ func (p *OpaqueTokenAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 	action := p.handleAuthSuccessHeaders(reqCtx.SharedContext, result, token, userIdClaim, headerName, authHeader, forwardToken, forwardedTokenHeader)
 	// Step 7 runs only after every check has passed; it never changes the response.
 	if result.caller != nil && reqCtx.SharedContext.AuthContext != nil {
-		reqCtx.SharedContext.AuthContext.Caller = callerctx.Finish(ctx, result.caller, matched.callerCfg)
+		callerctx.Attach(reqCtx.SharedContext.AuthContext, callerctx.Finish(ctx, result.caller, matched.callerCfg))
 	}
 	return action
 }

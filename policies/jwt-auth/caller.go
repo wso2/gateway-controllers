@@ -168,8 +168,9 @@ func deriveCaller(claims jwt.MapClaims, entry callerEntry, keyManager string) *c
 	return callerctx.Derive(map[string]interface{}(claims), entry.cfg, iss, keyManager)
 }
 
-// attachCaller sets the caller on the auth node this policy just wrote, after every check has
-// passed, running the per-request lookup (step 7). It never changes the response.
+// attachCaller sets the caller on the auth layer this policy just wrote, after every check has
+// passed, running the per-request lookup (step 7). Attach gives the caller the layer's own
+// subject and issuer. It never changes the response.
 func attachCaller(ctx context.Context, shared *policy.SharedContext, before *policy.AuthContext, action policy.RequestHeaderAction, d *callerctx.Derived, cfg *callerctx.Config) {
 	if d == nil || shared == nil || shared.AuthContext == nil || shared.AuthContext == before {
 		return
@@ -181,5 +182,5 @@ func attachCaller(ctx context.Context, shared *policy.SharedContext, before *pol
 	if !node.Authenticated {
 		return
 	}
-	node.Caller = callerctx.Finish(ctx, d, cfg)
+	callerctx.Attach(node, callerctx.Finish(ctx, d, cfg))
 }

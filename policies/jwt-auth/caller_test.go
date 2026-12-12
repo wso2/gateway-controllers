@@ -71,6 +71,11 @@ func TestCallerContextSetOnSuccess(t *testing.T) {
 		if !ok || c.SubjectType != "user" || c.Actor == nil || c.Actor.Type != "agent" || c.Actor.Subject != "ag-travel" || c.KeyManager != "km-primary" || c.DelegationDepth != 1 {
 			t.Fatalf("%s (%d): %+v", label, i, c)
 		}
+		// The caller carries the layer's own subject and issuer, so it is complete on its own.
+		layer := reqCtx.SharedContext.AuthContext
+		if c.Subject != layer.Subject || c.Issuer != layer.Issuer || c.User() != "u-alice" || c.Agent() != "ag-travel" || c.ActingType() != policy.CallerTypeAgent {
+			t.Fatalf("%s (%d): ids %q/%q, layer %q/%q", label, i, c.Subject, c.Issuer, layer.Subject, layer.Issuer)
+		}
 		reqCtx.SharedContext.AuthContext.Caller.Actor.Type = "mutated"
 	}
 }

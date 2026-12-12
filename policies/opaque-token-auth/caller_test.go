@@ -56,6 +56,9 @@ func TestOpaqueCallerContext(t *testing.T) {
 		if !ok || c.SubjectType != policy.CallerTypeUser || c.Actor == nil || c.Actor.Type != policy.CallerTypeAgent || c.KeyManager != "as" {
 			t.Fatalf("request %d: %+v", i, c)
 		}
+		if layer := reqCtx.SharedContext.AuthContext; c.Subject == "" || c.Subject != layer.Subject || c.Issuer != layer.Issuer || c.User() != c.Subject {
+			t.Fatalf("request %d: caller ids %q/%q, layer %q/%q", i, c.Subject, c.Issuer, layer.Subject, layer.Issuer)
+		}
 		reqCtx.SharedContext.AuthContext.Caller.Actor.Type = "mutated"
 	}
 	if calls.Load() != 1 {
