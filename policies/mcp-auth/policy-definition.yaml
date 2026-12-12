@@ -1,5 +1,5 @@
 name: mcp-auth
-version: v1.5.2
+version: v1.6.0
 description: |
   Secure Model Context Protocol traffic by validating bearer access tokens for MCP resources using the underlying JWT authentication runtime.
 
@@ -158,6 +158,111 @@ parameters:
         effect when `forwardToken` is false.
       default: false
 
+    audiences:
+      type: array
+      x-wso2-policy-advanced-param: true
+      description: Specifies accepted audience values. Token validation succeeds only when at least one configured audience is present.
+      default: []
+      items:
+        type: string
+
+    requiredClaims:
+      type: object
+      x-wso2-policy-advanced-param: true
+      x-wso2-policy-deprecated-param: true
+      description: >-
+        DEPRECATED — use `claims` (allOf/anyOf) instead. Specifies required claim-value pairs as
+        `claimName -> expectedValue`; every pair must match. Ignored when `claims` is configured.
+      default: {}
+      additionalProperties:
+        type: string
+
+    scopes:
+      type: object
+      x-wso2-policy-advanced-param: true
+      additionalProperties: false
+      description: >-
+        Scope requirements evaluated against the token's scopes. `allOf` requires every listed
+        scope to be present; `anyOf` requires at least one. When both are given they are AND-ed:
+        (all of allOf) AND (any of anyOf). Takes precedence over the deprecated `requiredScopes`.
+      default: {}
+      properties:
+        allOf:
+          type: array
+          description: All listed scopes must be present in the token.
+          items:
+            type: string
+        anyOf:
+          type: array
+          description: At least one of the listed scopes must be present in the token.
+          items:
+            type: string
+
+    claims:
+      type: object
+      x-wso2-policy-advanced-param: true
+      additionalProperties: false
+      description: >-
+        Claim requirements evaluated against the token's claims. `allOf` requires every matcher to
+        match; `anyOf` requires at least one. When both are given they are AND-ed. Each matcher
+        names a claim and a list of accepted values; the matcher is satisfied when the token's
+        claim value is one of those values (for a multi-valued claim, any overlap). Takes
+        precedence over the deprecated `requiredClaims`.
+      default: {}
+      properties:
+        allOf:
+          type: array
+          description: Every matcher must be satisfied.
+          items:
+            type: object
+            additionalProperties: false
+            required: ["claim", "values"]
+            properties:
+              claim:
+                type: string
+                description: Name of the token claim to evaluate.
+              values:
+                type: array
+                minItems: 1
+                description: Accepted values; the matcher is satisfied when the claim's value is one of these.
+                items:
+                  type: string
+        anyOf:
+          type: array
+          description: At least one matcher must be satisfied.
+          items:
+            type: object
+            additionalProperties: false
+            required: ["claim", "values"]
+            properties:
+              claim:
+                type: string
+                description: Name of the token claim to evaluate.
+              values:
+                type: array
+                minItems: 1
+                description: Accepted values; the matcher is satisfied when the claim's value is one of these.
+                items:
+                  type: string
+
+    onAuthorizationFailureStatusCode:
+      type: integer
+      x-wso2-policy-advanced-param: true
+      description: |
+        HTTP status code returned when the token is valid but does not satisfy `scopes`/`requiredScopes`
+        or `claims`/`requiredClaims`. Defaults to 403 Forbidden with `WWW-Authenticate: Bearer error="insufficient_scope"`
+        for a scope rejection (RFC 6750 section 3.1). Set 401 to keep the pre-v1.6 behavior.
+        Authentication failures (no token, bad or expired token) keep using `onFailureStatusCode`.
+      default: 403
+      minimum: 400
+      maximum: 499
+
+    authHeaderPrefix:
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: Specifies a route-level authorization scheme prefix (for example, "Bearer" or "JWT") that overrides `system.authHeaderScheme`.
+      default: Bearer
+
 systemParameters:          
   type: object
   additionalProperties: true
@@ -170,14 +275,140 @@ systemParameters:
       items:
         type: object
         additionalProperties: false
-        required: ["name", "issuer"]
+        required: ["name"]
         properties:
           name:
             type: string
             description: Unique name for this key manager/provider (used in `user.issuers`).
           issuer:
             type: string
-            description: Issuer (iss) value associated with keys from this provider.
+            description: >-
+              Optional issuer (iss) value associated with keys from this provider. A key manager
+              without an issuer is used to verify tokens but is not advertised in the protected
+              resource metadata's authorization_servers list.
+          scopeClaim:
+            type: string
+            description: >-
+              Optional token claim from which scopes are read for tokens verified by this key
+              manager. When omitted, scopes are read from both the space-delimited `scope` string
+              claim and the `scp` array claim (the default behavior).
+          scopeClaimSeparator:
+            type: string
+            description: >-
+              Separator used to split a string-valued `scopeClaim` into individual scopes.
+              Defaults to a single space (" ") when omitted. Ignored when `scopeClaim` resolves to
+              an array claim. Has no effect unless `scopeClaim` is set.
+          applicationIdClaim:
+            type: string
+            minLength: 1
+            maxLength: 256
+            pattern: '^\S+$'
+            not:
+              enum: [iss, sub, aud, exp, nbf, iat, jti, scope, scp]
+            description: >-
+              Optional token claim that identifies the calling application for tokens verified
+              by this key manager, for example `client_id`, `azp`, `appid` or `cid`. When set, the
+              claim's string value becomes the request's application identity, which
+              subscription-validation uses to find an application-based subscription when no
+              subscription key is sent. When omitted, no application identity is set. An identity
+              already set by an earlier policy is kept. Registered claims (iss, sub, aud, exp,
+              nbf, iat, jti, scope, scp) cannot identify an application and are ignored.
+          caller:
+            type: object
+            additionalProperties: false
+            description: >-
+              Optional rules that classify who is calling for tokens verified by this key manager:
+              the subject (user, agent or application), the delegating actor read from the `act`
+              claim chain, a trust tier, and an optional per-request lookup against an agent
+              registry. The result is exposed to later policies and to executionCondition as
+              `caller.*`. A key manager whose caller block is invalid, or whose issuer overlaps
+              another key manager with different rules, rejects the tokens it verifies (401,
+              code 900900); the gateway logs the key manager and field path of the problem.
+            properties:
+              subjectType:
+                type: object
+                additionalProperties: false
+                required: ["claim"]
+                minProperties: 2
+                description: >-
+                  Types the subject from one claim whose value names the type. `claim` is a path from the
+                  token root (for example `$.sub_type`); each of `agent`, `application` and `user` lists
+                  the claim values that mean that type, and a value may appear under one type only. Tried
+                  before the subject rules; a value that is not listed leaves the rules to decide.
+                properties:
+                  claim: { type: string, pattern: '^\$' }
+                  agent: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                  application: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                  user: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+              subject:
+                type: array
+                maxItems: 32
+                description: >-
+                  Ordered rules that set the subject type; the first whose conditions all hold wins.
+                  Every claim path is a JSONPath from the token root, such as `$.sub_type`.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: ["type", "match"]
+                  properties:
+                    type: { type: string, enum: [user, agent, application] }
+                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+              actorType:
+                type: object
+                additionalProperties: false
+                required: ["claim"]
+                minProperties: 2
+                description: >-
+                  Types the acting party from one claim whose value names the type. `claim` is a path from the
+                  token root (for example `$.act.sub_type`); each of `agent`, `application` and `user` lists
+                  the claim values that mean that type, and a value may appear under one type only. Tried
+                  before the actor rules; a value that is not listed leaves the rules to decide.
+                properties:
+                  claim: { type: string, pattern: '^\$' }
+                  agent: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                  application: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                  user: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+              actor:
+                type: array
+                maxItems: 32
+                description: >-
+                  Ordered rules that set the acting party's type (the outermost actor); the first whose
+                  conditions all hold wins. Paths are read from the token root, so a claim inside the
+                  act object is written `$.act.<name>`. Inner actors of a nested chain are not typed.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: ["type", "match"]
+                  properties:
+                    type: { type: string, enum: [user, agent, application] }
+                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+              trustTiers:
+                type: array
+                maxItems: 32
+                description: Ordered named tiers; the first whose conditions all hold names the caller's tier.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: ["name", "match"]
+                  properties:
+                    name: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+              actorFromClaims:
+                type: object
+                additionalProperties: false
+                required: ["claim", "match"]
+                description: >-
+                  For providers that do not issue an `act` claim: a claim path from the token root (for example `$.azp`)
+                  whose value, when it differs from `sub` and the conditions hold, is taken as the
+                  delegating actor.
+                properties:
+                  claim: { type: string, pattern: '^\\$' }
+                  match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+              lookup:
+                type: object
+                description: >-
+                  Optional per-request lookup of the subject or actor in a registry over HTTPS,
+                  cached and bounded. Runs only after every other check has passed.
           jwks:
             type: object
             description: JWKS configuration supporting both remote endpoints and local certificates. Either 'remote' or 'local' must be specified, but not both.
@@ -231,6 +462,54 @@ systemParameters:
       type: string
       description: Duration string for JWKS caching (e.g., "5m"). If omitted a default is used.
       "wso2/defaultValue": "${config.policy_configurations.jwtauth_v1.jwkscachettl}"
+
+    tokenCaching:
+      type: boolean
+      description: >-
+        Whether to cache token verification verdicts. When true (default), a signature-verified
+        token skips re-verification (unverified parsing, key manager/certificate parsing, and
+        signature checking) on repeat presentation, and a deterministically invalid token
+        (expired or malformed) is also cached so repeated bad tokens are rejected without
+        re-verification. Caching a successful verdict means a revoked token may still be
+        accepted for up to tokenCacheTtl after it was last verified; set to false to force full
+        verification on every request.
+      default: true
+      "wso2/defaultValue": "${config.policy_configurations.jwtauth_v1.tokencaching}"
+
+    tokenCacheTtl:
+      type: string
+      description: >-
+        Maximum duration a successfully verified token is trusted from cache (e.g., "5m"). The
+        actual cache expiry is the sooner of this value and the token's own exp claim (minus
+        leeway), so this bounds how long a revoked token may still be accepted after its last
+        verification.
+      default: "5m"
+      "wso2/defaultValue": "${config.policy_configurations.jwtauth_v1.tokencachettl}"
+
+    negativeCacheTtl:
+      type: string
+      description: >-
+        Duration a deterministically invalid verification verdict (expired or malformed token
+        only) is cached before re-verification is attempted again (e.g., "30s"). Kept short
+        since this is purely a DoS/retry-absorption optimization; transient failures (e.g. JWKS
+        fetch errors) and not-yet-valid (nbf) tokens are never cached, since they may resolve on
+        a later attempt.
+      default: "30s"
+      "wso2/defaultValue": "${config.policy_configurations.jwtauth_v1.negativecachettl}"
+
+    cacheMaxSize:
+      type: integer
+      description: >-
+        Maximum total number of cached verification verdicts (successful and failed, combined)
+        to hold across all APIs (a single global bound, not per-API). Entries themselves are
+        shared across APIs when their verification config (key managers, issuer validation,
+        issuers, leeway) matches, so a token presented to many APIs occupies one entry, not one
+        per API, stretching this budget further. When the limit is reached, the cache evicts the
+        least-recently-used existing entries to make room. Changing this value rebuilds the
+        shared cache, which flushes all currently cached verdicts.
+      default: 100000
+      minimum: 1
+      "wso2/defaultValue": "${config.policy_configurations.jwtauth_v1.cachemaxsize}"
 
     jwksFetchTimeout:
       type: string

@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -36,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wso2/api-platform/sdk/core/callerctx"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	"github.com/wso2/api-platform/sdk/core/utils/cache"
 )
@@ -98,6 +100,11 @@ type IntrospectionProvider struct {
 	TokenTypeHint string           // RFC 7662 token_type_hint (default "access_token")
 	tokenRegexp   *regexp.Regexp   // Compiled TokenPattern; nil when TokenPattern is ""
 	httpTransport *http.Transport  // Reused across requests for TCP connection pooling; nil = DefaultTransport
+	// callerCfg is the compiled caller block (nil when absent). callerRefused marks a provider
+	// whose caller block failed to compile: it stays in the list and fails any token that
+	// reaches it with the configuration fault (D14), so tokens never fall through past it.
+	callerCfg     *callerctx.Config
+	callerRefused bool
 }
 
 // IntrospectionResult is the RFC 7662 introspection response. Typed fields cover
@@ -116,6 +123,9 @@ type IntrospectionResult struct {
 	Iss       string      `json:"iss"`
 	Jti       string      `json:"jti"`
 	raw       map[string]interface{}
+	// caller is the claim-derived caller context (steps 1–6) of an active result, cached with
+	// it. Shared across requests: never modified; callerctx.Finish clones it.
+	caller *callerctx.Derived
 }
 
 var ins = &OpaqueTokenAuthPolicy{
@@ -212,9 +222,14 @@ func (p *OpaqueTokenAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 
 	// Introspect against each selected provider until one reports the token active.
 	var result *IntrospectionResult
+	var matched *IntrospectionProvider
 	var lastErr error
 	var answered bool
 	for _, provider := range selected {
+		if provider.callerRefused {
+			slog.Debug("Opaque Token Auth Policy: Provider refused for an invalid caller configuration", "provider", provider.Name)
+			return p.handleAuthFailureHeaders(reqCtx.SharedContext, onFailureStatusCode, errorMessageFormat, errorMessage, "introspection provider refused: invalid caller configuration", policy.FaultCodeMediationFailed, policy.FaultTypeConfiguration)
+		}
 		res, err := p.introspect(ctx, token, provider, cacheTtl, negativeCacheTtl, timeout, retryCount, retryInterval)
 		if err != nil {
 			slog.Debug("Opaque Token Auth Policy: Introspection call failed", "provider", provider.Name, "error", err)
@@ -225,6 +240,7 @@ func (p *OpaqueTokenAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 		if res.Active {
 			slog.Debug("Opaque Token Auth Policy: Token reported active", "provider", provider.Name)
 			result = res
+			matched = provider
 			break
 		}
 		slog.Debug("Opaque Token Auth Policy: Token reported inactive", "provider", provider.Name)
@@ -279,7 +295,12 @@ func (p *OpaqueTokenAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 	}
 
 	slog.Debug("Opaque Token Auth Policy: All validations passed, authentication successful")
-	return p.handleAuthSuccessHeaders(reqCtx.SharedContext, result, token, userIdClaim, headerName, authHeader, forwardToken, forwardedTokenHeader)
+	action := p.handleAuthSuccessHeaders(reqCtx.SharedContext, result, token, userIdClaim, headerName, authHeader, forwardToken, forwardedTokenHeader)
+	// Step 7 runs only after every check has passed; it never changes the response.
+	if result.caller != nil && reqCtx.SharedContext.AuthContext != nil {
+		reqCtx.SharedContext.AuthContext.Caller = callerctx.Finish(ctx, result.caller, matched.callerCfg)
+	}
+	return action
 }
 
 // introspect returns the (possibly cached) introspection result for a token at a
@@ -316,6 +337,18 @@ func (p *OpaqueTokenAuthPolicy) introspect(ctx context.Context, token string, pr
 				}
 			} else if negativeCacheTtl > 0 {
 				expiresAt = time.Now().Add(negativeCacheTtl)
+			}
+			if result.Active {
+				// Like jwt-auth, every authenticated result carries a caller, even an empty one.
+				raw := result.raw
+				if raw == nil {
+					raw = map[string]interface{}{}
+				}
+				iss, _ := raw["iss"].(string)
+				if iss == "" {
+					iss = provider.Issuer
+				}
+				result.caller = callerctx.Derive(raw, provider.callerCfg, iss, provider.Name)
 			}
 			if !expiresAt.IsZero() && expiresAt.After(time.Now()) {
 				slog.Debug("Opaque Token Auth Policy: Caching introspection result", "provider", provider.Name, "active", result.Active, "expiresAt", expiresAt)
@@ -582,6 +615,22 @@ func parseIntrospectionProviders(params map[string]interface{}) ([]*Introspectio
 			}
 			provider.httpTransport = &http.Transport{TLSClientConfig: tlsConfig}
 		}
+
+		if rawCaller, present := pm["caller"]; present && rawCaller != nil {
+			cfg, err := callerctx.Compile(name, rawCaller)
+			if err != nil {
+				provider.callerRefused = true
+				var ce *callerctx.ConfigError
+				if errors.As(err, &ce) {
+					slog.Error("Opaque Token Auth Policy: refusing introspection provider with an invalid caller configuration",
+						"provider", name, "field", ce.Field, "reason", ce.Reason)
+				} else {
+					slog.Error("Opaque Token Auth Policy: refusing introspection provider with an invalid caller configuration", "provider", name)
+				}
+			}
+			provider.callerCfg = cfg
+		}
+		callerctx.ReportConfig("opaque-token-auth", name, provider.callerRefused)
 
 		providers = append(providers, provider)
 	}

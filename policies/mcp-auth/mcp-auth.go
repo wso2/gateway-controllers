@@ -31,7 +31,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -337,6 +336,32 @@ func (p *McpAuthPolicy) isAuthRequired(facts mcpRequestFacts) bool {
 }
 
 // Helper functions for type assertions
+// jwtAuthForwardedParams is the allowlist of params mcp-auth hands to jwt-auth: the parameters
+// and system parameters it declares, less requiredScopes (advertised in the PRM, not enforced)
+// and its own MCP-only keys. Anything else, such as a param an older engine passed through
+// without isolation, never reaches jwt-auth (S2). The token checks jwt-auth enforces
+// (audiences, claims, requiredClaims, scopes) are declared and forwarded: dropping them would
+// accept any token the IdP signed, for any audience.
+var jwtAuthForwardedParams = []string{
+	// parameters
+	"issuers", "claimMappings", "userIdClaim", "forwardToken", "forwardedTokenHeader", "forwardTokenStripScheme",
+	"audiences", "requiredClaims", "claims", "scopes", "onAuthorizationFailureStatusCode", "authHeaderPrefix",
+	// system parameters
+	"keyManagers", "jwksCacheTtl", "tokenCaching", "tokenCacheTtl", "negativeCacheTtl", "cacheMaxSize",
+	"jwksFetchTimeout", "jwksFetchRetryCount", "jwksFetchRetryInterval", "leeway", "authHeaderScheme",
+	"headerName", "onFailureStatusCode", "errorMessageFormat", "errorMessage", "validateIssuer",
+}
+
+func forwardableJWTParams(params map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(jwtAuthForwardedParams))
+	for _, k := range jwtAuthForwardedParams {
+		if v, ok := params[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func getString(v interface{}) string {
 	if s, ok := v.(string); ok {
 		return s
@@ -359,9 +384,14 @@ func parseKeyManagers(keyManagersRaw any) ([]string, map[string]string, error) {
 		}
 
 		name := strings.TrimSpace(getString(kmMap["name"]))
+		if name == "" {
+			return nil, nil, fmt.Errorf("invalid policy configuration: each keyManager requires a non-empty name")
+		}
 		issuer := strings.TrimSpace(getString(kmMap["issuer"]))
-		if name == "" || issuer == "" {
-			return nil, nil, fmt.Errorf("invalid policy configuration: each keyManager requires non-empty name and issuer")
+		if issuer == "" {
+			// Issuer is optional (jwt-auth verifies such tokens), but a key manager without
+			// one cannot be advertised as an authorization server in the PRM.
+			continue
 		}
 
 		issuers = append(issuers, issuer)
@@ -962,10 +992,9 @@ func (p *McpAuthPolicy) authenticate(ctx context.Context, headerCtx *policy.Requ
 		sessionId = sessionIds[0]
 	}
 
-	// Params are forwarded to the delegated policy verbatim, so any parameter it
-	// already understands needs no mapping here — only an entry in this policy's
-	// definition to make it configurable, since `parameters` sets
-	// additionalProperties: false. forwardToken, forwardedTokenHeader,
+	// Params on the jwtAuthForwardedParams allowlist are forwarded to the delegated
+	// policy unchanged, so a parameter it already understands needs no mapping here:
+	// only an entry in this policy's definition and in the allowlist. forwardToken, forwardedTokenHeader,
 	// forwardTokenStripScheme and userIdClaim reach jwt-auth this way and keep its
 	// names, types and defaults deliberately: a divergence in either name or type
 	// would be read as absent and silently fall back to jwt-auth's default.
@@ -973,8 +1002,7 @@ func (p *McpAuthPolicy) authenticate(ctx context.Context, headerCtx *policy.Requ
 	// requiredScopes is the one parameter that must not be forwarded. mcp-auth
 	// advertises it through protected resource metadata without enforcing it,
 	// whereas jwt-auth would reject tokens that lack the listed scopes.
-	jwtParams := maps.Clone(params)
-	delete(jwtParams, "requiredScopes")
+	jwtParams := forwardableJWTParams(params)
 
 	// forwardToken is the one parameter whose default differs from jwt-auth's.
 	// MCP servers are frequently third parties, so this policy defaults to not
