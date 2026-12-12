@@ -46,6 +46,10 @@ const (
 	// AuthType identifies this authentication mechanism in AuthContext.
 	AuthType = "opaque"
 
+	// callerConfigInvalidReason is the reason reported with the deny when an introspection
+	// provider whose caller block was refused rejects a token (D14).
+	callerConfigInvalidReason = "caller_config_invalid"
+
 	// cacheName labels the introspection cache in SDK cache statistics.
 	cacheName = "opaque-token-introspection"
 
@@ -228,6 +232,7 @@ func (p *OpaqueTokenAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 	for _, provider := range selected {
 		if provider.callerRefused {
 			slog.Debug("Opaque Token Auth Policy: Provider refused for an invalid caller configuration", "provider", provider.Name)
+			policy.RecordDecision(reqCtx.SharedContext, policy.Decision{Outcome: policy.DecisionDeny, Reason: callerConfigInvalidReason})
 			return p.handleAuthFailureHeaders(reqCtx.SharedContext, onFailureStatusCode, errorMessageFormat, errorMessage, "introspection provider refused: invalid caller configuration", policy.FaultCodeMediationFailed, policy.FaultTypeConfiguration)
 		}
 		res, err := p.introspect(ctx, token, provider, cacheTtl, negativeCacheTtl, timeout, retryCount, retryInterval)

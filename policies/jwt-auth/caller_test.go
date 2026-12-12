@@ -102,6 +102,10 @@ func TestCallerConfigRefusedRejects(t *testing.T) {
 	if ir := action.(policy.ImmediateResponse); ir.Fault == nil || ir.Fault.Code != policy.FaultCodeAuthGeneral {
 		t.Fatalf("fault %+v", ir.Fault)
 	}
+	// The refusal is reported as the policy's own decision, not inferred from the fault text.
+	if d := policy.TakeDecisions(reqCtx.SharedContext); len(d) != 1 || d[0].Outcome != policy.DecisionDeny || d[0].Reason != "caller_config_invalid" {
+		t.Fatalf("decisions %+v, want one deny caller_config_invalid", d)
+	}
 }
 
 // D18: two key managers with the same issuer and different rules are both refused.

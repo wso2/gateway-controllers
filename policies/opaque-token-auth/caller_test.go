@@ -78,11 +78,17 @@ func TestOpaqueRefusedProvider(t *testing.T) {
 	if ir.Fault == nil || ir.Fault.Code != policy.FaultCodeMediationFailed {
 		t.Fatalf("fault %+v", ir.Fault)
 	}
+	if d := policy.TakeDecisions(reqCtx.SharedContext); len(d) != 1 || d[0].Outcome != policy.DecisionDeny || d[0].Reason != "caller_config_invalid" {
+		t.Fatalf("decisions %+v, want one deny caller_config_invalid", d)
+	}
 
 	// A provider before it answers active: success, the refused one is never reached.
 	p = newPolicy()
 	reqCtx, action = execute(t, p, baseParams(provider("first", good.URL, nil), bad), bearerHeader("tok-3"))
 	assertSuccess(t, reqCtx, action)
+	if d := policy.TakeDecisions(reqCtx.SharedContext); len(d) != 0 {
+		t.Fatalf("decisions %+v, want none when the refused provider is never reached", d)
+	}
 	if c, ok := policy.ResolveCaller(reqCtx.SharedContext.AuthContext); !ok || c.SubjectType != policy.CallerTypeUnknown || c.Actor == nil {
 		t.Fatalf("no rules: structural chain, unknown types; got %+v", c)
 	}

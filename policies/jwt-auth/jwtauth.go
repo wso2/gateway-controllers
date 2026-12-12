@@ -2707,6 +2707,7 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 	// the tokens it verifies (D14); otherwise steps 1–6 run here and are cached with the verdict.
 	callerEntryForKM := compiledCallers(kmDigest, keyManagersRaw)[matchedKeyManager.Name]
 	if callerEntryForKM.refused {
+		policy.RecordDecision(reqCtx.SharedContext, policy.Decision{Outcome: policy.DecisionDeny, Reason: callerConfigInvalidReason})
 		return p.handleAuthFailureHeaders(reqCtx.SharedContext, onFailureStatusCode, errorMessageFormat, errorMessage, "key manager refused: invalid caller configuration", policy.FaultCodeAuthGeneral, policy.FaultTypeAuthentication, authHeaderScheme)
 	}
 	derivedCaller := deriveCaller(claims, callerEntryForKM, matchedKeyManager.Name)

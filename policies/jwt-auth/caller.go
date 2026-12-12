@@ -39,6 +39,10 @@ type compiledCallerSet map[string]callerEntry
 
 const maxCompiledCallerSets = 64
 
+// callerConfigInvalidReason is the reason reported with the deny when a key manager whose caller
+// block was refused rejects a token (D14).
+const callerConfigInvalidReason = "caller_config_invalid"
+
 var (
 	callerSetsMu    sync.RWMutex
 	callerSets      = map[string]compiledCallerSet{} // kmDigest -> set
