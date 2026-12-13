@@ -63,6 +63,7 @@ Feature: Semantic tool filtering policy
     Then the response status code should be 200
     And the response should be valid JSON
     And the JSON response array field "json.tools[0].function_declarations" should have 1 items
+    And the JSON response array "json.tools[0].function_declarations" should contain an item with "name" equal to "get_weather"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
@@ -109,6 +110,7 @@ Feature: Semantic tool filtering policy
     Then the response status code should be 200
     And the response should be valid JSON
     And the JSON response array field "json.tools" should have 2 items
+    And the JSON response array "json.tools" should contain an item with "function.name" equal to "get_weather"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful

@@ -7,5 +7,17 @@
     "Guardrails",
     "AI"
   ],
-  "description": "Validates the byte length of request or response body content.\nSupports JSONPath extraction to validate specific fields within JSON payloads.\nCan be configured with min/max byte length constraints and inverted logic.\nSupports separate configuration for request and response phases."
+  "description": "Validates the byte length of request or response body content.\nSupports JSONPath extraction to validate specific fields within JSON payloads.\nCan be configured with min/max byte length constraints and inverted logic.\nSupports separate configuration for request and response phases.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    }
+  }
 }

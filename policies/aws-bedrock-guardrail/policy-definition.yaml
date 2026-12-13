@@ -1,5 +1,5 @@
 name: aws-bedrock-guardrail
-version: v1.6.0
+version: v1.7.0
 description: |
   Validate request or response content with AWS Bedrock Guardrails.
 
@@ -252,9 +252,21 @@ parameters:
           description: |
             If true, PII the guardrail anonymizes in the response is replaced with "*****",
             and request placeholders are not restored. If false (default), it is replaced
-            with its type, such as {EMAIL}, and request placeholders are restored.
-            Always true when request.redactPII is true.
+            with its type, such as {EMAIL}, and request placeholders are restored as
+            restorePII sets. Always true when request.redactPII is true.
           default: false
+        restorePII:
+          type: boolean
+          x-wso2-policy-advanced-param: true
+          description: |
+            If true (default), values the request masked with a placeholder, such as
+            EMAIL_0000, are restored in the response and not masked again. If false, this
+            attachment never restores them: each placeholder it finds in the response
+            becomes its type, such as {EMAIL}. A response attachment on the same route that
+            keeps the default and runs first still restores them, so set restorePII to false
+            on every response attachment of the route. Ignored when redactPII is true.
+            Response only; rejected under request.
+          default: true
         passthroughOnError:
           type: boolean
           x-wso2-policy-advanced-param: true

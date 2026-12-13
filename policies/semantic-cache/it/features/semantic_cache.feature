@@ -102,17 +102,21 @@ Feature: Semantic cache policy
       {"prompt":"capital of italy"}
       """
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until header "X-Cache-Status" is "HIT" with body:
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"prompt":"Capital of Italy"}
       """
+    Then the response status code should be 200
+    And the response header "X-Cache-Status" should be "HIT"
+    And the JSON response field "json.prompt" should be "capital of italy"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  # Measured similarity between these two prompts is ~0.83 (via /debug/similarity) - below a
-  # 0.99 threshold, so this is a genuine near-exact-match requirement, not a coincidence.
+  # With no jsonPath the policy embeds the whole request body. The testbench's embeddings give
+  # these two bodies a similarity of about 0.80. The policy compares it with 0.6 + 0.4 x the
+  # threshold, so 0.99 needs 0.996 and the related request misses.
   Scenario: A high similarity threshold rejects a related but distinct request
     Given I generate a unique value from "sc-high-threshold" and store it as "apiName"
     And I generate a unique API version from "sc-high-threshold" and store it as "apiVersion"
@@ -144,8 +148,9 @@ Feature: Semantic cache policy
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  # Same ~0.83-similarity prompt pair as the high-threshold scenario above, but with a low
-  # threshold that admits it - demonstrating the threshold, not the prompt pair, is what changed.
+  # The same pair of bodies as the high-threshold scenario above, about 0.80 similar. A 0.4
+  # threshold needs only 0.76, so the Germany request is served France's cached response. It is
+  # sent once: a repeated request would hit the entry its own first try had cached.
   Scenario: A low similarity threshold matches a broader range of requests
     Given I generate a unique value from "sc-low-threshold" and store it as "apiName"
     And I generate a unique API version from "sc-low-threshold" and store it as "apiVersion"
@@ -157,7 +162,7 @@ Feature: Semantic cache policy
       | spec.version           | ${CTX:apiVersion}                 |
       | spec.context           | ${CTX:apiContext}/$version        |
       | spec.upstream.main.url | http://testbench:3002              |
-      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"semantic-cache","version":"v1","params":{"similarityThreshold":0.7,"cacheUnauthenticated":true}}]},{"method":"GET","path":"/health"}] |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"semantic-cache","version":"v1","params":{"similarityThreshold":0.4,"cacheUnauthenticated":true}}]},{"method":"GET","path":"/health"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
@@ -166,10 +171,13 @@ Feature: Semantic cache policy
       {"prompt":"What is the capital of France?"}
       """
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until header "X-Cache-Status" is "HIT" with body:
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"prompt":"What is the capital of Germany?"}
       """
+    Then the response status code should be 200
+    And the response header "X-Cache-Status" should be "HIT"
+    And the JSON response field "json.prompt" should be "What is the capital of France?"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
@@ -198,10 +206,13 @@ Feature: Semantic cache policy
 
     # Same content field, different metadata - should still hit since only the content field is embedded
     When I set header "Content-Type" to "application/json"
-    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until header "X-Cache-Status" is "HIT" with body:
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"messages":[{"role":"user","content":"Hello AI assistant"}],"metadata":"request-2-different"}
       """
+    Then the response status code should be 200
+    And the response header "X-Cache-Status" should be "HIT"
+    And the JSON response field "json.metadata" should be "request-1"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful

@@ -6,5 +6,17 @@
   "categories": [
     "Security"
   ],
-  "description": "Validates that incoming requests are associated with an active subscription for the target API. Supports subscription tokens from a configurable header or cookie, and enforces per-subscription rate limits based on the configured subscription plan."
+  "description": "Validates that incoming requests are associated with an active subscription for the target API. Supports subscription tokens from a configurable header or cookie, and enforces per-subscription rate limits based on the configured subscription plan.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

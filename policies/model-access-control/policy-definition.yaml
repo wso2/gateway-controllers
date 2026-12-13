@@ -1,0 +1,103 @@
+name: model-access-control
+version: v0.8.0
+displayName: Model Access Control
+description: |
+  Allows or denies the requested LLM model. A denied model is rejected (404
+  by default) or sent to a fallback model.
+
+parameters:
+  type: object
+  additionalProperties: false
+  x-wso2-policy-property-order: [mode, models, modelPatterns, onMissingModel, fallback, deniedStatusCode]
+  required:
+    - models
+  properties:
+    mode:
+      title: Mode
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: allow permits only the listed models. deny blocks the listed models.
+      enum: [allow, deny]
+      default: allow
+    models:
+      title: Models
+      type: array
+      x-wso2-policy-advanced-param: false
+      description: Model names. Matching ignores case and outer spaces.
+      minItems: 1
+      maxItems: 100
+      items:
+        type: string
+        minLength: 1
+        maxLength: 1024
+        pattern: '\S'
+    modelPatterns:
+      title: Model Patterns
+      type: array
+      x-wso2-policy-advanced-param: true
+      description: More models, as regular expressions that match the whole name. Ignores case; (?-i) makes a pattern case-sensitive.
+      maxItems: 50
+      items:
+        type: string
+        minLength: 1
+        maxLength: 512
+    onMissingModel:
+      title: On Missing Model
+      type: string
+      x-wso2-policy-advanced-param: true
+      description: What to do with a request that has no model. skip forwards bodyless, binary and form requests that have none, unchecked.
+      enum: [deny, skip]
+      default: deny
+    fallback:
+      title: Fallback
+      type: object
+      x-wso2-policy-advanced-param: true
+      additionalProperties: false
+      minProperties: 1
+      description: Sends a denied model to another model instead of rejecting it.
+      x-wso2-policy-property-order: [model, mappings]
+      properties:
+        model:
+          title: Fallback Model
+          type: string
+          description: Model sent instead of a denied model when no mapping matches.
+          minLength: 1
+          maxLength: 1024
+          pattern: '\S'
+        mappings:
+          title: Mappings
+          type: array
+          description: Fallbacks for specific models. Tried in order; the first match wins.
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            x-wso2-policy-property-order: [fromPattern, to]
+            required: [fromPattern, to]
+            properties:
+              fromPattern:
+                title: From Pattern
+                type: string
+                description: Regular expression that must match the whole denied model. Case-sensitive; (?i) ignores case.
+                minLength: 1
+                maxLength: 512
+              to:
+                title: To Model
+                type: string
+                description: Model sent instead. $1 or ${name} inserts a group from fromPattern.
+                minLength: 1
+                maxLength: 1024
+                pattern: '\S'
+    deniedStatusCode:
+      title: Denied Status Code
+      type: integer
+      x-wso2-policy-advanced-param: true
+      description: HTTP status for a denied model that has no fallback. The response body stays model_not_found.
+      minimum: 400
+      maximum: 499
+      default: 404
+
+systemParameters:
+  type: object
+  properties: {}

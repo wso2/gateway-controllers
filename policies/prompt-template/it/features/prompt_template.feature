@@ -42,7 +42,7 @@ Feature: Prompt template
 
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 200 with body:
       """
-      {"prompt":"template://translate?from=english&to=spanish&text=Hello world"}
+      {"prompt":"template://translate?from=english&to=spanish&text=Hello%20world"}
       """
     Then the response should be valid JSON
     And the JSON response field "json.prompt" should be "Translate from english to spanish: Hello world"
@@ -95,14 +95,14 @@ Feature: Prompt template
     # First template
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" until status 200 with body:
       """
-      {"prompt":"template://translate?from=english&to=french&text=Good morning"}
+      {"prompt":"template://translate?from=english&to=french&text=Good%20morning"}
       """
     Then the JSON response field "json.prompt" should be "Translate from english to french: Good morning"
 
     # Second template
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/complete" with body:
       """
-      {"prompt":"template://summarize?length=3&content=This is a long article"}
+      {"prompt":"template://summarize?length=3&content=This%20is%20a%20long%20article"}
       """
     Then the response status code should be 200
     And the JSON response field "json.prompt" should be "Summarize in 3 sentences: This is a long article"
@@ -306,9 +306,9 @@ Feature: Prompt template
 
     Examples:
       | templateName | template                                                                            | reference                                                              | expected                                                       |
-      | translate    | You are a professional translator. Translate from [[sourceLang]] to [[targetLang]]: [[text]] | template://translate?sourceLang=English&targetLang=French&text=Hello world | You are a professional translator. Translate from English to French: Hello world |
-      | review       | Review this [[language]] code for bugs: [[code]]                                   | template://review?language=Python&code=def add(a, b): return a + b     | Review this Python code for bugs: def add(a, b): return a + b  |
-      | sentiment    | Classify the sentiment of the following text: [[text]]                             | template://sentiment?text=This product is amazing!                     | Classify the sentiment of the following text: This product is amazing! |
+      | translate    | You are a professional translator. Translate from [[sourceLang]] to [[targetLang]]: [[text]] | template://translate?sourceLang=English&targetLang=French&text=Hello%20world | You are a professional translator. Translate from English to French: Hello world |
+      | review       | Review this [[language]] code for bugs: [[code]]                                   | template://review?language=Python&code=def%20add(a,%20b):%20return%20a%20%2B%20b | Review this Python code for bugs: def add(a, b): return a + b  |
+      | sentiment    | Classify the sentiment of the following text: [[text]]                             | template://sentiment?text=This%20product%20is%20amazing!              | Classify the sentiment of the following text: This product is amazing! |
 
   # The response must match the expected error response recorded from the policy before a
   # change (resources/expected-error-responses), so a change a client could observe fails.
