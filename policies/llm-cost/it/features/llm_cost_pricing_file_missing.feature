@@ -52,12 +52,15 @@ Feature: LLM cost with a bad pricing file (missing)
       """
       {"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}],"x_testbench_reply":{"body":{"id":"chatcmpl-lc","object":"chat.completion","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Hi there"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}}}
       """
-    Then the response body should be:
+    # The engine answers 500 itself until it has tried to build the route's policy chain, so
+    # wait for its log of the failure before checking a fresh response.
+    Then the "gateway-runtime" service logs should contain "failed to load pricing file"
+    When I send a "POST" request to "${CTX:providerContext}/scripted/openai/v1/chat/completions" with body:
       """
-      {"error":"Internal Server Error"}
+      {"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}],"x_testbench_reply":{"body":{"id":"chatcmpl-lc","object":"chat.completion","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Hi there"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}}}
       """
+    Then the response should match the expected error response "llm-cost-policy-chain-failed"
     And the response header "X-Testbench-Scripted" should not exist
-    And the "gateway-runtime" service logs should contain "failed to load pricing file"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful

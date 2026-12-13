@@ -1,0 +1,20 @@
+{
+  "body": {
+    "error": {
+      "code": "900800",
+      "message": "Message throttled out",
+      "param": null,
+      "type": "rate_limit_error"
+    }
+  },
+  "headers": {
+    "content-type": "application/json",
+    "ratelimit": "\"total_tokens\";r=0;t=\u003cseconds\u003e",
+    "ratelimit-policy": "\"total_tokens\";q=75;w=3600",
+    "x-ratelimit-limit": "75",
+    "x-ratelimit-quota": "total_tokens",
+    "x-ratelimit-remaining": "0",
+    "x-ratelimit-reset": "\u003cpresent\u003e"
+  },
+  "status": 429
+}

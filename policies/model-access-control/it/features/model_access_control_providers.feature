@@ -92,7 +92,7 @@ Feature: Model access control on Gemini and Anthropic providers
       """
       {"contents":[]}
       """
-    Then the response should match the expected error response "model-access-control-invalid-model"
+    Then the response should match the expected error response "model-access-control-invalid-model-uri"
 
     # Proxy A: a model outside its list is denied before the provider; a model the proxy allows
     # but the provider does not reaches the provider's own check, which sends the fallback.
@@ -119,7 +119,7 @@ Feature: Model access control on Gemini and Anthropic providers
     # Proxy B, the policy before the transformer: 500, and nothing reaches the provider.
     # The wait also needs the policy's own text: until the policy engine holds the new route's policy
     # chain it answers 500 {"error":"Internal Server Error"} itself, which ends a wait on the status alone.
-    When I send a "POST" request to "${CTX:proxyBContext}/chat/completions" until status 500 and the response body contains "configuration_error" with body:
+    When I send a "POST" request to "${CTX:proxyBContext}/chat/completions" until status 500 and the response body contains "The request could not be processed." with body:
       """
       {"model":"gemini-2.5-flash","messages":[{"role":"user","content":"wrong-order"}]}
       """

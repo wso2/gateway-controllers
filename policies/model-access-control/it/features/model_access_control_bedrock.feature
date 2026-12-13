@@ -348,7 +348,7 @@ Feature: Model access control after openai-to-bedrock-transformer
 
     # The wait also needs the policy's own text: until the policy engine holds the new route's policy
     # chain it answers 500 {"error":"Internal Server Error"} itself, which ends a wait on the status alone.
-    When I send a "POST" request to "${CTX:proxyAContext}/chat/completions" until status 500 and the response body contains "configuration_error" with body:
+    When I send a "POST" request to "${CTX:proxyAContext}/chat/completions" until status 500 and the response body contains "The request could not be processed." with body:
       """
       {"model":"amazon.nova-lite-v1:0","messages":[{"role":"user","content":"order-a-listed"}]}
       """
@@ -358,7 +358,7 @@ Feature: Model access control after openai-to-bedrock-transformer
       {"model":"anthropic.claude-v2","messages":[{"role":"user","content":"order-a-denied"}]}
       """
     Then the response should match the expected error response "model-access-control-configuration-error"
-    When I send a "POST" request to "${CTX:proxyBContext}/chat/completions" until status 500 and the response body contains "configuration_error" with body:
+    When I send a "POST" request to "${CTX:proxyBContext}/chat/completions" until status 500 and the response body contains "The request could not be processed." with body:
       """
       {"model":"anthropic.claude-v2","messages":[{"role":"user","content":"order-b-denied"}]}
       """
@@ -411,7 +411,7 @@ Feature: Model access control after openai-to-bedrock-transformer
       """
     # The proxy's transformer wraps the provider's error in its own error format.
     Then the response status code should be 404
-    And the response body should contain "model_not_found"
+    And the response should match the expected error response "model-access-control-bedrock-proxy-denied-by-provider"
     When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:providerName}/model/amazon.nova-lite-v1:0/converse"
     Then the response status code should be 204
     # Denied by the proxy: its fallback, which the provider allows.
