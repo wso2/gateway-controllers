@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @aws-bedrock-guardrail
 Feature: AWS Bedrock guardrail policy streamed responses
@@ -274,6 +272,45 @@ Feature: AWS Bedrock guardrail policy streamed responses
       | whole response                | 1000     | Please simulate an error. | GUARDRAIL_INTERVENED | {"messages":[{"role":"user","content":"What is the capital of France?"}],"x_testbench_reply":{"events":[{"choices":[{"index":0,"delta":{"content":"Please simulate an error."}}]},"data: [DONE]"],"eventDelayMs":200}}                                                                                                                                                                                                                                                                                                                                                          |
       | after a part that passed      | 0        | Write to {EMAIL}.         | jane@example.com     | {"messages":[{"role":"user","content":"What is the capital of France?"}],"x_testbench_reply":{"events":[{"choices":[{"index":0,"delta":{"content":"Write to jane@example.com. "}}]},{"choices":[{"index":0,"delta":{"content":"${CTX:words}"}}]},{"choices":[{"index":0,"delta":{"content":"Please simulate an error."}}]},"data: [DONE]"],"eventDelayMs":200}}                                                                                                                                                                                                                 |
       | in the first of several parts | 100      | Write to {EMAIL}.         | jane@example.com     | {"messages":[{"role":"user","content":"What is the capital of France?"}],"x_testbench_reply":{"events":[{"choices":[{"index":0,"delta":{"content":"Please simulate an error in this long first sentence now. "}}]},{"choices":[{"index":0,"delta":{"content":" The second sentence of this answer is also harmless here."}}]},{"choices":[{"index":0,"delta":{"content":" Write to jane@example.com."}}]},{"choices":[{"index":0,"delta":{}}],"system_fingerprint":"${CTX:padding}"},{"choices":[{"index":0,"delta":{"content":" Bye."}}]},"data: [DONE]"],"eventDelayMs":200}} |
+
+  # With response.restorePII false the client's value is never put back into the streamed text.
+  # When the guardrail call fails and passthroughOnError releases the text unassessed, the client
+  # still gets the value's type, never the value or its placeholder.
+  Scenario Outline: restorePII false with passthroughOnError and AWS Bedrock Guardrails failing on a streamed response (<case>)
+    Given I generate a unique value from "bedrock-stream-no-restore-pt" and store it as "apiName"
+    And I generate a unique API version from "bedrock-stream-no-restore-pt" and store it as "apiVersion"
+    And I generate a unique API context from "/bedrock-stream-no-restore-pt" and store it as "apiContext"
+    And I generate a value of 2 KiB of "word " and store it as "words"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3008/scripted |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"request":{"jsonPath":"$.messages[-1].content"},"response":{"enabled":true,"restorePII":false,"passthroughOnError":true,"streamingTextUnitChars":<textUnit>}}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
+      """
+      <body>
+      """
+    Then the response header "Content-Type" should contain "text/event-stream"
+    And the response body should contain "You said {EMAIL}."
+    And the response body should contain "Please simulate an error"
+    And the response body should not contain "stream-no-restore@example.com"
+    And the response body should not contain "EMAIL_0000"
+    And the response body should contain "data: [DONE]"
+    And the response body should not contain "GUARDRAIL_INTERVENED"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
+
+    Examples:
+      | case                     | textUnit | body |
+      | whole response           | 1000     | {"messages":[{"role":"user","content":"My email is stream-no-restore@example.com"}],"x_testbench_reply":{"events":[{"choices":[{"index":0,"delta":{"content":"You said EMAIL_0000. "}}]},{"choices":[{"index":0,"delta":{"content":"Please simulate an error."}}]},"data: [DONE]"],"eventDelayMs":200}} |
+      | after a part that passed | 0        | {"messages":[{"role":"user","content":"My email is stream-no-restore@example.com"}],"x_testbench_reply":{"events":[{"choices":[{"index":0,"delta":{"content":"Hello there. ${CTX:words}"}}]},{"choices":[{"index":0,"delta":{"content":"You said EMAIL_0000. "}}]},{"choices":[{"index":0,"delta":{"content":"Please simulate an error."}}]},"data: [DONE]"],"eventDelayMs":200}} |
 
   # streamingTextUnitChars is 0, so the text is validated when the stream ends unless the withheld
   # events grow past the limit first. Three 100 KiB padding events take them past it before the

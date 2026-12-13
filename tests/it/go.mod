@@ -5,8 +5,9 @@ go 1.26.11
 require (
 	github.com/a2aproject/a2a-go/v2 v2.6.0
 	github.com/cucumber/godog v0.16.0
+	github.com/modelcontextprotocol/go-sdk v1.7.0
 	github.com/stretchr/testify v1.12.1
-	github.com/wso2/api-platform/tests/framework v0.4.8
+	github.com/wso2/api-platform/tests/framework v0.4.9
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -101,7 +102,6 @@ require (
 	github.com/moby/sys/user v0.4.1 // indirect
 	github.com/moby/sys/userns v0.2.0 // indirect
 	github.com/moby/term v0.5.2 // indirect
-	github.com/modelcontextprotocol/go-sdk v1.7.0 // indirect
 	github.com/morikuni/aec v1.1.0 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect

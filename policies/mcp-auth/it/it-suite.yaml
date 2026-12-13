@@ -93,6 +93,11 @@ blocks:
         tags: "gateway-version<1.2.0"
         features:
           - features/mcp_auth_unknown_parameter.feature
+      # A real MCP SDK client chooses its own handshake; the proxy declares 2025-11-25 and the
+      # upstream path is version-neutral, so no version tag.
+      - name: mcp-auth-sdk-client
+        features:
+          - features/mcp_auth_sdk_client.feature
 
   - name: mcp-auth-gateway-host
     parallel: 1

@@ -58,7 +58,7 @@ Feature: Token-based rate limiting with built-in provider templates
       {"model":"claude-3-5-haiku-20241022","messages":[{"role":"user","content":"Hi"}],"max_tokens":100}
       """
     Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
+    And the response should match the expected error response "token-based-ratelimit-provider-quota-exceeded"
 
     When I send a "POST" request to "${CTX:providerContext}/anthropic/v1/messages-web-search" with body:
       """

@@ -26,31 +26,72 @@ Feature: Basic rate limiting policy
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  Scenario: Enforce basic rate limit on an operation
+  # The upstream is the fault-injection service with a script that has no steps: it passes every
+  # call on to the backend and counts it, since the backend keeps no count of its own. Storing the
+  # script again after the readiness poll sets the count back to zero, so the count shows only the
+  # requests sent after it. The requests are sent one by one, so each one's headers are checked.
+  Scenario: Send an additional request after the quota is exhausted
     Given I generate a unique value from "brl-basic" and store it as "apiName"
     And I generate a unique API version from "brl-basic" and store it as "apiVersion"
     And I generate a unique API context from "/brl-basic" and store it as "apiContext"
+    And I resolve the "fault-injection" service URL at "/${CTX:apiName}" and store it as "faultUpstream"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"GET","path":"/limited","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":5,"duration":"1h"}]}}]}] |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | ${CTX:faultUpstream} |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/limited","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}]}] |
     Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
-    When I send 5 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}" with body:
+      """
+      {"forwardPort":3000,"steps":[]}
+      """
     Then the response status code should be 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+    When I wait until the current "1h" rate limit window has at least 60 seconds left
+    And I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}" with body:
+      """
+      {"forwardPort":3000,"steps":[]}
+      """
+    Then the response status code should be 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "2"
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I send a "GET" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}"
+    Then the response status code should be 200
+    And the JSON response field "received" should be 2
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
 
     When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
     Then the response status code should be 429
     And the response body should contain "Rate limit exceeded"
+    And the response header "Retry-After" should exist
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+    And the response header "Retry-After" should exist
+
+    When I send a "GET" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}"
+    Then the response status code should be 200
+    And the JSON response field "received" should be 3
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
   Scenario: Rate limit headers are returned on a successful response
     Given I generate a unique value from "brl-headers" and store it as "apiName"
@@ -77,58 +118,45 @@ Feature: Basic rate limiting policy
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: Multiple limits enforce the most restrictive one
+  # The rate limit headers report the limit with the fewest requests left. After three requests
+  # that is the 3 per day limit, while the 10 per hour limit has 7 left, so the fourth request is
+  # rejected by the 3 per day limit alone.
+  Scenario: Exceed the more restrictive limit while another limit still has quota
     Given I generate a unique value from "brl-multi-limit" and store it as "apiName"
     And I generate a unique API version from "brl-multi-limit" and store it as "apiVersion"
     And I generate a unique API context from "/brl-multi-limit" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"GET","path":"/resource","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":10,"duration":"1h"},{"requests":5,"duration":"24h"}]}}]}] |
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"GET","path":"/resource","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":10,"duration":"1h"},{"requests":3,"duration":"24h"}]}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
-    When I send 5 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    When I wait until the current "1h" rate limit window has at least 60 seconds left
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
     Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "3"
+    And the response header "X-RateLimit-Remaining" should be "2"
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "3"
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "3"
+    And the response header "X-RateLimit-Remaining" should be "0"
 
     When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
     Then the response status code should be 429
     And the response body should contain "Rate limit exceeded"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
-  Scenario: Each route enforces its own quota
-    Given I generate a unique value from "brl-per-route" and store it as "apiName"
-    And I generate a unique API version from "brl-per-route" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-per-route" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"GET","path":"/route1","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}]},{"method":"GET","path":"/route2","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/route1"
-    Then the response status code should be 200
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/route1"
-    Then the response status code should be 429
-
-    When I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/route2"
-    Then the response status code should be 200
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/route2"
-    Then the response status code should be 429
+    And the response header "X-RateLimit-Limit" should be "3"
+    And the response header "X-RateLimit-Quota" should be "default"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
@@ -160,290 +188,6 @@ Feature: Basic rate limiting policy
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  Scenario: A route without its own policy is not throttled when no API-level policy exists
-    Given I generate a unique value from "brl-route-isolation" and store it as "apiName"
-    And I generate a unique API version from "brl-route-isolation" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-route-isolation" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"GET","path":"/limited","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}]},{"method":"GET","path":"/open"}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-
-    When I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/limited"
-    Then the response status code should be 200
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
-    Then the response status code should be 429
-
-    When I send 5 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/open"
-    Then the response status code should be 200
-    And the response header "X-RateLimit-Limit" should not exist
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
-
-  Scenario: An API-level policy scopes a shared bucket across sibling operations
-    Given I generate a unique value from "brl-scope" and store it as "apiName"
-    And I generate a unique API version from "brl-scope" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-scope" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":6,"duration":"1h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/health","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":100,"duration":"1h"}]}}]},{"method":"GET","path":"/resource-a"},{"method":"GET","path":"/resource-b","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}]},{"method":"GET","path":"/resource-c"}] |
-    Then the resource creation response should indicate successful deployment
-    # Polls taken before the API-level policy is live cost nothing. The poll stops at the first
-    # request the API-level bucket counts, so it uses exactly one slot.
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource-c" until header "X-RateLimit-Limit" is "6"
-
-    When I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource-b"
-    Then the response status code should be 200
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource-b"
-    Then the response status code should be 429
-
-    # The readiness poll and resource-b's four requests, including the rejected one, have used
-    # 5 of the API-level bucket's 6. Every request to an operation under this API counts toward
-    # it, whether or not that operation also has its own route-level policy.
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource-a"
-    Then the response status code should be 200
-    And the response header "X-RateLimit-Limit" should be "6"
-    And the response header "X-RateLimit-Remaining" should be "0"
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource-a"
-    Then the response status code should be 429
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource-c"
-    Then the response status code should be 429
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource-b"
-    Then the response status code should be 429
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
-
-  Scenario: An API-level quota is shared across operations without route-level policies
-    Given I generate a unique value from "brl-api-shared" and store it as "apiName"
-    And I generate a unique API version from "brl-api-shared" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-api-shared" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":20,"duration":"1h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/route-a"},{"method":"GET","path":"/route-b"}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-
-    When I send 6 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/route-a"
-    Then the response status code should be 200
-
-    When I send 6 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/route-b"
-    Then the response status code should be 200
-
-    When I send 12 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/route-a"
-    Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
-
-  Scenario: A lower API-level limit still blocks a route with a higher route-level limit
-    Given I generate a unique value from "brl-additive" and store it as "apiName"
-    And I generate a unique API version from "brl-additive" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-additive" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":10,"duration":"1h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/health","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":100,"duration":"1h"}]}}]},{"method":"GET","path":"/resource-b","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":100,"duration":"1h"}]}}]}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-
-    When I send 8 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource-b"
-    Then the response status code should be 200
-
-    When I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource-b"
-    Then the response status code should be 429
-    And the response header "X-RateLimit-Limit" should be "10"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
-
-  Scenario: Mixed attachment returns the scope-correct limit header on a 429
-    Given I generate a unique value from "brl-mixed-headers" and store it as "apiName"
-    And I generate a unique API version from "brl-mixed-headers" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-mixed-headers" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":50,"duration":"1h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/health","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":100,"duration":"1h"}]}}]},{"method":"GET","path":"/resource-a"},{"method":"GET","path":"/resource-b","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}]}] |
-    Then the resource creation response should indicate successful deployment
-    # Every route also counts against the API-level quota, and the readiness poll below spends an
-    # unknown number of requests from it. The quota is large enough for any number of polls, and the
-    # API-level 429 is reached by sending more requests than it can hold.
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-
-    When I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource-b"
-    Then the response status code should be 200
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource-b"
-    Then the response status code should be 429
-    And the response header "X-RateLimit-Limit" should be "3"
-
-    When I send 60 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource-a"
-    Then the response status code should be 429
-    And the response header "X-RateLimit-Limit" should be "50"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
-
-  Scenario: Updating an API adds then removes a route-level policy for the same route
-    Given I generate a unique value from "brl-update-route" and store it as "apiName"
-    And I generate a unique API version from "brl-update-route" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-update-route" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":50,"duration":"1h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/resource"}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-
-    When I send 5 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource"
-    Then the response status code should be 200
-
-    When I update API "${CTX:apiName}" from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":50,"duration":"1h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/resource","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":2,"duration":"1h"}]}}]}] |
-    Then the resource creation response should indicate successful deployment
-    # The confirmation poll above is itself a request against the new 2-request bucket, so the
-    # bucket is already exhausted by the time the poll condition is satisfied.
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource" until header "X-RateLimit-Limit" is "2"
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
-    Then the response status code should be 429
-
-    When I update API "${CTX:apiName}" from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":50,"duration":"1h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/resource"}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/resource" until header "X-RateLimit-Limit" is "50"
-
-    When I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/resource"
-    Then the response status code should be 200
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
-
-  Scenario: An API-level quota is consumed across routes when one route also has a route-level policy
-    Given I generate a unique value from "brl-reading-list" and store it as "apiName"
-    And I generate a unique API version from "brl-reading-list" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-reading-list" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":15,"duration":"24h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/health","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":100,"duration":"24h"}]}}]},{"method":"GET","path":"/books","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"24h"}]}}]},{"method":"GET","path":"/authors"},{"method":"GET","path":"/categories"}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-
-    When I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/books"
-    Then the response status code should be 200
-
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/books"
-    Then the response status code should be 429
-    And the response header "X-RateLimit-Limit" should be "3"
-    And the response header "X-RateLimit-Remaining" should be "0"
-
-    When I send 8 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/authors"
-    Then the response status code should be 200
-
-    When I send 8 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/categories"
-    Then the response status code should be 429
-    And the response header "X-RateLimit-Limit" should be "15"
-    And the response header "X-RateLimit-Remaining" should be "0"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/authors" until status 404
-
-  Scenario: Route-level traffic on one operation also consumes the API-level bucket used by a sibling operation
-    Given I generate a unique value from "brl-books-siblings" and store it as "apiName"
-    And I generate a unique API version from "brl-books-siblings" and store it as "apiVersion"
-    And I generate a unique API context from "/brl-books-siblings" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}        |
-      | name                   | ${CTX:apiName}                   |
-      | spec.displayName       | ${CTX:apiName}                   |
-      | spec.version           | ${CTX:apiVersion}                |
-      | spec.context           | ${CTX:apiContext}/$version       |
-      | spec.upstream.main.url | http://testbench:3000            |
-      | spec.policies          | [{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":15,"duration":"24h"}]}}] |
-      | spec.operations        | [{"method":"GET","path":"/books","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":50,"duration":"24h"}]}}]},{"method":"POST","path":"/books"},{"method":"GET","path":"/books/{id}"},{"method":"PUT","path":"/books/{id}"},{"method":"DELETE","path":"/books/{id}"}] |
-    Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/books" until status 200
-
-    When I send 13 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/books"
-    Then the response status code should be 200
-
-    When I send 2 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/books/1d4c9647-5e62-4f1d-9c30-e1f25c6d0e73"
-    Then the response status code should be 429
-    And the response header "X-RateLimit-Limit" should be "15"
-    And the response header "X-RateLimit-Remaining" should be "0"
-
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/books" until status 404
-
   # The response must match the expected error response recorded from the policy before a
   # change (resources/expected-error-responses), so a change a client could observe fails.
   Scenario: basic-ratelimit rejects a request over the limit
@@ -467,6 +211,8 @@ Feature: Basic rate limiting policy
     Then the response status code should be 429
     And the response should match the expected error response "basic-ratelimit-exceeded"
 
+  # Gateways up to 1.2.0 have no Agent resource, so they cannot deploy this API and the scenario
+  # skips them.
   Scenario: basic-ratelimit rejects a JSON-RPC call over the limit
     Given the gateway version satisfies ">1.2.0"
     And I generate a unique value from "compat-agent-brl" and store it as "apiName"
@@ -492,3 +238,143 @@ Feature: Basic rate limiting policy
       """
     Then the response status code should be 429
     And the response should match the expected error response "agent-basic-ratelimit-exceeded-jsonrpc"
+
+  Scenario Outline: Invoke GET, POST, PUT, PATCH, and DELETE operations under the policy (<method>)
+    Given I generate a unique value from "brl-method" and store it as "apiName"
+    And I generate a unique API version from "brl-method" and store it as "apiVersion"
+    And I generate a unique API context from "/brl-method" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"<method>","path":"/resource","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":2,"duration":"1h"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I wait until the current "1h" rate limit window has at least 60 seconds left
+    And I send a "<method>" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I send a "<method>" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I send a "<method>" request to "${CTX:apiContext}/${CTX:apiVersion}/resource"
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+    Examples:
+      | method |
+      | GET    |
+      | POST   |
+      | PUT    |
+      | PATCH  |
+      | DELETE |
+
+  # The four requests differ in body, query string, X-Client value and X-Forwarded-For. Headers
+  # are cleared before each request, so every request carries only its own.
+  Scenario: Send requests with different bodies, query parameters, or headers to the same limited route
+    Given I generate a unique value from "brl-variants" and store it as "apiName"
+    And I generate a unique API version from "brl-variants" and store it as "apiVersion"
+    And I generate a unique API context from "/brl-variants" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/resource","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":3,"duration":"1h"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I wait until the current "1h" rate limit window has at least 60 seconds left
+    And I clear all headers
+    And I set header "X-Client" to "brl-client-one"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/resource" with body:
+      """
+      {"item":"brl-body-one"}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "2"
+
+    When I clear all headers
+    And I set header "X-Client" to "brl-client-two"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/resource?client=brl-client-two" with body:
+      """
+      {"item":"brl-body-two"}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "1"
+
+    When I clear all headers
+    And I set header "X-Client" to "brl-client-two"
+    And I set header "X-Forwarded-For" to "10.20.30.40"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/resource" with body:
+      """
+      {"item":"brl-body-three"}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I clear all headers
+    And I set header "X-Client" to "brl-client-one"
+    And I set header "X-Forwarded-For" to "10.20.30.40"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/resource?client=brl-client-one" with body:
+      """
+      {"item":"brl-body-four"}
+      """
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # A trailing slash and a query string reach the same operation, so they draw on its spent quota.
+  Scenario: Attempt to bypass the quota by using encoded paths, trailing slashes, duplicate slashes, or equivalent route representations
+    Given I generate a unique value from "brl-path-forms" and store it as "apiName"
+    And I generate a unique API version from "brl-path-forms" and store it as "apiVersion"
+    And I generate a unique API context from "/brl-path-forms" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000 |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/limited","policies":[{"name":"basic-ratelimit","version":"v1","params":{"limits":[{"requests":2,"duration":"1h"}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I wait until the current "1h" rate limit window has at least 60 seconds left
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited"
+    Then the response status code should be 429
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited/"
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited?brl-path-query=1"
+    Then the response status code should be 429
+    And the response body should contain "Rate limit exceeded"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404

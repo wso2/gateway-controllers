@@ -63,6 +63,11 @@ blocks:
       - name: mcp-ratelimit-validation
         features:
           - features/mcp_ratelimit_validation.feature
+      # A real MCP SDK client chooses its own handshake; the proxy declares 2025-11-25 and the
+      # upstream path is version-neutral, so no version tag.
+      - name: mcp-ratelimit-sdk-client
+        features:
+          - features/mcp_ratelimit_sdk_client.feature
 
   # The rate-limit headers, the algorithm and the Redis connection are mcp-ratelimit's system
   # parameters, read from the gateway's configuration, so each setting below needs a gateway of its
