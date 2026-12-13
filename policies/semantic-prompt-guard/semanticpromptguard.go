@@ -54,7 +54,6 @@ const (
 	GuardrailErrorCode              = 422
 	defaultAllowSimilarityThreshold = 0.65 // Similarity threshold (0-1), higher = stricter matching
 	defaultDenySimilarityThreshold  = 0.65 // Similarity threshold (0-1), higher = stricter blocking
-	defaultTimeoutSeconds           = 5    // Timeout for each embedding request, in seconds (the SDK's unit)
 	defaultRequestJSONPath          = "$.messages[-1].content"
 )
 
@@ -171,13 +170,13 @@ func parseEmbeddingConfig(params map[string]interface{}, p *SemanticPromptGuardP
 		}
 	}
 
+	// TimeOut is left unset: the SDK's 30 s default answers before Envoy's 60 s ext_proc limit.
 	p.embeddingConfig = embeddingproviders.EmbeddingProviderConfig{
 		EmbeddingProvider:  strings.ToUpper(provider),
 		EmbeddingEndpoint:  embeddingEndpoint,
 		APIKey:             apiKey,
 		AuthHeaderName:     authHeaderName,
 		EmbeddingModel:     embeddingModel, // Empty string is allowed for AZURE_OPENAI (deployment name is in endpoint)
-		TimeOut:            strconv.Itoa(defaultTimeoutSeconds),
 		AuthenticationType: auth.typ,
 		ClientID:           auth.clientID,
 		TokenScope:         auth.tokenScope,

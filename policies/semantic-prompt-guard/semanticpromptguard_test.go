@@ -943,16 +943,12 @@ func TestGetPolicyFailsWhenTheContainerAppIdentityIsUnavailable(t *testing.T) {
 	}
 }
 
-func TestGetPolicyGivesUpOnASlowEmbeddingProvider(t *testing.T) {
+func TestGetPolicyWaitsForASlowEmbeddingProvider(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Reading the body lets the server see the client hang up, so Close doesn't wait 7 s.
 		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case <-time.After(7 * time.Second):
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1,0.2,0.3]}]}`))
-		case <-r.Context().Done():
-		}
+		time.Sleep(6 * time.Second)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1,0.2,0.3]}]}`))
 	}))
 	defer srv.Close()
 
@@ -964,12 +960,7 @@ func TestGetPolicyGivesUpOnASlowEmbeddingProvider(t *testing.T) {
 		"apiKey":            "k",
 		"deniedPhrases":     []interface{}{"hack the system"},
 	})
-	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatalf("expected the build to fail on a provider slower than the timeout, but it built after %s", elapsed)
+	if err != nil {
+		t.Fatalf("expected the build to wait for a provider that answers in 6 s, got %v after %s", err, time.Since(start))
 	}
-	if elapsed > 6*time.Second {
-		t.Fatalf("expected the embedding request to stop after about 5 s, took %s: %v", elapsed, err)
-	}
-	t.Logf("build failed after %s: %v", elapsed, err)
 }
