@@ -83,16 +83,19 @@ func TestForwardableJWTParams(t *testing.T) {
 	}
 }
 
-// Issuer-less key managers are skipped for the PRM authorization_servers list.
-func TestParseKeyManagersSkipsIssuerless(t *testing.T) {
-	issuers, kms, err := parseKeyManagers([]any{
-		map[string]any{"name": "a", "issuer": "https://a"},
-		map[string]any{"name": "b"},
-	})
-	if err != nil || len(issuers) != 1 || issuers[0] != "https://a" || len(kms) != 1 {
+// mcp-auth requires an issuer on every key manager, as it always has. A key manager without
+// one is a catch-all in jwt-auth (it accepts any iss), which must not apply to MCP routes.
+func TestParseKeyManagersRequiresIssuer(t *testing.T) {
+	issuers, kms, err := parseKeyManagers([]any{map[string]any{"name": "a", "issuer": "https://a"}})
+	if err != nil || len(issuers) != 1 || issuers[0] != "https://a" || kms["a"] != "https://a" {
 		t.Fatalf("%v %v %v", issuers, kms, err)
 	}
-	if _, _, err := parseKeyManagers([]any{map[string]any{"issuer": "https://a"}}); err == nil {
-		t.Fatal("a nameless key manager is still an error")
+	for name, km := range map[string]map[string]any{
+		"no issuer": {"name": "b"},
+		"no name":   {"issuer": "https://a"},
+	} {
+		if _, _, err := parseKeyManagers([]any{map[string]any{"name": "a", "issuer": "https://a"}, km}); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
 	}
 }

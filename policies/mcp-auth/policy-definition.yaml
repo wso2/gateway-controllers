@@ -275,17 +275,14 @@ systemParameters:
       items:
         type: object
         additionalProperties: false
-        required: ["name"]
+        required: ["name", "issuer"]
         properties:
           name:
             type: string
             description: Unique name for this key manager/provider (used in `user.issuers`).
           issuer:
             type: string
-            description: >-
-              Optional issuer (iss) value associated with keys from this provider. A key manager
-              without an issuer is used to verify tokens but is not advertised in the protected
-              resource metadata's authorization_servers list.
+            description: Issuer (iss) value associated with keys from this provider.
           scopeClaim:
             type: string
             description: >-

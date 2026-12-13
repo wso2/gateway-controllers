@@ -163,6 +163,33 @@ func TestCallerOverlapRefused(t *testing.T) {
 	}
 }
 
+// An empty caller table defines no rules, like no table, so two key managers that differ only
+// in that are not refused. Real rules against no rules still are.
+func TestCallerEmptyTableIsNoRules(t *testing.T) {
+	empty := map[string]interface{}{}
+	for name, tc := range map[string]struct {
+		second  map[string]interface{}
+		refused bool
+	}{
+		"omitted vs omitted": {map[string]interface{}{"name": "b", "issuer": "https://i"}, false},
+		"omitted vs {}":      {map[string]interface{}{"name": "b", "issuer": "https://i", "caller": empty}, false},
+		"omitted vs rules":   {map[string]interface{}{"name": "b", "issuer": "https://i", "caller": auth0Caller}, true},
+	} {
+		set := compileCallerSet([]interface{}{map[string]interface{}{"name": "a", "issuer": "https://i"}, tc.second})
+		if set["a"].refused != tc.refused || set["b"].refused != tc.refused {
+			t.Errorf("%s: refused a=%v b=%v, want %v", name, set["a"].refused, set["b"].refused, tc.refused)
+		}
+	}
+	// Two copies of one name: an empty table is not "caller rules" either.
+	dup := compileCallerSet([]interface{}{
+		map[string]interface{}{"name": "a", "issuer": "https://i"},
+		map[string]interface{}{"name": "a", "issuer": "https://i", "caller": empty},
+	})
+	if dup["a"].refused {
+		t.Error("duplicate name with an empty caller table was refused")
+	}
+}
+
 // A failed audience check leaves no caller behind (step 7 runs only after every check).
 func TestCallerNotSetOnFailure(t *testing.T) {
 	resetJWTAuthSingletonCache(t)

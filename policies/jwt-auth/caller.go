@@ -92,6 +92,11 @@ func compileCallerSet(keyManagersRaw interface{}) compiledCallerSet {
 			continue
 		}
 		raw, present := kmMap["caller"]
+		// An empty table defines no rules, the same as no table: treat it as absent, so the
+		// D18 comparison below doesn't see "no rules" and "{}" as different rules.
+		if m, ok := raw.(map[string]interface{}); ok && len(m) == 0 {
+			raw = nil
+		}
 		occurrences[name]++
 		if present && raw != nil {
 			withCaller[name]++

@@ -384,14 +384,9 @@ func parseKeyManagers(keyManagersRaw any) ([]string, map[string]string, error) {
 		}
 
 		name := strings.TrimSpace(getString(kmMap["name"]))
-		if name == "" {
-			return nil, nil, fmt.Errorf("invalid policy configuration: each keyManager requires a non-empty name")
-		}
 		issuer := strings.TrimSpace(getString(kmMap["issuer"]))
-		if issuer == "" {
-			// Issuer is optional (jwt-auth verifies such tokens), but a key manager without
-			// one cannot be advertised as an authorization server in the PRM.
-			continue
+		if name == "" || issuer == "" {
+			return nil, nil, fmt.Errorf("invalid policy configuration: each keyManager requires non-empty name and issuer")
 		}
 
 		issuers = append(issuers, issuer)
