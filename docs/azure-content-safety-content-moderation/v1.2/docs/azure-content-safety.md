@@ -205,7 +205,7 @@ that uses the policy, so a typo is found at the first deployment.
 
 ##### Gateway versions
 
-v1.2 needs Go 1.26.10 or later to build. The latest gateway's builder has it. A 1.2.0 gateway's
+v1.2 needs Go 1.26.11 or later to build. The latest gateway's builder has it. A 1.2.0 gateway's
 builder downloads a newer Go during the build, so the build machine needs internet access. A 1.1.0 gateway's
 builder can't build v1.2: pin the policy to `@v1.1.0` in `build.yaml` before rebuilding, because
 `@v1` would pick v1.2.
@@ -263,7 +263,9 @@ The guardrail supports JSONPath expressions to extract and validate specific fie
 - `$.messages[-1].content` - Extracts content from the last message in a messages array
 - `$.choices[0].message.content` - Extracts assistant response content
 
-If `jsonPath` is empty or not specified, the entire payload is treated as a string and validated.
+If `jsonPath` is not specified, the default applies: `$.messages[-1].content` for requests and
+`$.choices[0].message.content` for responses. If it is empty, the entire payload is treated as a
+string and validated.
 
 **Note:**
 
@@ -360,28 +362,31 @@ curl -X POST http://localhost:8080/openai/chat/completions \
 
 **Error Response:**
 
-When validation fails, the guardrail returns an `HTTP 422` status code with the following structure:
+When validation fails, the guardrail returns an `HTTP 422` status code. On gateway 1.2.0, and on
+REST APIs, the body has the following structure:
 
 ```json
 {
   "type": "AZURE_CONTENT_SAFETY_CONTENT_MODERATION",
   "message": {
     "action": "GUARDRAIL_INTERVENED",
-    "interveningGuardrail": "azure-content-safety-content-moderation",
+    "interveningGuardrail": "AzureContentSafetyContentModeration",
     "actionReason": "Violation of Azure content safety content moderation detected.",
     "direction": "REQUEST"
   }
 }
 ```
 
-If `showAssessment` is enabled, additional details are included:
+If `showAssessment` is enabled, additional details are included. `categories` lists every category
+that was checked, each marked `FAIL`; compare each severity with its threshold to see which one
+blocked the content:
 
 ```json
 {
   "type": "AZURE_CONTENT_SAFETY_CONTENT_MODERATION",
   "message": {
     "action": "GUARDRAIL_INTERVENED",
-    "interveningGuardrail": "azure-content-safety-content-moderation",
+    "interveningGuardrail": "AzureContentSafetyContentModeration",
     "actionReason": "Violation of Azure content safety content moderation detected.",
     "direction": "REQUEST",
     "assessments": {
@@ -390,6 +395,16 @@ If `showAssessment` is enabled, additional details are included:
         {
           "category": "Hate",
           "severity": 4,
+          "result": "FAIL"
+        },
+        {
+          "category": "Sexual",
+          "severity": 0,
+          "result": "FAIL"
+        },
+        {
+          "category": "SelfHarm",
+          "severity": 0,
           "result": "FAIL"
         },
         {
@@ -402,6 +417,31 @@ If `showAssessment` is enabled, additional details are included:
   }
 }
 ```
+
+On LLM provider and LLM proxy routes, the latest gateway returns the error in the OpenAI format
+instead. `error.code` is the fault code from [Fault reporting](#fault-reporting), for example
+`906001` when the `Hate` severity reaches its threshold, and `error.guardrail` names the guardrail
+`azure-content-safety-content-moderation`:
+
+```json
+{
+  "error": {
+    "message": "Content moderation guardrail intervened",
+    "type": "invalid_request_error",
+    "param": null,
+    "code": "906001",
+    "guardrail": {
+      "interveningGuardrail": "azure-content-safety-content-moderation",
+      "action": "GUARDRAIL_INTERVENED",
+      "actionReason": "Violation of Azure content safety content moderation detected.",
+      "direction": "REQUEST"
+    }
+  }
+}
+```
+
+With `showAssessment` enabled, `error.guardrail.assessments.assessments` holds the same
+`inspectedContent` and `categories`.
 
 
 ### Example 2: Strict Moderation with All Categories
@@ -478,7 +518,7 @@ operationPolicies:
 
 #### Request Phase
 
-1. **Content Extraction**: Extracts content from the request body using `jsonPath` (if configured) or uses the entire payload.
+1. **Content Extraction**: Extracts content from the request body at `jsonPath` (`$.messages[-1].content` by default), or uses the entire payload if `jsonPath` is empty.
 2. **Category Selection**: Includes only categories with thresholds >= `0` for moderation checks.
 3. **Authentication**: With an Azure identity, gets an access token for the gateway's identity, usually from the SDK's cache.
 4. **Moderation Analysis**: Sends content to Azure Content Safety text analysis API and receives per-category severity scores.
@@ -487,7 +527,7 @@ operationPolicies:
 
 #### Response Phase
 
-1. **Content Extraction**: Extracts content from the response body using `jsonPath` (if configured) or uses the entire payload.
+1. **Content Extraction**: Extracts content from the response body at `jsonPath` (`$.choices[0].message.content` by default), or uses the entire payload if `jsonPath` is empty.
 2. **Category Selection**: Includes only categories with thresholds >= `0` for moderation checks.
 3. **Authentication**: With an Azure identity, gets an access token for the gateway's identity, usually from the SDK's cache.
 4. **Moderation Analysis**: Sends response content to Azure Content Safety and receives per-category severities.
@@ -530,7 +570,9 @@ Azure Content Safety uses an 8-level severity scale (`0-7`):
 From v1.1, every rejection this policy makes is also reported to the gateway as a **fault**:
 a stable code and type alongside the response. A gateway that supports fault policies uses it
 for the analytics event and hands it to the API's fault policies (for example `log-message`, to
-log the failure). The status and body the client receives are the same as in v1.0. A gateway
+log the failure). The status the client receives is the same as in v1.0. So is the body, except on
+the latest gateway's LLM provider and proxy routes, where the gateway sends the fault in the OpenAI
+error format (see [Example 1](#example-1-basic-content-moderation)). A gateway
 without fault policy support ignores the fault, and the policy behaves exactly as v1.0.
 
 A guardrail verdict has type `guardrail` and a code from the guardrail block (`906000`–`906399`).
