@@ -122,8 +122,12 @@ func TestOpaqueEffectiveIssuer(t *testing.T) {
 		{"configured fallback", "", "https://company.example", "https://company.example"},
 		{"no issuer", "", "", ""},
 	} {
-		for _, actorIss := range []string{"", "https://partner.example"} {
-			t.Run(tc.name+"/actor iss "+actorIss, func(t *testing.T) {
+		actorIssuers := map[string]string{"none": "", "partner": "https://partner.example"}
+		if tc.want != "" {
+			actorIssuers["same as token"] = tc.want // an explicit iss equal to the effective issuer is local
+		}
+		for label, actorIss := range actorIssuers {
+			t.Run(tc.name+"/actor iss "+label, func(t *testing.T) {
 				resp := map[string]interface{}{"active": true, "sub": "u-alice", "sub_type": "user"}
 				act := map[string]interface{}{"sub": "ag-travel", "kind": "agent"}
 				if actorIss != "" {
@@ -133,7 +137,11 @@ func TestOpaqueEffectiveIssuer(t *testing.T) {
 				if tc.respIss != "" {
 					resp["iss"] = tc.respIss
 				}
-				srv := newServer(t, activeResponder(resp))
+				var calls atomic.Int32
+				srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					activeResponder(resp)(w, r)
+				})
 				prov := provider("as", srv.URL, nil)
 				prov["caller"] = opaqueCaller
 				if tc.providerIss != "" {
@@ -152,6 +160,9 @@ func TestOpaqueEffectiveIssuer(t *testing.T) {
 						t.Fatalf("request %d: layer issuer %q, caller issuer %q, external %v; want %q, external %v",
 							i, layer.Issuer, c.Issuer, c.ExternalActor(), tc.want, wantExternal)
 					}
+				}
+				if n := calls.Load(); n != 1 {
+					t.Fatalf("introspection calls = %d, want 1 (the second request must use the cache)", n)
 				}
 			})
 		}

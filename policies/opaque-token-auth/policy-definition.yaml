@@ -200,7 +200,7 @@ systemParameters:
                   additionalProperties: false
                   required: ["name", "match"]
                   properties:
-                    name: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+                    name: { type: string, pattern: '^[a-z0-9-]{1,64}$', not: { enum: ["none"] }, description: "\"none\" is reserved for callers that match no tier." }
                     match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
               actorFromClaims:
                 type: object
