@@ -9,5 +9,17 @@
     "WebSub",
     "WebBroker"
   ],
-  "description": "Validates JWT access tokens included in API requests. The gateway verifies the token's signature, expiry, issuer, audience, scopes, and required claims."
+  "description": "Validates JWT access tokens included in API requests. The gateway verifies the token's signature, expiry, issuer, audience, scopes, and required claims.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

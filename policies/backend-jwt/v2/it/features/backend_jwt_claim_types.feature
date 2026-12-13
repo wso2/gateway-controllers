@@ -22,6 +22,7 @@
 # releases (overlays/policy-signing-key.toml), so the scenarios verify the backend JWT against
 # resources/keys/signing-keys.jwks.json, which holds both public keys. The testbench echo service
 # reflects the backend JWT.
+
 @backend-jwt
 Feature: Backend jwt v2 claim types
   As a backend service owner
@@ -75,8 +76,12 @@ Feature: Backend jwt v2 claim types
       "[\"g1\",\"g2\"]"
       """
     And the JWT "backendJwt" claim "tier" should be "gold"
-    And I clear all headers
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
     And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
   Scenario: backend-jwt v2 the auto-forwarded claims keep their types
     Given I generate a unique value from "claim-types-forward" and store it as "apiName"
@@ -130,10 +135,15 @@ Feature: Backend jwt v2 claim types
     # The identity claims the policy sets itself are unchanged.
     And the JWT "backendJwt" claim "sub" should be "test-user"
     And the JWT "backendJwt" claim "auth_type" should be "jwt"
-    And I clear all headers
-    And I delete the API "${CTX:apiName}"
 
-  Scenario: backend-jwt v2 claimMappings and $ctx references keep types and customClaims still win
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+  # The caller's roles claim is mapped to app_roles and to overridden, which customClaims also sets.
+  Scenario: Attach backend-jwt v2 after jwt-auth with claimMappings of an array claim and a numeric claim, and customClaims using $ctx:auth.property.<key>, and invoke with a token holding those claims
     Given I generate a unique value from "claim-types-mapped" and store it as "apiName"
     And I generate a unique API version from "claim-types-mapped" and store it as "apiVersion"
     And I generate a unique API context from "/claim-types-mapped" and store it as "apiContext"
@@ -144,17 +154,18 @@ Feature: Backend jwt v2 claim types
       | spec.version           | ${CTX:apiVersion}          |
       | spec.context           | ${CTX:apiContext}/$version |
       | spec.upstream.main.url | http://testbench:3002      |
-      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"GET","path":"/anything","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["suite-caller-key"]}},{"name":"backend-jwt","version":"v2","params":{"excludedClaims":["groups"],"claimMappings":{"app_roles":"roles","app_org":"org","overridden":"roles"},"customClaims":{"ctx_groups":"$ctx:auth.property.groups","ctx_tier":"$ctx:auth.property.tier","static_roles":["A","B"],"overridden":"from-custom-claims"}}}]}] |
+      | spec.operations        | [{"method":"GET","path":"/get"},{"method":"GET","path":"/anything","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["suite-caller-key"]}},{"name":"backend-jwt","version":"v2","params":{"excludedClaims":["groups"],"claimMappings":{"app_roles":"roles","app_org":"org","app_level":"level","overridden":"roles"},"customClaims":{"ctx_groups":"$ctx:auth.property.groups","ctx_tier":"$ctx:auth.property.tier","ctx_level":"$ctx:auth.property.level","static_roles":["A","B"],"overridden":"from-custom-claims"}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
 
     When I sign a caller JWT for issuer "http://it-caller.wso2.test" with the key "resources/keys/caller-token-key.pem" and store it as "callerToken" with claims:
       """
-      {"roles":["OrganizationAdmin","B"],"groups":["g1","g2"],"org":{"id":"o1"},"tier":"gold"}
+      {"roles":["OrganizationAdmin","B"],"groups":["g1","g2"],"org":{"id":"o1"},"level":7,"tier":"gold"}
       """
     And I set header "Authorization" to "Bearer ${CTX:callerToken}"
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything"
     Then the response status code should be 200
+
     When I store the JSON response field "headers.X-Jwt-Assertion" as "backendJwt"
     And I load the JWK Set from "resources/keys/signing-keys.jwks.json" and store it as "policyJwks"
     Then the JWT "backendJwt" should verify against a key in the JWK Set "policyJwks"
@@ -166,9 +177,17 @@ Feature: Backend jwt v2 claim types
       """
       {"id":"o1"}
       """
+    And the JWT "backendJwt" claim "app_level" should be the JSON:
+      """
+      7
+      """
     And the JWT "backendJwt" claim "ctx_groups" should be the JSON:
       """
       ["g1","g2"]
+      """
+    And the JWT "backendJwt" claim "ctx_level" should be the JSON:
+      """
+      7
       """
     And the JWT "backendJwt" claim "ctx_tier" should be the JSON:
       """
@@ -178,16 +197,18 @@ Feature: Backend jwt v2 claim types
       """
       ["A","B"]
       """
-    # customClaims take precedence over claimMappings for the same destination.
     And the JWT "backendJwt" claim "overridden" should be the JSON:
       """
       "from-custom-claims"
       """
-    # A mapped source is not also forwarded under its own name, and an excluded claim is dropped.
     And the JWT "backendJwt" claim "roles" should not exist
     And the JWT "backendJwt" claim "groups" should not exist
-    And I clear all headers
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
     And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
   # jwt-auth flattens 1.5 and 1.4 to the same string, and these tokens carry no jti, so only the
   # typed values tell the two callers apart in the token cache.
@@ -232,5 +253,9 @@ Feature: Backend jwt v2 claim types
       1.4
       """
     And the JWT "secondBackendJwt" should differ from the JWT "firstBackendJwt"
-    And I clear all headers
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
     And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404

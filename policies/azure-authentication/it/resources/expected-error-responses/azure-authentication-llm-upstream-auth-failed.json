@@ -1,0 +1,14 @@
+{
+  "body": {
+    "error": {
+      "code": "960000",
+      "message": "failed to authenticate request to upstream Azure service",
+      "param": null,
+      "type": "server_error"
+    }
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 502
+}

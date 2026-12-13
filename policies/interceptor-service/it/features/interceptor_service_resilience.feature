@@ -349,7 +349,9 @@ Feature: Interceptor service policy when the interceptor call fails
 
     # Reply: {"headersToAdd":{"X-Intercepted":"request"}}
     When I set header "X-Testbench-Interceptor-Request-Reply" to "eyJoZWFkZXJzVG9BZGQiOnsiWC1JbnRlcmNlcHRlZCI6InJlcXVlc3QifX0="
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items?statusCode=503" until status 503
+    # The wait also needs the backend's own text: while the upstream cluster warms, the router answers
+    # a 503 with an empty body, which ends a wait on the status alone.
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items?statusCode=503" until status 503 and the response body contains "X-Intercepted"
     Then the JSON response field "headers.X-Intercepted[0]" should be "request"
     And the response body should not contain "Internal Server Error"
 

@@ -34,8 +34,10 @@ defaults:
     propagation: 60s
 
 blocks:
+  # Each scenario creates its own uniquely named API and reads capture records and analytics events
+  # under that API's own paths, so every runner runs at the same time.
   - name: url-guardrail
-    parallel: 1
+    parallel: 5
     components:
       - name: platform-gateway
         db:
@@ -45,3 +47,16 @@ blocks:
       - name: url-guardrail
         features:
           - features/url_guardrail.feature
+      - name: url-guardrail-url-forms
+        features:
+          - features/url_guardrail_url_forms.feature
+      - name: url-guardrail-response
+        features:
+          - features/url_guardrail_response.feature
+      - name: url-guardrail-streaming
+        tags: "~@known-issue"
+        features:
+          - features/url_guardrail_streaming.feature
+      - name: url-guardrail-validation
+        features:
+          - features/url_guardrail_validation.feature

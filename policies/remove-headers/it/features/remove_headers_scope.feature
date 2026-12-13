@@ -248,6 +248,7 @@ Feature: Remove headers policy scope and chaining
 
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}<path>" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}<path>" to its upstream
 
     When I set header "Authorization" to "Basic cmgtdXNlcjp3cm9uZy1zZWNyZXQ="
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}<path>"

@@ -48,6 +48,7 @@ Feature: Basic auth policy with the gateway's default analytics header capture
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
     And I wait for the analytics collector to settle
     And I reset the analytics collector
 

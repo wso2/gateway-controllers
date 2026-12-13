@@ -76,6 +76,7 @@ func (s *policySteps) register(sc *godog.ScenarioContext) {
 	sc.Step(`^the JWT "([^"]*)" should (verify|not verify) against the only key in the JWK Set "([^"]*)"$`, s.jwtShouldVerifyWithOnlyKey)
 	sc.Step(`^I sign a caller JWT for issuer "([^"]*)" with the key "([^"]*)" and store it as "([^"]*)" with claims:$`, s.signCallerJWT)
 	sc.Step(`^the JWT "([^"]*)" claim "([^"]*)" should be the JSON:$`, s.jwtClaimShouldBeJSON)
+	sc.Step(`^the JWT "([^"]*)" should have been issued after the JWT "([^"]*)"$`, s.issuedAfter)
 }
 
 var b64url = base64.RawURLEncoding

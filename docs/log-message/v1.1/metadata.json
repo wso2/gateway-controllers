@@ -10,5 +10,17 @@
     "WebSub",
     "WebBroker"
   ],
-  "description": "This policy provides the capability to log the payload and headers of a request/response.\nIt supports separate configuration for request and response flows.\nSupports streaming (SSE) payloads by logging each chunk independently as it arrives."
+  "description": "This policy provides the capability to log the payload and headers of a request/response.\nIt supports separate configuration for request and response flows.\nSupports streaming (SSE) payloads by logging each chunk independently as it arrives.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    },
+    "response": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    }
+  }
 }

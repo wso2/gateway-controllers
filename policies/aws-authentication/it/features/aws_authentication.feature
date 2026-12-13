@@ -356,7 +356,11 @@ Feature: AWS Authentication policy
       | spec.operations        | [{"method":"GET","path":"/items"}]           |
     Then the response should be successful
 
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 403
+    # The wait also needs the backend's own text. While the update is applied, the router and the
+    # policy can briefly disagree on the upstream path, so the policy signs a path the backend does
+    # not receive. The backend answers that with a 403 SignatureDoesNotMatch, which ends a wait on
+    # the status alone.
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 403 and the response body contains "Credential should be scoped to a valid region"
     Then the response body should contain "Credential should be scoped to a valid region"
 
     When I update API "${CTX:apiName}" from "resources/templates/rest-api.yaml" with values:
@@ -1101,7 +1105,9 @@ Feature: AWS Authentication policy
       | spec.operations        | [{"method":"GET","path":"/items"}]           |
     Then the response should be successful
 
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 503
+    # The wait also needs the router's text: while the upstream cluster warms, the router answers a
+    # 503 with an empty body, which ends a wait on the status alone.
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 503 and the response body contains "upstream connect error"
     Then the response body should contain "upstream connect error"
     And the response body should not contain "SecretAccessKey000"
     And the response body should not contain "Signature="
