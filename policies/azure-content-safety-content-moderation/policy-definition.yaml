@@ -6,7 +6,9 @@ description: |
 
 parameters:
   type: object
-  additionalProperties: false
+  propertyNames:
+    not:
+      enum: [azureContentSafetyAllowedAuthTypes, azureContentSafetyAllowedEndpoints]
   properties:
     azureContentSafetyEndpoint:
       type: string

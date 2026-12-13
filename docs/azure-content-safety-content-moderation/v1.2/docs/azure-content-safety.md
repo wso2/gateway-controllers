@@ -200,8 +200,8 @@ that uses the policy, so a typo is found at the first deployment.
 
 - An API that sets nothing keeps sending the gateway's key, and an API that sets its own endpoint
   or key keeps using them.
-- v1.2 accepts only the parameters listed under User Parameters, so an API definition that carries
-  any other parameter is rejected when the API is created.
+- The only parameters v1.2 refuses in an API definition are `azureContentSafetyAllowedAuthTypes`
+  and `azureContentSafetyAllowedEndpoints`, which only the gateway can set.
 
 ##### Gateway versions
 

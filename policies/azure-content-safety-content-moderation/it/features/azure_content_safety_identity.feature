@@ -257,9 +257,7 @@ Feature: Azure Content Safety content moderation with the gateway's Azure identi
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
   # The controller checks an API's params against the policy definition before deploying it.
-  # azureAuth takes a known type, a GUID client ID and a /.default scope, and nothing else; and an
-  # API can't set the gateway's allowlists, because the definition lists only the API's own params,
-  # among them the endpoint and key it may override.
+  # azureAuth takes a known type, a GUID client ID and a /.default scope, and nothing else.
   Scenario Outline: The controller rejects an API whose authentication settings don't fit the policy (<case>)
     Given I generate a unique value from "acs-invalid-auth" and store it as "apiName"
     And I generate a unique API version from "acs-invalid-auth" and store it as "apiVersion"
@@ -288,5 +286,31 @@ Feature: Azure Content Safety content moderation with the gateway's Azure identi
       | a client ID that is not a GUID           | "azureAuth":{"authenticationType":"managed-identity","clientId":"not-a-guid"}                 | Does not match pattern                                              | clientId                           |
       | a scope without /.default                | "azureAuth":{"authenticationType":"workload-identity","scope":"https://cognitiveservices.azure.com"} | Does not match pattern                                       | scope                              |
       | a field azureAuth doesn't have           | "azureAuth":{"authenticationType":"workload-identity","tenantId":"contoso.onmicrosoft.com"}   | Additional property tenantId is not allowed                         | tenantId                           |
-      | the gateway's allowed types, set by the API | "azureContentSafetyAllowedAuthTypes":["workload-identity"]                                 | Additional property azureContentSafetyAllowedAuthTypes is not allowed | azureContentSafetyAllowedAuthTypes |
-      | the gateway's allowed endpoints, set by the API | "azureContentSafetyAllowedEndpoints":["http://testbench:3002"] | Additional property azureContentSafetyAllowedEndpoints is not allowed | azureContentSafetyAllowedEndpoints |
+
+  # The gateway's allowlists limit what its APIs may choose, so an API can't set them: the policy
+  # definition forbids their names in an API's params.
+  Scenario Outline: The controller rejects an API that sets the gateway's allowlists (<param>)
+    Given I generate a unique value from "acs-allowlist-param" and store it as "apiName"
+    And I generate a unique API version from "acs-allowlist-param" and store it as "apiVersion"
+    And I generate a unique API context from "/acs-allowlist-param" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/validate","policies":[{"name":"azure-content-safety-content-moderation","version":"v1","params":{<params>,"request":{"jsonPath":"$.message"}}}]}] |
+    Then the response status code should be 400
+    And the response should be valid JSON
+    And the JSON response field "status" should be "error"
+    And the response body should contain "Configuration validation failed"
+    And the response body should contain "<param>"
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate"
+    Then the response status code should be 404
+
+    Examples:
+      | param                              | params                                                         |
+      | azureContentSafetyAllowedAuthTypes | "azureContentSafetyAllowedAuthTypes":["workload-identity"]     |
+      | azureContentSafetyAllowedEndpoints | "azureContentSafetyAllowedEndpoints":["http://testbench:3002"] |

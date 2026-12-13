@@ -696,8 +696,12 @@ func TestTokenFailureLogs(t *testing.T) {
 // policyDefinition is the part of policy-definition.yaml the code depends on.
 type policyDefinition struct {
 	Parameters struct {
-		AdditionalProperties *bool `yaml:"additionalProperties"`
-		Properties           map[string]struct {
+		PropertyNames struct {
+			Not struct {
+				Enum []string `yaml:"enum"`
+			} `yaml:"not"`
+		} `yaml:"propertyNames"`
+		Properties map[string]struct {
 			Default              interface{} `yaml:"default"`
 			AdditionalProperties *bool       `yaml:"additionalProperties"`
 			Properties           map[string]struct {
@@ -731,9 +735,6 @@ func TestThePolicyDefinitionMatchesTheCode(t *testing.T) {
 	}
 	types := append([]string{authenticationTypeAPIKey}, azureauthentication.Types()...)
 
-	if ap := def.Parameters.AdditionalProperties; ap == nil || *ap {
-		t.Error("parameters must set additionalProperties: false, or an API can set the gateway's settings itself")
-	}
 	auth, ok := def.Parameters.Properties["azureAuth"]
 	if !ok {
 		t.Fatal("parameters has no azureAuth")
@@ -764,6 +765,9 @@ func TestThePolicyDefinitionMatchesTheCode(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"azureContentSafetyAllowedAuthTypes", "azureContentSafetyAllowedEndpoints"} {
+		if !slices.Contains(def.Parameters.PropertyNames.Not.Enum, name) {
+			t.Errorf("parameters.propertyNames doesn't refuse %s, so an API could set the gateway's allowlist", name)
+		}
 		if _, ok := def.Parameters.Properties[name]; ok {
 			t.Errorf("parameters lists %s, so an API could lift the gateway's allowlist", name)
 		}

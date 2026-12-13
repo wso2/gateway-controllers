@@ -463,3 +463,36 @@ Feature: Azure Content Safety content moderation policy
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # A param the definition doesn't list is ignored, as on v1.1; only the gateway's allowlists are refused.
+  Scenario: An API with a param the policy doesn't define still deploys
+    Given I generate a unique value from "acs-extra-param" and store it as "apiName"
+    And I generate a unique API version from "acs-extra-param" and store it as "apiVersion"
+    And I generate a unique API context from "/acs-extra-param" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/validate","policies":[{"name":"azure-content-safety-content-moderation","version":"v1","params":{"notAPolicyParam":"ignored","request":{"jsonPath":"$.message","hateSeverityThreshold":4}}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" until status 200 with body:
+      """
+      {"message":"Hello, this is safe content"}
+      """
+
+    # Violating content is still blocked, so the policy runs with the extra param in place.
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      {"message":"This content contains hate speech"}
+      """
+    Then the response status code should be 422
+    And the JSON response field "message.actionReason" should be "Violation of Azure content safety content moderation detected."
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
