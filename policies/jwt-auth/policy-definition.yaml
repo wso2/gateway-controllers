@@ -282,7 +282,27 @@ systemParameters:
                   required: ["type", "match"]
                   properties:
                     type: { type: string, enum: [user, agent, application] }
-                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+                    match: &callerClaimMatch
+                      type: array
+                      minItems: 1
+                      maxItems: 8
+                      items: &callerClaimCondition
+                        type: object
+                        additionalProperties: false
+                        required: [claim]
+                        properties:
+                          claim: { type: string, pattern: '^\$' }
+                          values: { type: array, minItems: 1, maxItems: 64, items: { type: string, minLength: 1 } }
+                          pattern: { type: string, minLength: 1, maxLength: 256 }
+                          present:
+                            type: boolean
+                            description: >-
+                              True matches any non-null value, including false, zero and empty strings or collections.
+                              False matches a missing or null claim or a path through a non-object.
+                        oneOf:
+                          - required: [values]
+                          - required: [pattern]
+                          - required: [present]
               actorTypeMap:
                 type: object
                 additionalProperties: false
@@ -311,7 +331,7 @@ systemParameters:
                   required: ["type", "match"]
                   properties:
                     type: { type: string, enum: [user, agent, application] }
-                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+                    match: *callerClaimMatch
               trustTiers:
                 type: array
                 maxItems: 32
@@ -322,7 +342,34 @@ systemParameters:
                   required: ["name", "match"]
                   properties:
                     name: { type: string, pattern: '^[a-z0-9-]{1,64}$', not: { enum: ["none"] }, description: "\"none\" is reserved for callers that match no tier." }
-                    match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+                    match:
+                      type: array
+                      minItems: 1
+                      maxItems: 8
+                      items:
+                        oneOf:
+                          - *callerClaimCondition
+                          - type: object
+                            additionalProperties: false
+                            required: [externalActor]
+                            properties:
+                              externalActor:
+                                type: boolean
+                                description: >-
+                                  True matches an external current actor. False matches a direct call or a
+                                  non-external current actor, including a synthesised actor. A malformed
+                                  current actor matches neither value. An unknown issuer comparison blocks the
+                                  false case. Earlier actors do not affect this test.
+                          - type: object
+                            additionalProperties: false
+                            required: [externalInChain]
+                            properties:
+                              externalInChain:
+                                type: boolean
+                                description: >-
+                                  True matches any visible external actor. False matches direct calls and
+                                  complete chains with no external or malformed actors and known issuer
+                                  comparisons. A truncated chain cannot satisfy false.
               actorFromClaims:
                 type: object
                 additionalProperties: false
@@ -333,7 +380,7 @@ systemParameters:
                   delegating actor.
                 properties:
                   claim: { type: string, pattern: '^\$' }
-                  match: { type: array, minItems: 1, maxItems: 8, items: { type: object } }
+                  match: *callerClaimMatch
           jwks:
             type: object
             description: JWKS configuration supporting both remote endpoints and local certificates. Either 'remote' or 'local' must be specified, but not both.
