@@ -51,6 +51,11 @@ blocks:
         features:
           - features/set_headers_response.feature
       - name: set-headers-matching
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/set_headers_matching.feature
+      - name: set-headers-matching-gw-1.1.0
+        tags: "gateway-version<1.2.0;~@requires-gw-1.2.0"
         features:
           - features/set_headers_matching.feature
       - name: set-headers-scope

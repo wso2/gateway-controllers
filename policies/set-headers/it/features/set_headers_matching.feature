@@ -104,6 +104,71 @@ Feature: Set headers policy header matching
       | x-test configured, X-TEST sent | lower | x-test     | X-TEST | x-allowed-response |
       | X-TEST configured, X-Test sent | upper | X-TEST     | X-Test | X-ALLOWED-RESPONSE |
 
+  # In append mode the policy adds the configured values after the values a header already
+  # has, on both flows, in each request phase. The client sends X-Roles twice and the policy appends
+  # two values to it, so the backend must receive all four values in order: the client's, then the
+  # configured ones in the order they are configured. X-Gateway-Tenant, which the client does not
+  # send, must arrive with the configured value only. On the response, X-Allowed-Response, which the
+  # backend sends once, and X-Multi-Response, which it sends twice, must keep the backend's values
+  # with the configured one after them, and X-Gateway-Response, which the backend does not send,
+  # must hold the configured value only. X-Client-Id and X-Denied-Response, which the policy does
+  # not name, must arrive unchanged. In set mode each named header would hold the configured value
+  # alone.
+  # Gateway 1.2.0 added header appending to the policy engine (wso2/api-platform#2189); 1.1.0
+  # accepts the configuration and applies none of the headers. The set-headers-matching-gw-1.1.0
+  # runner skips this tag.
+  @requires-gw-1.2.0
+  Scenario Outline: Append configured headers to the values already present (<phase> phase)
+    Given I generate a unique value from "sh-append-<phase>" and store it as "apiName"
+    And I generate a unique API version from "sh-append-<phase>" and store it as "apiVersion"
+    And I generate a unique API context from "/sh-append-<phase>" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}               |
+      | name                   | ${CTX:apiName}                          |
+      | spec.displayName       | ${CTX:apiName}                          |
+      | spec.version           | ${CTX:apiVersion}                       |
+      | spec.context           | ${CTX:apiContext}/$version              |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/get","policies":[{"name":"set-headers","version":"v1","params":{"mode":"append","request":{"phase":"<phase>","headers":[{"name":"X-Roles","value":"editor"},{"name":"X-Roles","value":"viewer"},{"name":"X-Gateway-Tenant","value":"tenant-a"}]},"response":{"headers":[{"name":"X-Allowed-Response","value":"gateway-value"},{"name":"X-Multi-Response","value":"third"},{"name":"X-Gateway-Response","value":"gateway-value"}]}}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I clear all headers
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
+    And I send a raw "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" with headers:
+      | X-Roles     | admin      |
+      | X-Roles     | owner      |
+      | X-Client-Id | client-123 |
+    Then the response status code should be 200
+    And the response should contain echoed header "X-Roles" with exactly the values:
+      | admin  |
+      | owner  |
+      | editor |
+      | viewer |
+    And the response should contain echoed header "X-Gateway-Tenant" with exactly the values:
+      | tenant-a |
+    And the response should contain echoed header "X-Client-Id" with value "client-123"
+    And the response header "X-Allowed-Response" should have exactly the values:
+      | allowed       |
+      | gateway-value |
+    And the response header "X-Multi-Response" should have exactly the values:
+      | first  |
+      | second |
+      | third  |
+    And the response header "X-Gateway-Response" should have exactly the values:
+      | gateway-value |
+    And the response header "X-Denied-Response" should be "denied"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+    Examples:
+      | phase  |
+      | header |
+      | body   |
+
   # SH28: The policy is configured to set X-Gateway-Tenant to a value that carries a line break
   # followed by a second header line, X-Injected. HTTP forbids CR and LF in a header value, so the
   # gateway must never send the extra header. The gateway accepts the configuration, and every
