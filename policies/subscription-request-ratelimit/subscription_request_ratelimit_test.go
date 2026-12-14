@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -384,5 +385,44 @@ func TestOverQuotaAllowedRequestKeepsHeaders(t *testing.T) {
 	}
 	if mods.HeadersToSet["x-ratelimit-limit"] != "1" || mods.HeadersToSet["x-ratelimit-remaining"] != "0" || mods.HeadersToSet["ratelimit-remaining"] != "0" {
 		t.Fatalf("headers = %v, want limit 1 and remaining 0", mods.HeadersToSet)
+	}
+}
+
+// The same windows listed in another order are the same limit: one signature, one order of windows
+// for the delegate, so their counters carry on.
+func TestWindowOrderDoesNotChangeTheLimit(t *testing.T) {
+	a, err := resolveCondition(planCondition{ID: "requests", Type: conditionTypeRequestCount,
+		Params: []byte(`{"limits":[{"count":10,"timeAmount":1,"timeUnit":"DAY"},{"count":1,"timeAmount":1,"timeUnit":"MINUTE"}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := resolveCondition(planCondition{ID: "requests", Type: conditionTypeRequestCount,
+		Params: []byte(`{"limits":[{"count":1,"timeAmount":1,"timeUnit":"MINUTE"},{"count":10,"timeAmount":1,"timeUnit":"DAY"}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Signature != b.Signature || a.Windows[0].Duration != time.Minute || b.Windows[0].Duration != time.Minute {
+		t.Fatalf("windows %v / %v, signatures %s / %s: want the minute first and one signature", a.Windows, b.Windows, a.Signature, b.Signature)
+	}
+}
+
+// A window too long for a duration doesn't wrap around (to a negative window, skipped, or a short one):
+// it is held to the longest one that fits.
+func TestHugeWindowDoesNotWrap(t *testing.T) {
+	for _, amount := range []int{3559, 7117, math.MaxInt32} {
+		if d := windowDuration(amount, "MONTH"); d <= 0 || d < time.Duration(3558)*monthDuration {
+			t.Fatalf("%d months = %v, want a positive duration at least 3558 months long", amount, d)
+		}
+	}
+	if d := windowDuration(2, "MONTH"); d != 2*monthDuration {
+		t.Fatalf("2 months = %v", d)
+	}
+}
+
+// A response context without a shared context gets no headers, and no panic.
+func TestResponseHeadersWithoutSharedContext(t *testing.T) {
+	p := newPolicy(t, "r-nil", nil)
+	if got := p.OnResponseHeaders(context.Background(), &policy.ResponseHeaderContext{ResponseStatus: 200}, nil); got != nil {
+		t.Fatalf("action = %#v, want none", got)
 	}
 }

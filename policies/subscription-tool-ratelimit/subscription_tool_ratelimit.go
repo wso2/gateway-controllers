@@ -332,6 +332,9 @@ func (p *SubscriptionToolRateLimitPolicy) OnResponseHeaders(ctx context.Context,
 	}
 	// A request let through over its quota (onExceed: allow) has no results with the delegate; its
 	// headers were kept when it was checked.
+	if respCtx.SharedContext == nil {
+		return nil
+	}
 	condition, _ := respCtx.SharedContext.Metadata[metadataKeyCondition].(string)
 	return overQuotaResponseHeaders(respCtx.SharedContext, condition)
 }

@@ -27,9 +27,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -173,8 +175,6 @@ func resolveCondition(c planCondition) (enforcedCondition, error) {
 		}
 	}
 
-	var sig strings.Builder
-	sig.WriteString(ec.Type + "|" + ec.TokenType)
 	for _, l := range params.Limits {
 		d := windowDuration(l.TimeAmount, l.TimeUnit)
 		if l.Count <= 0 || d <= 0 {
@@ -183,10 +183,23 @@ func resolveCondition(c planCondition) (enforcedCondition, error) {
 			continue
 		}
 		ec.Windows = append(ec.Windows, window{Count: l.Count, Duration: d})
-		fmt.Fprintf(&sig, "|%d/%s", l.Count, d)
 	}
 	if len(ec.Windows) == 0 {
 		return enforcedCondition{}, fmt.Errorf("condition %q has no valid limit", ec.ID)
+	}
+	// One order for the windows, shortest first, for the signature and the delegate alike: the
+	// delegate tracks windows by position, so the same windows listed in another order keep their
+	// counters.
+	sort.SliceStable(ec.Windows, func(i, j int) bool {
+		if ec.Windows[i].Duration != ec.Windows[j].Duration {
+			return ec.Windows[i].Duration < ec.Windows[j].Duration
+		}
+		return ec.Windows[i].Count < ec.Windows[j].Count
+	})
+	var sig strings.Builder
+	sig.WriteString(ec.Type + "|" + ec.TokenType)
+	for _, w := range ec.Windows {
+		fmt.Fprintf(&sig, "|%d/%s", w.Count, w.Duration)
 	}
 	sum := sha256.Sum256([]byte(sig.String()))
 	ec.Signature = hex.EncodeToString(sum[:])[:16]
@@ -210,6 +223,11 @@ func windowDuration(amount int, unit string) time.Duration {
 		base = monthDuration
 	default:
 		return 0
+	}
+	// An amount past what a duration can hold (3559 months, say) would wrap around; it is held to
+	// the longest whole number of units that fits, which is as good as never resetting.
+	if limit := int64(math.MaxInt64) / int64(base); int64(amount) > limit {
+		return time.Duration(limit) * base
 	}
 	return time.Duration(amount) * base
 }

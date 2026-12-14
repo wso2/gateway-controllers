@@ -40,6 +40,8 @@ const (
 
 	// Carries the delegate used on the request to its response phases.
 	metadataKeyDelegate = "subscription-token-ratelimit:delegate"
+	// metadataKeyCondition records which condition the request was counted against, for its response.
+	metadataKeyCondition = "subscription-token-ratelimit:condition"
 
 	faultMessage = "Subscription plan token limit exceeded"
 )
@@ -125,6 +127,7 @@ func (p *SubscriptionTokenRateLimitPolicy) OnRequestHeaders(ctx context.Context,
 		return nil
 	}
 	reqCtx.Metadata[metadataKeyDelegate] = key
+	reqCtx.Metadata[metadataKeyCondition] = ec.ID
 
 	// The tokens of a response are counted after it; the status here is whether the plan's token
 	// quota was already used up when the request came in.
@@ -161,10 +164,19 @@ func (p *SubscriptionTokenRateLimitPolicy) OnResponseHeaders(ctx context.Context
 	}
 	if d, ok := p.requestDelegate(respCtx.SharedContext); ok {
 		if rl, ok := d.(responseHeaderPolicer); ok {
-			return withEveryResponseHeaders(rl.OnResponseHeaders(ctx, respCtx, params))
+			action := withEveryResponseHeaders(rl.OnResponseHeaders(ctx, respCtx, params))
+			if mods, ok := action.(policy.DownstreamResponseHeaderModifications); ok && len(mods.HeadersToSet) > 0 {
+				return action
+			}
 		}
 	}
-	return nil
+	// A request let through over its token quota (onExceed: allow) has no results with the delegate;
+	// its headers were kept when it was checked.
+	if respCtx.SharedContext == nil {
+		return nil
+	}
+	condition, _ := respCtx.SharedContext.Metadata[metadataKeyCondition].(string)
+	return overQuotaResponseHeaders(respCtx.SharedContext, condition)
 }
 
 // OnResponseBodyChunk lets the delegate count tokens of a streamed response.
