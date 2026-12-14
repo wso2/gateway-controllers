@@ -242,7 +242,7 @@ func (p *DynamicEndpointPolicy) staticTarget(ctx context.Context, reqCtx *policy
 }
 
 // reject is the one answer for every request the policy cannot route: 503 with a generic body,
-// recorded as the shared policy fault for no usable Backend, 960006. The reason stays in the
+// recorded as the shared policy fault for no usable Backend, 960007. The reason stays in the
 // debug log.
 func reject() policy.ImmediateResponse {
 	body, _ := json.Marshal(map[string]string{"error": "Service Unavailable", "message": rejectionMessage})

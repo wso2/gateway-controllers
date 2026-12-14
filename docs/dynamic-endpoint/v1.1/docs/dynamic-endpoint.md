@@ -101,7 +101,7 @@ Content-Type: application/json
 {"error":"Service Unavailable","message":"The request could not be processed."}
 ```
 
-The gateway records it as fault `960006` (no Backend available). The response doesn't say why: whether the request had no value, named an unknown Backend, named one the API doesn't allow, or carried an invalid key or one whose host the network access control refuses. The reason is in the gateway's debug log.
+The gateway records it as fault `960007` (no Backend available). The response doesn't say why: whether the request had no value, named an unknown Backend, named one the API doesn't allow, or carried an invalid key or one whose host the network access control refuses. The reason is in the gateway's debug log.
 
 ### Templated Backends
 
