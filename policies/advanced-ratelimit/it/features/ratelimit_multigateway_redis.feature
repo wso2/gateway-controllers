@@ -95,12 +95,17 @@ Feature: Advanced rate limit quota shared by two gateway replicas through Redis
     And I deploy the "RestApi" "${CTX:apiHandle}" to the second gateway via the control plane
     Then I send a "GET" request to the first gateway "${CTX:apiCtx}/health" until status 200
     And I send a "GET" request to the second gateway "${CTX:apiCtx}/health" until status 200
-    When I send 2 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
+    When I send a "GET" request to the first gateway "${CTX:apiCtx}/limited" until header "X-RateLimit-Limit" is "2"
+    And I send 1 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
     Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
 
+    # Until the restarted replica has loaded the policy a request is passed on without being
+    # counted, so the check waits for the first request the policy counts: Redis already holds the
+    # whole quota, so that one is refused.
     When I restart the "gateway-runtime-2" service
     And I send a "GET" request to the second gateway "${CTX:apiCtx}/health" until status 200
-    And I send 1 "GET" requests to the second gateway "${CTX:apiCtx}/limited"
+    And I send a "GET" request to the second gateway "${CTX:apiCtx}/limited" until header "X-RateLimit-Limit" is "2"
     Then the response status code should be 429
     When I send 1 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
     Then the response status code should be 429
