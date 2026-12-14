@@ -14,6 +14,8 @@ The configured `targetUpstream` names either:
 
 A Backend (`kind: Backend`) is a backend defined once for the whole gateway through the management API (`/backends`). The gateway turns each Backend into its own cluster, so changing a Backend never requires an API to be edited or redeployed. A Backend that a deployed API names in `targetUpstream` can only be removed after that API is changed to stop naming it: until then the gateway refuses the delete with `409`. This doesn't apply when the API has its own upstream definition of that name, because the API then never uses the Backend.
 
+Routing to a Backend works where the gateway picks the upstream for each request: on a REST API, an MCP proxy, an LLM provider or proxy, and an Agent that has upstream definitions. A GraphQL API, and an Agent with no upstream definitions, always sends requests to its own upstream, so `targetUpstream` has no effect there, as in v1.0.
+
 APIs keep `version: v1`; v1.1 adds no parameters. A v1.0 configuration whose `targetUpstream` names one of the API's upstream definitions behaves exactly as before. One case changes: on an API with no upstream definitions or sandbox upstream, a `targetUpstream` that names nothing the API defines is no longer ignored. See the upgrade note under [Notes](#notes).
 
 ## Features
@@ -69,11 +71,11 @@ spec:
     - name: orders-v1
       basePath: /api/v1
       upstreams:
-        - url: http://sample-backend-1:5000/api/v2
+        - url: http://sample-backend-1:5000
     - name: orders-v2
       basePath: /api/v2
       upstreams:
-        - url: http://sample-backend:5000/api/v2
+        - url: http://sample-backend:5000
   upstream:
     main:
       url: http://sample-backend-1:5000/api/v2
@@ -134,8 +136,9 @@ The gateway refuses to delete `orders-shared` with `409` while a deployed API na
 ## Notes
 
 - `targetUpstream` is required by the policy definition and should always be configured.
-- `targetUpstream` is matched exactly as written, including case.
+- Space around `targetUpstream` is ignored. Otherwise the name is matched exactly as written, including case.
 - The selected upstream definition can include its own `basePath` and one or more weighted `upstreams`; a Backend has its own `basePath`, weighted endpoints and `tls` settings, which apply to every request routed to it.
 - This policy only changes request routing. It does not modify headers, body content, or responses.
+- A GraphQL API, and an Agent with no upstream definitions, has one fixed upstream. `targetUpstream` is ignored there, and it can't name a Backend.
 - Routing to a Backend requires a gateway that supports the `Backend` kind. On a gateway without it, `targetUpstream` names only the API's upstream definitions, as in v1.0.
 - Upgrading from v1.0: with v1.0, a `targetUpstream` that names none of the API's upstream definitions was ignored when the API had no upstream definitions or sandbox upstream, and the request silently went to the API's own upstream. In v1.1 such a name refers to a Backend, so those requests fail closed with `503` until a Backend of that name exists, the same as on an API that has upstream definitions. Configurations whose `targetUpstream` names one of the API's upstream definitions are unaffected.
