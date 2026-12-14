@@ -28,6 +28,46 @@ Feature: Subscription validation policy with an application identity
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
+  # SV17: jwt-auth, with the key manager mock-jwks-appid (applicationIdClaim client_id,
+  # overlays/gateway.toml), runs ahead of the policy. The subscription is created for the application
+  # id; the client sends only the JWT and no subscription token, and the request is accepted through
+  # the application identity and forwarded.
+  Scenario: Accept an application identity with an active subscription and no token
+    Given I generate a unique value from "sv-app-fallback" and store it as "apiName"
+    And I generate a unique API version from "sv-app-fallback" and store it as "apiVersion"
+    And I generate a unique API context from "/sv-app-fallback" and store it as "apiContext"
+    And I generate a unique value from "sv-app-fallback-client" and store it as "clientId"
+    And I generate a unique value from "sv-app-fallback-token" and store it as "subscriptionToken"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000      |
+      | spec.operations        | [{"method":"GET","path":"/probe"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks-appid"]}},{"name":"subscription-validation","version":"v1","params":{"subscriptionKeyHeader":"Subscription-Key"}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to the "gateway-controller" service at "/subscriptions" with body:
+      """
+      {"apiId":"${CTX:apiName}","subscriptionToken":"${CTX:subscriptionToken}","applicationId":"${CTX:clientId}","status":"ACTIVE"}
+      """
+    Then the response status should be 201
+
+    When I clear all headers
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/probe" until status 200
+    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "client_id=${CTX:clientId}" and store it as "clientJwt"
+    And I set header "Authorization" to "Bearer ${CTX:clientJwt}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 200
+    Then the JSON response field "method" should be "GET"
+    And the JSON response field "path" should be "/protected"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/probe" until status 404
+
   # SV18: With no token, jwt-auth (key manager mock-jwks-appid, overlays/gateway.toml) gives the
   # policy the application identity from the token's client_id. A subscribed application is accepted,
   # which shows the subscription has reached the policy engine; an application without a subscription to
