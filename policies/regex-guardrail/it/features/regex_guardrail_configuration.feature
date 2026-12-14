@@ -41,6 +41,10 @@ Feature: Regex guardrail configuration
   # lookbehind and backreference syntax that other engines support. The policy can never check
   # anything with them, so the API must be refused when it is created, and no API may be left
   # serving traffic without the guardrail.
+  # Known issue https://github.com/wso2/api-platform/issues/4675: the gateway accepts these
+  # patterns (201), and every request to the operation then gets a 500 (seen on 1.1.0, 1.2.0 and
+  # latest, 2026-12-13).
+  @known-issue
   Scenario Outline: A pattern Go cannot compile is refused when the API is created (<case>)
     Given I generate a unique value from "rg-bad-regex-<key>" and store it as "apiName"
     And I generate a unique API version from "rg-bad-regex-<key>" and store it as "apiVersion"

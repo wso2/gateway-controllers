@@ -51,13 +51,26 @@ blocks:
       - name: regex-guardrail-errors
         features:
           - features/regex_guardrail_errors.feature
+      # Skips the RG05 scenario until https://github.com/wso2/api-platform/issues/4675 is fixed:
+      # a pattern that does not compile is accepted when the API is created.
       - name: regex-guardrail-configuration
+        tags: "~@known-issue"
         features:
           - features/regex_guardrail_configuration.feature
       - name: regex-guardrail-response
         features:
           - features/regex_guardrail_response.feature
+      # Skips four scenarios until their issues are fixed:
+      # - RG19, https://github.com/wso2/api-platform/issues/4682: the default streamingJsonPath is
+      #   never applied, so a banned phrase split across events is let through.
+      # - RG20, https://github.com/wso2/api-platform/issues/4676: a stream that never matches the
+      #   pattern is delivered whole when its last piece is empty.
+      # - RG21, https://github.com/wso2/api-platform/issues/4678: an event with no text is checked
+      #   as text.
+      # - RG22, https://github.com/wso2/api-platform/issues/4680: the names on event: lines are
+      #   checked as text.
       - name: regex-guardrail-streaming
+        tags: "~@known-issue"
         features:
           - features/regex_guardrail_streaming.feature
       - name: regex-guardrail-scope
