@@ -96,6 +96,7 @@ Feature: Request rewrite scope and chaining
 
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/orders?page=2" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/orders?page=2" to its upstream
 
     When I set header "Authorization" to "Basic cnItdXNlcjpyci1zZWNyZXQ="
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/orders?page=2"

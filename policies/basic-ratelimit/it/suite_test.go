@@ -27,7 +27,12 @@ import (
 	"github.com/wso2/gateway-controllers/policies/basic-ratelimit/it/steps"
 )
 
-var config = suite.Config{Register: steps.Register}
+var config = suite.Config{
+	// basic-auth and content-length-guardrail share a chain with the rate limit in the scenarios
+	// about other policies.
+	Companions:       []string{"basic-auth", "content-length-guardrail"},
+	RegisterWithBase: steps.Register,
+}
 
 func TestMain(m *testing.M) {
 	suite.Main(m, config)

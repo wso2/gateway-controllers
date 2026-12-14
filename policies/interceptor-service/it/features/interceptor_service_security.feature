@@ -64,6 +64,7 @@ Feature: Interceptor service policy against hostile and sensitive input
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/items" to its upstream
 
     When I send a "PUT" request to the "fault-injection" service at "/test/scripts/${CTX:apiName}" with body:
       """

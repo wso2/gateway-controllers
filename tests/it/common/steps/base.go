@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -264,6 +264,7 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.generateUniqueResourceName)
 	sc.Step(`^I generate a unique API context from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueContext)
+	sc.Step(`^I generate a UUID and store it as "([^"]*)"$`, stepscommon.GenerateUUIDAndStore)
 	sc.Step(`^I send a "([^"]*)" request( over HTTPS)? to "([^"]*)"$`, b.sendRequestOnListener)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" over HTTP/2$`, b.sendRequestOverHTTP2)
 	sc.Step(`^I send (\d+) "([^"]*)" requests to "([^"]*)"$`, b.sendRepeated)
@@ -306,6 +307,8 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.sendUntilBodyContains)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) and the response body contains "([^"]*)"$`,
 		b.sendUntilStatusAndBodyContains)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) and the response body contains "([^"]*)" with body:$`,
+		b.sendUntilStatusAndBodyContainsWithBody)
 }
 
 func (b *Base) responseSuccessful(ctx context.Context) error {
@@ -1312,6 +1315,17 @@ func (b *Base) sendUntilBodyContains(ctx context.Context, method, path, want str
 // cluster is still converging, and the same 503 later carries the upstream error text the
 // scenario asserts on. Waiting for both lets the assertion that follows read a settled response.
 func (b *Base) sendUntilStatusAndBodyContains(ctx context.Context, method, path string, wantStatus int, want string) error {
+	return b.sendUntilStatusAndBodyContainsWithBody(ctx, method, path, wantStatus, want, nil)
+}
+
+// sendUntilStatusAndBodyContainsWithBody polls until the answer has wantStatus and a body that
+// contains want, sending body with every request (none when body is nil). Waiting for an error
+// status by the status alone can stop at the gateway's own answer of that status while a route is
+// still being deployed, such as the policy engine's 500 before it holds the route's policy chain;
+// the body text tells the expected answer apart.
+func (b *Base) sendUntilStatusAndBodyContainsWithBody(
+	ctx context.Context, method, path string, wantStatus int, want string, body *godog.DocString,
+) error {
 	resolved, err := stepscommon.Expand(ctx, path)
 	if err != nil {
 		return err
@@ -1325,11 +1339,15 @@ func (b *Base) sendUntilStatusAndBodyContains(ctx context.Context, method, path 
 		return err
 	}
 	headers := b.scenarioHeaders(ctx)
+	payload, err := b.expandBody(ctx, body, headers)
+	if err != nil {
+		return err
+	}
 
 	return stepscommon.AwaitResponse(ctx,
 		func(ctx context.Context) (*httpx.Response, error) {
 			response, sendErr := b.funnel.Send(ctx, httpx.Request{
-				Method: strings.ToUpper(method), URL: url, Headers: headers,
+				Method: strings.ToUpper(method), URL: url, Body: payload, Headers: headers,
 				Host: b.requestHost(ctx),
 			})
 			if sendErr != nil {
