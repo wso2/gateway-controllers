@@ -98,9 +98,8 @@ Feature: Regex guardrail on streamed replies
 
   # RG19: The same streams with streamingJsonPath set to $.choices[0].delta.content, so the policy
   # reads each event's text and joins it: the split phrase is stopped at the event that completes
-  # it, and the clean stream arrives whole. This keeps checking that text is joined across events
-  # while the scenario above is a known issue; once #4682 is fixed, that scenario covers it and
-  # this one can be removed.
+  # it, and the clean stream arrives whole. So joining text across events is checked even though
+  # the default path is not applied (https://github.com/wso2/api-platform/issues/4682).
   Scenario: With streamingJsonPath set, a banned phrase split across events ends the stream
     Given I generate a unique value from "rg-stream-ban-path" and store it as "apiName"
     And I generate a unique API version from "rg-stream-ban-path" and store it as "apiVersion"
@@ -390,7 +389,8 @@ Feature: Regex guardrail on streamed replies
   # shows a reply written in parts is checked as one JSON body. The reply is split after
   # "message":, where JSON allows the blank line the testbench adds after each part. A reply that
   # contains "goodbye" is delivered whole. A reply that does not is replaced with only the
-  # guardrail's JSON error, with no part of the reply in front of it.
+  # guardrail's JSON error, with no part of the reply in front of it. The status of the refused
+  # reply is not checked: it goes out with the first part, before the reply can be checked.
   Scenario: A JSON reply sent in parts is checked as a whole when it ends
     Given I generate a unique value from "rg-chunked" and store it as "apiName"
     And I generate a unique API version from "rg-chunked" and store it as "apiVersion"

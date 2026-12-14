@@ -40,7 +40,7 @@ Feature: Regex guardrail on a live API
   # - the pattern becomes ^Hello$, so "Hello" passes and "ORDER-1" is refused;
   # - invert is set to true on ^Hello$, so "ORDER-1" passes and "Hello" is refused;
   # - the policy is removed, so "Hello", which the inverted pattern refused, passes again, and
-  #   "ORDER-1" still passes, which shows the earlier ^Hello$ pattern does not apply any more.
+  #   "ORDER-1" still passes, so no earlier pattern applies.
   Scenario: Changing the pattern, inverting it and removing the policy take effect without a restart
     Given I generate a unique value from "rg-live" and store it as "apiName"
     And I generate a unique API version from "rg-live" and store it as "apiVersion"

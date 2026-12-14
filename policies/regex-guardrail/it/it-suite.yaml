@@ -32,8 +32,8 @@ defaults:
     propagation: 60s
 
 blocks:
-  # Every scenario creates and deletes its own uniquely named API, so the runners share no state
-  # and run at the same time.
+  # Every scenario uses its own uniquely named API, and the log and analytics checks filter on that
+  # API's path, so the runners can run at the same time.
   - name: regex-guardrail
     parallel: 4
     components:
