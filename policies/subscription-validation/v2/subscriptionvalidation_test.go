@@ -545,7 +545,7 @@ func TestRejectionErrorCodes(t *testing.T) {
 		p := newPolicy(defaultCfg(), store)
 		ctx := headerCtxWithToken("api-1", "tok-wrong", "")
 		resp := mustImmediate(t, p.OnRequestHeaders(context.Background(), ctx, make(map[string]interface{})))
-		assertBody(t, resp, `{"error":"forbidden","message":"Subscription required for this API"}`)
+		assertBody(t, resp, `{"error":"forbidden","message":"Subscription required for this API: this subscription key has no active subscription to this API; the subscription may be suspended, or the key may be for another API"}`)
 		if resp.Fault.Code != policy.FaultCodeSubscriptionInactive {
 			t.Fatalf("expected Error.Code=%q, got %q", policy.FaultCodeSubscriptionInactive, resp.Fault.Code)
 		}
@@ -558,7 +558,7 @@ func TestRejectionErrorCodes(t *testing.T) {
 		p := newPolicy(defaultCfg(), newStore(nil))
 		ctx := headerCtxWithToken("api-1", "", "")
 		resp := mustImmediate(t, p.OnRequestHeaders(context.Background(), ctx, make(map[string]interface{})))
-		assertBody(t, resp, `{"error":"forbidden","message":"Subscription required for this API: no subscription token or application identity provided"}`)
+		assertBody(t, resp, `{"error":"forbidden","message":"Subscription required for this API: no subscription key was sent; send it in the Subscription-Key header"}`)
 		if resp.Fault.Code != policy.FaultCodeAuthMissingCredentials {
 			t.Fatalf("expected Error.Code=%q, got %q", policy.FaultCodeAuthMissingCredentials, resp.Fault.Code)
 		}

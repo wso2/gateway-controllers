@@ -109,19 +109,25 @@ Inside the `gateway/build.yaml`, ensure the policy modules are added under `poli
   gomodule: github.com/wso2/gateway-controllers/policies/subscription-token-ratelimit@v1
 ```
 
+## Rate Limit Headers
+
+Every response to a request the policy counted, not only a rejection, carries the condition's `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (Unix time), `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (seconds) and `RateLimit-Policy` (`<limit>;w=<window seconds>`) headers, in the format of the rejection below.
+
 ## Rate Limit Exceeded Response
 
-When a window with `onExceed: reject` is used up, the request is rejected with the same response shape `subscription-validation` v1 used for a plan limit:
+When a window with `onExceed: reject` is used up, the request is rejected with the response shape `subscription-validation` v1 used for a plan limit; the body also names the plan (`plan`) and the condition (`condition`) whose limit was used up:
 
 - **Status code:** `429`
 - **Body (example):**
   ```json
   {
     "error": "rate_limit_exceeded",
-    "message": "Subscription quota exceeded: 10000 tokens per 1 minute"
+    "message": "Subscription plan \"Gold\" limit exceeded: 10000 tokens per 1 minute",
+    "plan": "Gold",
+    "condition": "tokens"
   }
   ```
-- **Headers:** the violated window's `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (Unix time), `X-RateLimit-Full-Quota-Reset`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (seconds), `RateLimit-Full-Quota-Reset`, `RateLimit-Policy` (`<limit>;w=<window seconds>`) and `Retry-After`.
+- **Headers:** the violated window's `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (Unix time), `X-RateLimit-Full-Quota-Reset`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (seconds), `RateLimit-Full-Quota-Reset`, `RateLimit-Policy` (`<limit>;w=<window seconds>`) and `Retry-After`, as `subscription-validation` v1 sent them.
 
 Successful responses carry the advanced-ratelimit engine's rate-limit headers for the token windows.
 

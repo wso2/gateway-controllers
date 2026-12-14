@@ -28,6 +28,9 @@ import (
 	ratelimit "github.com/wso2/gateway-controllers/policies/advanced-ratelimit"
 )
 
+// metadataKeyDelegate records which limiter a request was counted against, for its response.
+const metadataKeyDelegate = "subscription-request-ratelimit:delegate"
+
 // SubscriptionRequestRateLimitPolicy counts each request against the plan's limits.
 type SubscriptionRequestRateLimitPolicy struct {
 	metadata     policy.PolicyMetadata
@@ -48,7 +51,7 @@ func (p *SubscriptionRequestRateLimitPolicy) Mode() policy.ProcessingMode {
 	return policy.ProcessingMode{
 		RequestHeaderMode:  policy.HeaderModeProcess,
 		RequestBodyMode:    policy.BodyModeSkip,
-		ResponseHeaderMode: policy.HeaderModeSkip,
+		ResponseHeaderMode: policy.HeaderModeProcess,
 		ResponseBodyMode:   policy.BodyModeSkip,
 	}
 }
@@ -91,12 +94,45 @@ func (p *SubscriptionRequestRateLimitPolicy) OnRequestHeaders(ctx context.Contex
 		return nil
 	}
 
+	if reqCtx.SharedContext != nil && reqCtx.SharedContext.Metadata != nil {
+		reqCtx.SharedContext.Metadata[metadataKeyDelegate] = key
+	}
 	resp, analytics := checkLimit(ctx, reqCtx, delegate, ec, plan.SubscriptionID, "requests", "Subscription plan request limit exceeded")
 	if resp != nil {
 		return *resp
 	}
 	if analytics != nil {
 		return policy.UpstreamRequestHeaderModifications{AnalyticsMetadata: analytics}
+	}
+	return nil
+}
+
+// requestDelegate returns the limiter this request was counted against, if it was.
+func (p *SubscriptionRequestRateLimitPolicy) requestDelegate(shared *policy.SharedContext) (policy.Policy, bool) {
+	if shared == nil {
+		return nil, false
+	}
+	key, _ := shared.Metadata[metadataKeyDelegate].(string)
+	if key == "" {
+		return nil, false
+	}
+	return p.cache.load(key)
+}
+
+// OnResponseHeaders adds the X-RateLimit-* headers of the limit the request was counted against to
+// every response, not only to a rejection.
+func (p *SubscriptionRequestRateLimitPolicy) OnResponseHeaders(ctx context.Context, respCtx *policy.ResponseHeaderContext,
+	params map[string]interface{}) policy.ResponseHeaderAction {
+	type responseHeaderPolicer interface {
+		OnResponseHeaders(context.Context, *policy.ResponseHeaderContext, map[string]interface{}) policy.ResponseHeaderAction
+	}
+	if respCtx == nil {
+		return nil
+	}
+	if d, ok := p.requestDelegate(respCtx.SharedContext); ok {
+		if rl, ok := d.(responseHeaderPolicer); ok {
+			return withEveryResponseHeaders(rl.OnResponseHeaders(ctx, respCtx, params))
+		}
 	}
 	return nil
 }

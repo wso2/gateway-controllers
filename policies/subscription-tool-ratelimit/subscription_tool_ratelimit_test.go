@@ -129,7 +129,7 @@ func TestBodyPathCountsToolCalls(t *testing.T) {
 		t.Fatalf("body is not JSON: %s", resp.Body)
 	}
 	if body.JSONRPC != "2.0" || string(body.ID) != `"call-1"` || body.Error.Code != -32000 ||
-		body.Error.Message != "Subscription quota exceeded: 2 tool calls per 1 hour" {
+		body.Error.Message != "Subscription plan limit exceeded: 2 tool calls per 1 hour" {
 		t.Fatalf("unexpected JSON-RPC body %s", resp.Body)
 	}
 	if resp.Fault == nil || resp.Fault.Code != policy.FaultCodeThrottledSubscription || resp.Fault.Type != policy.FaultTypeThrottling ||

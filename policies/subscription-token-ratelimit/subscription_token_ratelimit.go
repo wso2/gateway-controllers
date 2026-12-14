@@ -150,7 +150,7 @@ func (p *SubscriptionTokenRateLimitPolicy) requestDelegate(shared *policy.Shared
 	return p.cache.load(key)
 }
 
-// OnResponseHeaders lets the delegate prepare token counting and add its rate-limit headers.
+// OnResponseHeaders lets the delegate prepare token counting and add its X-RateLimit-* headers.
 func (p *SubscriptionTokenRateLimitPolicy) OnResponseHeaders(ctx context.Context, respCtx *policy.ResponseHeaderContext,
 	params map[string]interface{}) policy.ResponseHeaderAction {
 	type responseHeaderPolicer interface {
@@ -161,7 +161,7 @@ func (p *SubscriptionTokenRateLimitPolicy) OnResponseHeaders(ctx context.Context
 	}
 	if d, ok := p.requestDelegate(respCtx.SharedContext); ok {
 		if rl, ok := d.(responseHeaderPolicer); ok {
-			return rl.OnResponseHeaders(ctx, respCtx, params)
+			return withEveryResponseHeaders(rl.OnResponseHeaders(ctx, respCtx, params))
 		}
 	}
 	return nil

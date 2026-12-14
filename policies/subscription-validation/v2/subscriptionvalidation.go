@@ -38,6 +38,10 @@ const (
 	applicationIDMetadataKey     = "x-wso2-application-id"
 	forbiddenStatusCode          = 403
 	forbiddenMessage             = "Subscription required for this API"
+	// Why a request with a key, or an application, was refused. The store keeps no apart answer for a
+	// suspended subscription, so one message covers a key with no subscription and a suspended one.
+	noActiveSubscriptionForKey         = "this subscription key has no active subscription to this API; the subscription may be suspended, or the key may be for another API"
+	noActiveSubscriptionForApplication = "the application has no active subscription to this API; the subscription may be suspended"
 
 	// Metadata written by v1 as well.
 	billingCustomerIDMetadataKey     = "x-wso2-billing-customer-id"
@@ -185,7 +189,7 @@ func (p *SubscriptionValidationPolicy) OnRequestHeaders(ctx context.Context, req
 				hashed := policyenginev1.HashSubscriptionToken(token)
 				entry, ok := p.lookupByToken(apiID, hashed)
 				if !ok {
-					return p.forbiddenResponse("", policy.FaultCodeSubscriptionInactive, policy.FaultTypeAuthentication)
+					return p.forbiddenResponse(noActiveSubscriptionForKey, policy.FaultCodeSubscriptionInactive, policy.FaultTypeAuthentication)
 				}
 				writeSubscriptionMetadata(reqCtx.SharedContext, entry, "token:"+hashed)
 				return policy.UpstreamRequestHeaderModifications{
@@ -198,7 +202,7 @@ func (p *SubscriptionValidationPolicy) OnRequestHeaders(ctx context.Context, req
 				hashed := policyenginev1.HashSubscriptionToken(token)
 				entry, ok := p.lookupByToken(apiID, hashed)
 				if !ok {
-					return p.forbiddenResponse("", policy.FaultCodeSubscriptionInactive, policy.FaultTypeAuthentication)
+					return p.forbiddenResponse(noActiveSubscriptionForKey, policy.FaultCodeSubscriptionInactive, policy.FaultTypeAuthentication)
 				}
 				writeSubscriptionMetadata(reqCtx.SharedContext, entry, "token:"+hashed)
 				// Rewrite the live Cookie header, which is what goes upstream.
@@ -229,7 +233,7 @@ func (p *SubscriptionValidationPolicy) OnRequestHeaders(ctx context.Context, req
 					slog.Info("subscriptionValidation: no active subscription found (appId fallback)",
 						"apiId", apiID,
 						"applicationId", appID)
-					return p.forbiddenResponse("", policy.FaultCodeSubscriptionInactive, policy.FaultTypeAuthentication)
+					return p.forbiddenResponse(noActiveSubscriptionForApplication, policy.FaultCodeSubscriptionInactive, policy.FaultTypeAuthentication)
 				}
 				writeSubscriptionMetadata(reqCtx.SharedContext, entry, "app:"+appID)
 				return policy.UpstreamRequestHeaderModifications{}
@@ -237,7 +241,8 @@ func (p *SubscriptionValidationPolicy) OnRequestHeaders(ctx context.Context, req
 		}
 	}
 
-	return p.forbiddenResponse("no subscription token or application identity provided", policy.FaultCodeAuthMissingCredentials, policy.FaultTypeAuthentication)
+	return p.forbiddenResponse(fmt.Sprintf("no subscription key was sent; send it in the %s header", p.cfg.SubscriptionKeyHeader),
+		policy.FaultCodeAuthMissingCredentials, policy.FaultTypeAuthentication)
 }
 
 // lookupByToken returns the active subscription for a hashed token.

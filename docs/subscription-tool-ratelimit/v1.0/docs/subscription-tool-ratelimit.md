@@ -97,6 +97,10 @@ Inside the `gateway/build.yaml`, ensure the policy modules are added under `poli
   gomodule: github.com/wso2/gateway-controllers/policies/subscription-tool-ratelimit@v1
 ```
 
+## Rate Limit Headers
+
+Every response to a request the policy counted, not only a rejection, carries the condition's `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (Unix time), `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (seconds) and `RateLimit-Policy` (`<limit>;w=<window seconds>`) headers, in the format of the rejection below.
+
 ## Rate Limit Exceeded Response
 
 When a window with `onExceed: reject` is used up, the call is rejected with `429` and a JSON-RPC error envelope carrying the request's id (`null` when the request's id is not known, as on an MCP 2026-07-28 request decided from its headers):
@@ -107,7 +111,7 @@ When a window with `onExceed: reject` is used up, the call is rejected with `429
   "id": 7,
   "error": {
     "code": -32000,
-    "message": "Subscription quota exceeded: 20 tool calls per 1 hour"
+    "message": "Subscription plan \"Gold\" limit exceeded: 20 tool calls per 1 hour"
   }
 }
 ```

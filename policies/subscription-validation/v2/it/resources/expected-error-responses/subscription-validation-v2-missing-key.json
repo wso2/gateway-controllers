@@ -1,7 +1,7 @@
 {
   "body": {
     "error": "forbidden",
-    "message": "Subscription required for this API: no subscription token or application identity provided"
+    "message": "Subscription required for this API: no subscription key was sent; send it in the Subscription-Key header"
   },
   "headers": {
     "content-type": "application/json"

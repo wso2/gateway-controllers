@@ -118,9 +118,18 @@ When validation fails, the policy returns an immediate JSON error response and s
     ```json
     {
       "error": "forbidden",
-      "message": "Subscription required for this API"
+      "message": "Subscription required for this API: this subscription key has no active subscription to this API; the subscription may be suspended, or the key may be for another API"
     }
     ```
+  - The message says why, after `Subscription required for this API: `:
+
+    | Case | Message |
+    |---|---|
+    | No subscription key, and no application identity | `no subscription key was sent; send it in the Subscription-Key header` (the configured header) |
+    | A key with no active subscription to the API | `this subscription key has no active subscription to this API; the subscription may be suspended, or the key may be for another API` |
+    | An application with no active subscription to the API | `the application has no active subscription to this API; the subscription may be suspended` |
+
+    The gateway's subscription store answers alike for a suspended subscription and for none, so one message covers both.
 
 ## Adding the Policy Module
 

@@ -46,6 +46,7 @@ import (
 const (
 	metadataKeySubscriptionID = "x-wso2-subscription-id"
 	metadataKeyPlanID         = "x-wso2-subscription-plan-id"
+	metadataKeyPlanName       = "x-wso2-subscription-plan-name"
 	metadataKeyPlanConditions = "x-wso2-subscription-plan-conditions"
 )
 
@@ -373,7 +374,7 @@ func checkLimit(ctx context.Context, reqCtx *policy.RequestHeaderContext, delega
 		return nil, quotaMetadata(ec.ID, quotaOver, quotaAllowed, limit)
 	}
 	slog.Debug("subscription limit exceeded", "condition", ec.ID, "subscriptionId", subscriptionID)
-	resp := throttledResponse(immediate, unit, faultMessage)
+	resp := throttledResponse(immediate, unit, faultMessage, planName(reqCtx.SharedContext), ec.ID)
 	metadata := quotaMetadata(ec.ID, quotaOver, quotaRejected, limit)
 	resp.AnalyticsMetadata = metadata
 	return &resp, metadata
@@ -489,9 +490,21 @@ func exceededLimit(h map[string]string, unit string) string {
 
 var windowParamPattern = regexp.MustCompile(`;w=(\d+)`)
 
-// throttledResponse renders the delegate's rejection the way subscription-validation v1 did:
-// the same body, RateLimit/X-RateLimit/Retry-After headers and fault code.
-func throttledResponse(delegated policy.ImmediateResponse, unit, faultMessage string) policy.ImmediateResponse {
+// planName is the name of the subscription's plan, as subscription-validation v2 recorded it; empty
+// when it recorded none.
+func planName(shared *policy.SharedContext) string {
+	if shared == nil || shared.Metadata == nil {
+		return ""
+	}
+	name, _ := shared.Metadata[metadataKeyPlanName].(string)
+	return strings.TrimSpace(name)
+}
+
+// throttledResponse renders the delegate's rejection with the fault code and the X-RateLimit-*,
+// RateLimit-* and Retry-After headers subscription-validation v1 used. The body says which plan's
+// limit was used up, and which condition: "error" and "message" as v1 had them, plus "plan" and
+// "condition".
+func throttledResponse(delegated policy.ImmediateResponse, unit, faultMessage, plan, conditionID string) policy.ImmediateResponse {
 	h := delegated.Headers
 	limit, hasLimit := headerInt(h, "x-ratelimit-limit")
 	remaining, _ := headerInt(h, "x-ratelimit-remaining")
@@ -501,14 +514,24 @@ func throttledResponse(delegated policy.ImmediateResponse, unit, faultMessage st
 		windowSeconds, _ = strconv.ParseInt(m[1], 10, 64)
 	}
 
-	message := "Subscription quota exceeded"
-	if described := exceededLimit(h, unit); described != "" {
-		message = "Subscription quota exceeded: " + described
+	message := "Subscription plan limit exceeded"
+	if plan != "" {
+		message = fmt.Sprintf("Subscription plan %q limit exceeded", plan)
 	}
-	body, err := json.Marshal(map[string]string{
+	if described := exceededLimit(h, unit); described != "" {
+		message += ": " + described
+	}
+	payload := map[string]string{
 		"error":   "rate_limit_exceeded",
 		"message": message,
-	})
+	}
+	if plan != "" {
+		payload["plan"] = plan
+	}
+	if conditionID != "" {
+		payload["condition"] = conditionID
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		body = []byte(`{"error":"rate_limit_exceeded","message":"subscription quota exceeded"}`)
 	}
@@ -558,6 +581,51 @@ func throttledResponse(delegated policy.ImmediateResponse, unit, faultMessage st
 			Message:   faultMessage,
 		},
 	}
+}
+
+// withEveryResponseHeaders turns the delegate's response headers into the ones subscription-validation
+// v1 used on a rejection, so a request within its limits gets the same headers: X-RateLimit-Limit,
+// -Remaining and -Reset (Unix time), and RateLimit-Limit, -Remaining, -Reset (seconds) and -Policy
+// (<limit>;w=<window seconds>). The delegate's own RateLimit and RateLimit-Policy structured fields,
+// in a later draft's format, are replaced by these; its other effects are kept as they are.
+func withEveryResponseHeaders(action policy.ResponseHeaderAction) policy.ResponseHeaderAction {
+	mods, ok := action.(policy.DownstreamResponseHeaderModifications)
+	if !ok {
+		return action
+	}
+	in := map[string]string{}
+	for name, value := range mods.HeadersToSet {
+		in[strings.ToLower(name)] = value
+	}
+	out := map[string]string{}
+	limit, hasLimit := headerInt(in, "x-ratelimit-limit")
+	remaining, hasRemaining := headerInt(in, "x-ratelimit-remaining")
+	resetUnix, hasReset := headerInt(in, "x-ratelimit-reset")
+	if hasLimit {
+		out["x-ratelimit-limit"] = strconv.FormatInt(limit, 10)
+		out["ratelimit-limit"] = strconv.FormatInt(limit, 10)
+		if m := windowParamPattern.FindStringSubmatch(in["ratelimit-policy"]); m != nil {
+			out["ratelimit-policy"] = fmt.Sprintf("%d;w=%s", limit, m[1])
+		}
+	}
+	if hasRemaining {
+		if remaining < 0 {
+			remaining = 0
+		}
+		out["x-ratelimit-remaining"] = strconv.FormatInt(remaining, 10)
+		out["ratelimit-remaining"] = strconv.FormatInt(remaining, 10)
+	}
+	if hasReset {
+		seconds := resetUnix - time.Now().Unix()
+		if seconds < 0 {
+			seconds = 0
+		}
+		out["x-ratelimit-reset"] = strconv.FormatInt(resetUnix, 10)
+		out["ratelimit-reset"] = strconv.FormatInt(seconds, 10)
+	}
+	mods.HeadersToSet = out
+	mods.HeadersToAppend = nil
+	return mods
 }
 
 // headerInt reads an integer header the delegate set; its keys are lower case.

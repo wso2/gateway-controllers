@@ -100,9 +100,12 @@ func TestEnforcesRequestCountWindow(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		assertAllowed(t, send(p, reqCtx(t, "sub-1", "plan-1", conds)), i)
 	}
-	resp := assertThrottled(t, send(p, reqCtx(t, "sub-1", "plan-1", conds)))
+	throttled := reqCtx(t, "sub-1", "plan-1", conds)
+	throttled.SharedContext.Metadata[metadataKeyPlanName] = "Gold"
+	resp := assertThrottled(t, send(p, throttled))
 
-	if got, want := string(resp.Body), `{"error":"rate_limit_exceeded","message":"Subscription quota exceeded: 3 requests per 1 minute"}`; got != want {
+	// The body names the plan and the condition whose limit was used up.
+	if got, want := string(resp.Body), `{"condition":"requests","error":"rate_limit_exceeded","message":"Subscription plan \"Gold\" limit exceeded: 3 requests per 1 minute","plan":"Gold"}`; got != want {
 		t.Fatalf("body = %s, want %s", got, want)
 	}
 	if resp.Fault.Message != "Subscription plan request limit exceeded" {
@@ -140,7 +143,7 @@ func TestStrictestWindowWins(t *testing.T) {
 	if resp.Headers["RateLimit-Policy"] != "2;w=18000" {
 		t.Fatalf("RateLimit-Policy = %q, want the 5 hour window", resp.Headers["RateLimit-Policy"])
 	}
-	if want := `{"error":"rate_limit_exceeded","message":"Subscription quota exceeded: 2 requests per 5 hours"}`; string(resp.Body) != want {
+	if want := `{"condition":"requests","error":"rate_limit_exceeded","message":"Subscription plan limit exceeded: 2 requests per 5 hours"}`; string(resp.Body) != want {
 		t.Fatalf("body = %s", resp.Body)
 	}
 }
@@ -317,5 +320,48 @@ func TestResolveConditionDefaults(t *testing.T) {
 		Params: json.RawMessage(`{"limits":[{"count":6,"timeUnit":"DAY"}],"onExceed":"allow"}`)})
 	if other.Signature == ec.Signature || other.Reject {
 		t.Fatalf("expected a new signature for new limits and allow, got %+v", other)
+	}
+}
+
+// A request within its limit gets the same X-RateLimit-* and RateLimit-* headers as a rejection, in
+// v1's format, not the delegate's structured RateLimit field.
+func TestEveryResponseCarriesXRateLimitHeaders(t *testing.T) {
+	p := newPolicy(t, "r-headers", nil)
+	rc := reqCtx(t, "sub-h", "plan-h", cond(5, "reject"))
+	assertAllowed(t, send(p, rc), 1)
+
+	action := p.OnResponseHeaders(context.Background(), &policy.ResponseHeaderContext{
+		SharedContext:   rc.SharedContext,
+		ResponseStatus:  200,
+		ResponseHeaders: policy.NewHeaders(nil),
+	}, nil)
+	mods, ok := action.(policy.DownstreamResponseHeaderModifications)
+	if !ok {
+		t.Fatalf("response action = %#v, want header modifications", action)
+	}
+	h := mods.HeadersToSet
+	for k, want := range map[string]string{
+		"x-ratelimit-limit": "5", "x-ratelimit-remaining": "4",
+		"ratelimit-limit": "5", "ratelimit-remaining": "4", "ratelimit-policy": "5;w=60",
+	} {
+		if h[k] != want {
+			t.Fatalf("header %s = %q, want %q (%v)", k, h[k], want, h)
+		}
+	}
+	for _, k := range []string{"x-ratelimit-reset", "ratelimit-reset"} {
+		if _, err := strconv.ParseInt(h[k], 10, 64); err != nil {
+			t.Fatalf("header %s = %q is not a number", k, h[k])
+		}
+	}
+	if _, ok := h["ratelimit"]; ok || len(h) != 7 {
+		t.Fatalf("headers = %v, want the seven v1 headers only", h)
+	}
+
+	// A request that wasn't counted (no subscription recorded) gets none.
+	if got := p.OnResponseHeaders(context.Background(), &policy.ResponseHeaderContext{
+		SharedContext: &policy.SharedContext{Metadata: map[string]interface{}{}}, ResponseStatus: 200,
+		ResponseHeaders: policy.NewHeaders(nil),
+	}, nil); got != nil {
+		t.Fatalf("uncounted request: action = %#v, want none", got)
 	}
 }

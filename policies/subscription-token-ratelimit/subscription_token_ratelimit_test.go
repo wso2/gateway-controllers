@@ -165,7 +165,7 @@ func TestTokenRejectionLooksLikeV1(t *testing.T) {
 		resp.Fault.Message != "Subscription plan token limit exceeded" {
 		t.Fatalf("unexpected rejection %d %#v", resp.StatusCode, resp.Fault)
 	}
-	if want := `{"error":"rate_limit_exceeded","message":"Subscription quota exceeded: 80 tokens per 1 day"}`; string(resp.Body) != want {
+	if want := `{"condition":"tokens","error":"rate_limit_exceeded","message":"Subscription plan limit exceeded: 80 tokens per 1 day"}`; string(resp.Body) != want {
 		t.Fatalf("body = %s, want %s", resp.Body, want)
 	}
 	if resp.Headers["X-RateLimit-Limit"] != "80" || resp.Headers["X-RateLimit-Remaining"] != "0" || resp.Headers["Retry-After"] == "" {
