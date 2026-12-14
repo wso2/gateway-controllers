@@ -258,3 +258,41 @@ func TestTokenCostSources(t *testing.T) {
 		t.Fatalf("expected no completion sources, got %v", got)
 	}
 }
+
+// A template that reports tokens in a response header is charged what the provider's response
+// says: 80 prompt tokens in "x-prompt" use up an 80-token quota, so the next call is rejected.
+func TestTokenUsageFromResponseHeaderExhaustsQuota(t *testing.T) {
+	storeTemplate(t, "header-provider", map[string]interface{}{
+		"promptTokens": map[string]interface{}{"identifier": "x-prompt", "location": "header"},
+	})
+	p := newPolicy(t)
+	conds := tokenConditions(80, "prompt", "reject")
+	callWithHeader := func() policy.RequestHeaderAction {
+		md := map[string]interface{}{
+			metadataKeyProviderName: "header-provider", metadataKeySubscriptionID: "sub-h",
+			metadataKeyPlanID: "plan-1", metadataKeyPlanConditions: conds,
+		}
+		shared := &policy.SharedContext{APIId: "api-1", APIName: t.Name(), APIKind: policy.APIKindLlmProvider, Metadata: md}
+		action := p.OnRequestHeaders(context.Background(), &policy.RequestHeaderContext{
+			SharedContext: shared, Headers: policy.NewHeaders(nil), Method: "POST", Path: "/chat/completions",
+		}, nil)
+		if isBlocked(action) {
+			return action
+		}
+		headers := policy.NewHeaders(map[string][]string{"content-type": {"application/json"}, "x-prompt": {"80"}})
+		p.OnResponseHeaders(context.Background(), &policy.ResponseHeaderContext{
+			SharedContext: shared, ResponseHeaders: headers, ResponseStatus: 200,
+		}, nil)
+		p.OnResponseBody(context.Background(), &policy.ResponseContext{
+			SharedContext: shared, ResponseHeaders: headers, ResponseStatus: 200,
+			ResponseBody: &policy.Body{Content: []byte(`{}`), Present: true, EndOfStream: true},
+		}, nil)
+		return action
+	}
+	if isBlocked(callWithHeader()) {
+		t.Fatal("the first call was rejected")
+	}
+	if !isBlocked(callWithHeader()) {
+		t.Fatal("80 tokens reported in the response header did not use up the 80-token quota")
+	}
+}
