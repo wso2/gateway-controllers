@@ -74,3 +74,86 @@ Feature: Regex guardrail analytics
       | request breaks the pattern  | req      | {"request":{"regex":"^ORDER-[0-9]+$"}}                 | REQUEST   | Violation of regular expression detected. |                |
       | request jsonPath unreadable | req-path | {"request":{"jsonPath":"$.missing","regex":".*"}}      | REQUEST   | Error extracting value from JSONPath      |                |
       | response breaks the pattern | resp     | {"response":{"enabled":true,"regex":"^ORDER-[0-9]+$"}} | RESPONSE  | Violation of regular expression detected. | /scripted/chat |
+
+  # RG26: Each refusal also gives the gateway a fault: a code, a type, a direction and a
+  # description. The client normally sees none of them. error-response-formatter, attached under
+  # faultPolicies, copies them into the error body so the test can read them. The description
+  # names the pattern for a pattern violation and the extraction error when jsonPath cannot be
+  # read. Fault policies exist only on gateways after 1.2.0, so the scenario is skipped on older
+  # ones.
+  Scenario Outline: A refusal reports its fault to the API's fault policies (<case>)
+    Given the gateway version satisfies ">1.2.0"
+    And I generate a unique value from "rg-fault-<key>" and store it as "apiName"
+    And I generate a unique API version from "rg-fault-<key>" and store it as "apiVersion"
+    And I generate a unique API context from "/rg-fault-<key>" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                |
+      | name                   | ${CTX:apiName}                                                                                                                                                           |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                           |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                                        |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                               |
+      | spec.upstream.main.url | http://testbench:3008                                                                                                                                                    |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/scripted/chat","policies":[{"name":"regex-guardrail","version":"v1","params":<params>}]}]                   |
+      | spec.faultPolicies     | [{"name":"error-response-formatter","version":"v1","params":{"template":{"code":"${Code}","type":"${Type}","direction":"${Direction}","description":"${Description}"}}}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/scripted/chat" with body:
+      """
+      {"messages":[{"role":"user","content":"Hello"}],"x_testbench_reply":{"body":<reply>}}
+      """
+    Then the response status code should be 422
+    And the JSON response field "code" should be "<code>"
+    And the JSON response field "type" should be "<type>"
+    And the JSON response field "direction" should be "<direction>"
+    And the JSON response field "description" should contain "<description>"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+    Examples:
+      | case                         | key       | params                                                 | reply                                      | code   | type       | direction | description                                 |
+      | request breaks the pattern   | req       | {"request":{"regex":"^ORDER-[0-9]+$"}}                 | {"choices":[{"message":{"content":"Hi"}}]} | 906205 | guardrail  | Request   | Violated regular expression: ^ORDER-[0-9]+$ |
+      | request jsonPath unreadable  | req-path  | {"request":{"jsonPath":"$.missing","regex":".*"}}      | {"choices":[{"message":{"content":"Hi"}}]} | 960001 | validation | Request   | Error extracting value from JSONPath        |
+      | response breaks the pattern  | resp      | {"response":{"enabled":true,"regex":"^ORDER-[0-9]+$"}} | {"choices":[{"message":{"content":"Hi"}}]} | 906205 | guardrail  | Response  | Violated regular expression: ^ORDER-[0-9]+$ |
+      | response jsonPath unreadable | resp-path | {"response":{"enabled":true,"regex":".*"}}             | {"error":"no content"}                     | 960000 | mediation  | Response  | Error extracting value from JSONPath        |
+
+  # RG26: A streamed reply that breaks the pattern also gives the gateway a fault, but by then the
+  # status and the first events have already reached the client, so a fault policy cannot change
+  # the reply. log-message, attached under faultPolicies, only writes a record to the gateway log,
+  # so the test reads the fault there: its code and its type.
+  Scenario: A streamed reply that breaks the pattern reports its fault to the API's fault policies
+    Given the gateway version satisfies ">1.2.0"
+    And I generate a unique value from "rg-fault-stream" and store it as "apiName"
+    And I generate a unique API version from "rg-fault-stream" and store it as "apiVersion"
+    And I generate a unique API context from "/rg-fault-stream" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                                                                                                            |
+      | name                   | ${CTX:apiName}                                                                                                                                                                                                                                                       |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                                                                                                                       |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                                                                                                                                    |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                                                                                                           |
+      | spec.upstream.main.url | http://testbench:3008                                                                                                                                                                                                                                                |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/scripted/chat","policies":[{"name":"regex-guardrail","version":"v1","params":{"response":{"enabled":true,"regex":"secret password","invert":true,"streamingJsonPath":"$.choices[0].delta.content"}}}]}] |
+      | spec.faultPolicies     | [{"name":"log-message","version":"v1","params":{"fault":{}}}]                                                                                                                                                                                                        |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/scripted/chat" with body:
+      """
+      {"x_testbench_reply":{"eventDelayMs":200,"events":[{"choices":[{"delta":{"content":"Hello. "}}]},{"choices":[{"delta":{"content":"The secret password is 1234."}}]},"data: [DONE]"]}}
+      """
+    Then the response status code should be 200
+    And the response body should contain "Hello. "
+    And the response body should contain "REGEX_GUARDRAIL"
+    And the response body should not contain "1234"
+    And the "gateway-runtime" service logs should have exactly 1 line containing:
+      | ${CTX:apiContext}/${CTX:apiVersion}/scripted/chat |
+      | FAULT                                             |
+      | error-code\":\"906205                             |
+      | error-type\":\"guardrail                          |
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
