@@ -7,5 +7,17 @@
     "Guardrails",
     "AI"
   ],
-  "description": "Validates the word count of request or response body content.\nSupports JSONPath extraction to validate specific fields within JSON payloads.\nCan be configured with min/max word count constraints and inverted logic.\nSupports separate configuration for request and response phases.\nSupports SSE streaming responses with configurable streaming JSONPath extraction."
+  "description": "Validates the word count of request or response body content.\nSupports JSONPath extraction to validate specific fields within JSON payloads.\nCan be configured with min/max word count constraints and inverted logic.\nSupports separate configuration for request and response phases.\nSupports SSE streaming responses with configurable streaming JSONPath extraction.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    }
+  }
 }
