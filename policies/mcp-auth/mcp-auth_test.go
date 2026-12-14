@@ -1880,3 +1880,49 @@ func TestSetChallenge_ReplacesDelegatedChallengeInAnyCase(t *testing.T) {
 		t.Fatalf("other headers must be kept: %v", headers)
 	}
 }
+
+// TestOnRequestBody_TokenChecksForwardedToJWTAuth guards against a fail-open: mcp-auth must hand
+// jwt-auth's token checks (audiences, claims, requiredClaims, scopes) over, or a token minted
+// for another resource would be accepted.
+func TestOnRequestBody_TokenChecksForwardedToJWTAuth(t *testing.T) {
+	privateKey, publicKey := generateRSATestKeys(t)
+	jwksServer := createMcpTestJWKSServer(t, publicKey, "test-kid")
+	defer jwksServer.Close()
+
+	token := createMcpTestToken(t, privateKey, map[string]interface{}{
+		"sub": "user123", "iss": "https://issuer.example.com", "aud": "https://other-mcp.example.com",
+		"scope": "read", "tier": "free",
+	})
+	cases := []struct {
+		name   string
+		extra  map[string]any
+		reject bool
+	}{
+		{"no checks (positive control)", nil, false},
+		{"matching audience", map[string]any{"audiences": []any{"https://other-mcp.example.com"}}, false},
+		{"wrong audience", map[string]any{"audiences": []any{"https://mcp-a.example.com"}}, true},
+		{"requiredClaims mismatch", map[string]any{"requiredClaims": map[string]any{"tier": "gold"}}, true},
+		{"claims mismatch", map[string]any{"claims": map[string]any{"allOf": []any{map[string]any{"claim": "tier", "values": []any{"gold"}}}}}, true},
+		{"scopes missing", map[string]any{"scopes": map[string]any{"allOf": []any{"write"}}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := createTestPolicy()
+			ctx := createMockRequestBodyContext(map[string][]string{"authorization": {"Bearer " + token}})
+			ctx.Method, ctx.Path, ctx.OperationPath = "POST", "/mcp", "/mcp"
+			params := map[string]any{
+				"headerName": "Authorization", "authHeaderScheme": "Bearer", "onFailureStatusCode": 401,
+				"errorMessageFormat": "json",
+				"keyManagers": []any{map[string]any{"name": "test-issuer", "issuer": "https://issuer.example.com",
+					"jwks": map[string]any{"remote": map[string]any{"uri": jwksServer.URL + "/jwks.json"}}}},
+			}
+			for k, v := range tc.extra {
+				params[k] = v
+			}
+			_, rejected := p.OnRequestBody(context.Background(), ctx, params).(policy.ImmediateResponse)
+			if rejected != tc.reject {
+				t.Fatalf("rejected=%v, want %v", rejected, tc.reject)
+			}
+		})
+	}
+}
