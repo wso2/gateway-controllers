@@ -39,7 +39,7 @@ blocks:
   # token, so the runners run at the same time. The overlay adds the jwt-auth key manager the
   # application identity runner uses; it changes nothing for an API that does not attach jwt-auth.
   - name: subscription-validation
-    parallel: 4
+    parallel: 5
     components:
       - name: platform-gateway
         db:
@@ -59,3 +59,6 @@ blocks:
       - name: subscription-validation-rate-limits
         features:
           - features/subscription_validation_rate_limits.feature
+      - name: subscription-validation-lifecycle
+        features:
+          - features/subscription_validation_lifecycle.feature
