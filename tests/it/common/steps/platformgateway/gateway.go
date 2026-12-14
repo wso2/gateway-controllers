@@ -3465,11 +3465,7 @@ func (g *Gateway) mutateResource(
 	if err != nil || resp == nil || !resp.Succeeded() {
 		return nil //nolint:nilerr // the response is the assertion; the next Then reads it
 	}
-	if method == http.MethodDelete {
-		expectDeletedInDump(ctx, collection, dumpHandle)
-	} else {
-		expectInDump(ctx, dumpHandle, dumpPresent)
-	}
+	expectAfterMutation(ctx, method, collection, dumpHandle, dumpPresent)
 	resourceID := resolvedID
 	if method == http.MethodPost {
 		if resourceID == "" && expandedBody != "" {
@@ -3599,6 +3595,22 @@ func expectInDump(ctx context.Context, handle string, present bool) {
 	}
 	expectations[handle] = present
 	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
+}
+
+// expectAfterMutation records what the config dump must show once a mutation the controller
+// accepted has landed.
+//
+// The controller's config dump lists APIs, not Backends: a Backend's name is in it only while an
+// API names it. Waiting for the name would time out for a Backend no API uses yet, so creating or
+// updating a Backend sets no expectation.
+func expectAfterMutation(ctx context.Context, method, collection, handle string, present bool) {
+	switch {
+	case method == http.MethodDelete:
+		expectDeletedInDump(ctx, collection, handle)
+	case collection == collBackends:
+	default:
+		expectInDump(ctx, handle, present)
+	}
 }
 
 // expectDeletedInDump records what the config dump must show after handle is deleted from

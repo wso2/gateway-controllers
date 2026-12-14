@@ -95,15 +95,16 @@ func TestGetPolicy_ParameterRules(t *testing.T) {
 	}
 }
 
-// An empty or missing targetUpstream leaves the route's own upstream in place, as in v1.0, and a
-// name is passed on exactly as written.
+// An empty, blank or missing targetUpstream leaves the route's own upstream in place, as in v1.0.
+// Space around a name is dropped, so the policy routes to the name the gateway controller reads
+// when it decides which Backend the API holds; the name itself is passed on as written.
 func TestOnRequestHeaders_TargetUpstreamAsWritten(t *testing.T) {
-	for _, params := range []map[string]interface{}{{"targetUpstream": ""}, {}} {
+	for _, params := range []map[string]interface{}{{"targetUpstream": ""}, {"targetUpstream": "  "}, {}} {
 		p := newPolicy(t, params)
 		mustKeepRoute(t, p.OnRequestHeaders(context.Background(), request(), nil))
 	}
-	p := newPolicy(t, map[string]interface{}{"targetUpstream": "Alt-Upstream "})
-	mustTarget(t, p.OnRequestHeaders(context.Background(), request(), nil), "Alt-Upstream ")
+	p := newPolicy(t, map[string]interface{}{"targetUpstream": " Alt-Upstream "})
+	mustTarget(t, p.OnRequestHeaders(context.Background(), request(), nil), "Alt-Upstream")
 }
 
 // targetUpstream keeps its v1.0 meaning when it names one of the API's upstream definitions: the

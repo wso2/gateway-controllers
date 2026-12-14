@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -15,9 +16,11 @@ type DynamicEndpointPolicy struct {
 	targetUpstream string
 }
 
-// GetPolicy is the v1alpha2 factory entry point (loaded by v1alpha2 kernels). targetUpstream is
-// taken as written: names match exactly, and a present but empty value leaves the route's own
-// upstream in place. A value that isn't a string fails here rather than routing nowhere.
+// GetPolicy is the v1alpha2 factory entry point (loaded by v1alpha2 kernels). Space around
+// targetUpstream is dropped, as the gateway controller drops it when it works out which Backend
+// an API names; otherwise names match exactly. A present but empty value leaves the route's own
+// upstream in place. A value that isn't a string fails here: the parameter schema refuses one
+// at deploy time, so it can only come from a configuration that was never validated.
 func GetPolicy(
 	metadata policy.PolicyMetadata,
 	params map[string]interface{},
@@ -30,7 +33,7 @@ func GetPolicy(
 		if !ok {
 			return nil, fmt.Errorf("dynamic-endpoint: targetUpstream must be a string")
 		}
-		p.targetUpstream = target
+		p.targetUpstream = strings.TrimSpace(target)
 	}
 	return p, nil
 }
