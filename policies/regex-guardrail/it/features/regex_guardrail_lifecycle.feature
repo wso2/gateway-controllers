@@ -62,6 +62,7 @@ Feature: Regex guardrail on a live API
       """
     Then the response status code should be 200
     And the JSON response field "method" should be "POST"
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"messages":[{"role":"user","content":"Hello"}]}
@@ -80,11 +81,13 @@ Feature: Regex guardrail on a live API
       | spec.upstream.main.url | http://testbench:3000                                                                                                                                                |
       | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat","policies":[{"name":"regex-guardrail","version":"v1","params":{"request":{"regex":"^Hello$"}}}]}] |
     Then the API update response should indicate successful deployment
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
       """
       {"messages":[{"role":"user","content":"Hello"}]}
       """
     Then the JSON response field "method" should be "POST"
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"messages":[{"role":"user","content":"ORDER-1"}]}
@@ -103,11 +106,13 @@ Feature: Regex guardrail on a live API
       | spec.upstream.main.url | http://testbench:3000                                                                                                                                                              |
       | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat","policies":[{"name":"regex-guardrail","version":"v1","params":{"request":{"regex":"^Hello$","invert":true}}}]}] |
     Then the API update response should indicate successful deployment
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
       """
       {"messages":[{"role":"user","content":"ORDER-1"}]}
       """
     Then the JSON response field "method" should be "POST"
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"messages":[{"role":"user","content":"Hello"}]}
@@ -126,11 +131,13 @@ Feature: Regex guardrail on a live API
       | spec.upstream.main.url | http://testbench:3000                                                |
       | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat"}] |
     Then the API update response should indicate successful deployment
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
       """
       {"messages":[{"role":"user","content":"Hello"}]}
       """
     Then the JSON response field "method" should be "POST"
+
     When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
       """
       {"messages":[{"role":"user","content":"ORDER-1"}]}

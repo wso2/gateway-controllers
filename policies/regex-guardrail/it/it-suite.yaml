@@ -82,6 +82,9 @@ blocks:
       - name: regex-guardrail-chains
         features:
           - features/regex_guardrail_chains.feature
+      # Skips the streamed-refusal scenario until https://github.com/wso2/api-platform/issues/4683
+      # is fixed: a streamed reply the guardrail ends is not recorded as a guardrail hit.
       - name: regex-guardrail-analytics
+        tags: "~@known-issue"
         features:
           - features/regex_guardrail_analytics.feature

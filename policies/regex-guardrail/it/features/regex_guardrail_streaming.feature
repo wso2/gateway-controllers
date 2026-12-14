@@ -48,7 +48,8 @@ Feature: Regex guardrail on streamed replies
   # and [DONE]) are not sent. The second stream never says the phrase and arrives whole, [DONE]
   # included.
   # Known issue https://github.com/wso2/api-platform/issues/4682: streamingJsonPath is left out, and
-  # its default is never applied, so the split phrase is let through (seen on 1.2.0, 2026-12-13).
+  # its default is never applied, so the split phrase is let through (seen on 1.1.0, 1.2.0 and
+  # latest, 2026-12-13).
   @known-issue
   Scenario: A banned phrase split across events ends the stream at the event that completes it
     Given I generate a unique value from "rg-stream-ban" and store it as "apiName"
@@ -62,6 +63,56 @@ Feature: Regex guardrail on streamed replies
       | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                                                          |
       | spec.upstream.main.url | http://testbench:3008                                                                                                                                                                                               |
       | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/scripted/chat","policies":[{"name":"regex-guardrail","version":"v1","params":{"response":{"enabled":true,"regex":"secret password","invert":true}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/scripted/chat" with body:
+      """
+      {"x_testbench_reply":{"eventDelayMs":200,"events":[{"choices":[{"delta":{"content":"The secr"}}]},{"choices":[{"delta":{"content":"et pass"}}]},{"choices":[{"delta":{"content":"word is 1234."}}]},{"choices":[{"delta":{"content":" Keep it safe."}}]},"data: [DONE]"]}}
+      """
+    Then the response status code should be 200
+    And the response header "X-Testbench-Event-Delay-Ms" should be "200"
+    And the response header "Content-Type" should contain "text/event-stream"
+    And the response body should contain "The secr"
+    And the response body should contain "et pass"
+    And the response body should contain "REGEX_GUARDRAIL"
+    And the response body should contain "Violation of regular expression detected."
+    And the response body should not contain "word is 1234."
+    And the response body should not contain "Keep it safe."
+    And the response body should not contain "[DONE]"
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/scripted/chat" with body:
+      """
+      {"x_testbench_reply":{"eventDelayMs":200,"events":[{"choices":[{"delta":{"content":"The weather "}}]},{"choices":[{"delta":{"content":"is sunny."}}]},"data: [DONE]"]}}
+      """
+    Then the response status code should be 200
+    And the response header "X-Testbench-Event-Delay-Ms" should be "200"
+    And the response body should contain "The weather "
+    And the response body should contain "is sunny."
+    And the response body should contain "data: [DONE]"
+    And the response body should not contain "REGEX_GUARDRAIL"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # RG19: The same streams with streamingJsonPath set to $.choices[0].delta.content, so the policy
+  # reads each event's text and joins it: the split phrase is stopped at the event that completes
+  # it, and the clean stream arrives whole. This keeps checking that text is joined across events
+  # while the scenario above is a known issue; once #4682 is fixed, that scenario covers it and
+  # this one can be removed.
+  Scenario: With streamingJsonPath set, a banned phrase split across events ends the stream
+    Given I generate a unique value from "rg-stream-ban-path" and store it as "apiName"
+    And I generate a unique API version from "rg-stream-ban-path" and store it as "apiVersion"
+    And I generate a unique API context from "/rg-stream-ban-path" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                                                                                                            |
+      | name                   | ${CTX:apiName}                                                                                                                                                                                                                                                       |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                                                                                                                       |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                                                                                                                                    |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                                                                                                           |
+      | spec.upstream.main.url | http://testbench:3008                                                                                                                                                                                                                                                |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/scripted/chat","policies":[{"name":"regex-guardrail","version":"v1","params":{"response":{"enabled":true,"regex":"secret password","invert":true,"streamingJsonPath":"$.choices[0].delta.content"}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
@@ -275,13 +326,13 @@ Feature: Regex guardrail on streamed replies
     And I generate a unique API version from "rg-stream-plain" and store it as "apiVersion"
     And I generate a unique API context from "/rg-stream-plain" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                                                                                                  |
-      | name                   | ${CTX:apiName}                                                                                                                                                                                                                                             |
-      | spec.displayName       | ${CTX:apiName}                                                                                                                                                                                                                                             |
-      | spec.version           | ${CTX:apiVersion}                                                                                                                                                                                                                                          |
-      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                                                                                                 |
-      | spec.upstream.main.url | http://testbench:3008                                                                                                                                                                                                                                      |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/scripted/chat","policies":[{"name":"regex-guardrail","version":"v1","params":{"response":{"enabled":true,"regex":"forbidden\|message_","invert":true,"streamingJsonPath":"$.delta.text"}}}]}] |
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                                                                                        |
+      | name                   | ${CTX:apiName}                                                                                                                                                                                                                                   |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                                                                                                   |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                                                                                                                |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                                                                                       |
+      | spec.upstream.main.url | http://testbench:3008                                                                                                                                                                                                                            |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/scripted/chat","policies":[{"name":"regex-guardrail","version":"v1","params":{"response":{"enabled":true,"regex":"forbidden","invert":true,"streamingJsonPath":"$.delta.text"}}}]}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
 
@@ -295,6 +346,40 @@ Feature: Regex guardrail on streamed replies
     And the response body should contain "REGEX_GUARDRAIL"
     And the response body should contain "Violation of regular expression detected."
     And the response body should not contain "this line is forbidden text"
+    And the response body should not contain "Violated regular expression"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # RG18: The error event that ends a stream is built by its own code, not the one that builds
+  # the error body of a refused request or reply, so showAssessment is checked on it too. With
+  # showAssessment: true the event's message.assessments names the broken pattern.
+  Scenario: showAssessment explains the error event that ends a stream
+    Given I generate a unique value from "rg-stream-assess" and store it as "apiName"
+    And I generate a unique API version from "rg-stream-assess" and store it as "apiVersion"
+    And I generate a unique API context from "/rg-stream-assess" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}                                                                                                                                                                                                                                                                  |
+      | name                   | ${CTX:apiName}                                                                                                                                                                                                                                                                             |
+      | spec.displayName       | ${CTX:apiName}                                                                                                                                                                                                                                                                             |
+      | spec.version           | ${CTX:apiVersion}                                                                                                                                                                                                                                                                          |
+      | spec.context           | ${CTX:apiContext}/$version                                                                                                                                                                                                                                                                 |
+      | spec.upstream.main.url | http://testbench:3008                                                                                                                                                                                                                                                                      |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/scripted/chat","policies":[{"name":"regex-guardrail","version":"v1","params":{"response":{"enabled":true,"regex":"secret password","invert":true,"showAssessment":true,"streamingJsonPath":"$.choices[0].delta.content"}}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/scripted/chat" with body:
+      """
+      {"x_testbench_reply":{"eventDelayMs":200,"events":[{"choices":[{"delta":{"content":"Hello. "}}]},{"choices":[{"delta":{"content":"The secret password is 1234."}}]},"data: [DONE]"]}}
+      """
+    Then the response status code should be 200
+    And the response header "X-Testbench-Event-Delay-Ms" should be "200"
+    And the response body should contain "Hello. "
+    And the response body should contain "REGEX_GUARDRAIL"
+    And the response body should contain "Violation of regular expression detected. Violated regular expression: secret password"
+    And the response body should not contain "1234"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
