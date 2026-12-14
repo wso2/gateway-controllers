@@ -124,6 +124,9 @@ Feature: Regex guardrail scope
   # only, that path refuses the prompt and the scripted reply comes back from /scripted/open. With
   # the policy on every path, both refuse it. /scripted/ready, polled until the provider is
   # deployed, gets a prompt that matches, so the poll passes even when the policy applies to it.
+  # A refusal is checked by the guardrail's name and reason in the body, which every version has:
+  # gateways after 1.2.0 send LLM errors in OpenAI's error format, with the guardrail's details
+  # under error.guardrail (https://github.com/wso2/api-platform/pull/4083).
   Scenario Outline: A policy on an LLM provider checks only the paths it is attached to (<case>)
     Given I generate a unique resource name from "rg-scope-llm-<key>" and store it as "providerName"
     And I generate a unique value from "rg-scope-llm-<key>" and store it as "providerDisplayName"
@@ -140,6 +143,7 @@ Feature: Regex guardrail scope
       | accessControl.mode | allow_all                                                                                                                                  |
       | spec.policies      | [{"name":"regex-guardrail","version":"v1","paths":[{"path":"<path>","methods":["POST"],"params":{"request":{"regex":"^ORDER-[0-9]+$"}}}]}] |
     Then the resource creation response should indicate successful deployment
+
     When I send a "POST" request to "${CTX:providerContext}/scripted/ready" until status 200 with body:
       """
       {"messages":[{"role":"user","content":"ORDER-1"}],"x_testbench_reply":{"body":{"choices":[{"message":{"content":"ready"}}]}}}
@@ -150,15 +154,15 @@ Feature: Regex guardrail scope
       {"messages":[{"role":"user","content":"Hello"}],"x_testbench_reply":{"body":{"choices":[{"message":{"content":"Hi there"}}]}}}
       """
     Then the response status code should be 422
-    And the JSON response field "type" should be "REGEX_GUARDRAIL"
-    And the JSON response field "message.actionReason" should be "Violation of regular expression detected."
+    And the response body should contain "regex-guardrail"
+    And the response body should contain "Violation of regular expression detected."
 
     When I send a "POST" request to "${CTX:providerContext}/scripted/open" with body:
       """
       {"messages":[{"role":"user","content":"Hello"}],"x_testbench_reply":{"body":{"choices":[{"message":{"content":"Hi there"}}]}}}
       """
     Then the response status code should be <openStatus>
-    And the JSON response field "<openField>" should be "<openValue>"
+    And the response body should contain "<openText>"
     And <openCheck>
 
     When I delete the LLM provider "${CTX:providerName}"
@@ -166,9 +170,9 @@ Feature: Regex guardrail scope
     And I send a "POST" request to "${CTX:providerContext}/scripted/ready" until status 404
 
     Examples: /scripted/open is not checked
-      | case     | key      | path              | openStatus | openField                  | openValue | openCheck                                                   |
-      | one path | one-path | /scripted/guarded | 200        | choices[0].message.content | Hi there  | the response header "X-Testbench-Scripted" should be "true" |
+      | case     | key      | path              | openStatus | openText | openCheck                                                   |
+      | one path | one-path | /scripted/guarded | 200        | Hi there | the response header "X-Testbench-Scripted" should be "true" |
 
     Examples: /scripted/open is checked
-      | case       | key | path | openStatus | openField | openValue       | openCheck                                                                                            |
-      | every path | all | /*   | 422        | type      | REGEX_GUARDRAIL | the JSON response field "message.actionReason" should be "Violation of regular expression detected." |
+      | case       | key | path | openStatus | openText                                  | openCheck                                          |
+      | every path | all | /*   | 422        | Violation of regular expression detected. | the response body should contain "regex-guardrail" |
