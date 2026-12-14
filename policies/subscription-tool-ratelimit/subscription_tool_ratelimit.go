@@ -42,6 +42,8 @@ const (
 	faultMessage = "Subscription plan tool call limit exceeded"
 	// metadataKeyDelegate records which limiter a tool call was counted against, for its response.
 	metadataKeyDelegate = "subscription-tool-ratelimit:delegate"
+	// metadataKeyCondition records which condition a tool call was counted against, for its response.
+	metadataKeyCondition = "subscription-tool-ratelimit:condition"
 )
 
 // SubscriptionToolRateLimitPolicy counts each MCP tools/call against the plan's limits.
@@ -158,6 +160,7 @@ func (p *SubscriptionToolRateLimitPolicy) limit(ctx context.Context, reqCtx *pol
 
 	if reqCtx.SharedContext != nil && reqCtx.SharedContext.Metadata != nil {
 		reqCtx.SharedContext.Metadata[metadataKeyDelegate] = key
+		reqCtx.SharedContext.Metadata[metadataKeyCondition] = ec.ID
 	}
 	resp, analytics := checkLimit(ctx, reqCtx, delegate, ec, plan.SubscriptionID, "tool calls", faultMessage)
 	if resp == nil {
@@ -171,7 +174,9 @@ func (p *SubscriptionToolRateLimitPolicy) limit(ctx context.Context, reqCtx *pol
 // does, keeping the rate-limit headers and the fault.
 func toJSONRPC(resp policy.ImmediateResponse, requestID json.RawMessage, reqHeaders *policy.Headers) policy.ImmediateResponse {
 	var original struct {
-		Message string `json:"message"`
+		Message   string `json:"message"`
+		Plan      string `json:"plan"`
+		Condition string `json:"condition"`
 	}
 	_ = json.Unmarshal(resp.Body, &original)
 	id := requestID
@@ -181,10 +186,7 @@ func toJSONRPC(resp policy.ImmediateResponse, requestID json.RawMessage, reqHead
 	body, err := json.Marshal(map[string]interface{}{
 		"jsonrpc": "2.0",
 		"id":      id,
-		"error": map[string]interface{}{
-			"code":    jsonRPCErrCodeRateLimited,
-			"message": original.Message,
-		},
+		"error":   jsonRPCErrorBody(original.Message, original.Plan, original.Condition),
 	})
 	if err == nil {
 		resp.Body = body
@@ -199,6 +201,23 @@ func toJSONRPC(resp policy.ImmediateResponse, requestID json.RawMessage, reqHead
 	fault.JSONRPC = &policy.JSONRPCError{Code: &code, ID: decodeRequestID(requestID)}
 	resp.Fault = &fault
 	return resp
+}
+
+// jsonRPCErrorBody is the JSON-RPC error of a rejected tool call: the message, and, as in the 429
+// body of the other plan policies, the plan and condition whose limit was used up, in "data".
+func jsonRPCErrorBody(message, plan, condition string) map[string]interface{} {
+	body := map[string]interface{}{"code": jsonRPCErrCodeRateLimited, "message": message}
+	data := map[string]string{}
+	if plan != "" {
+		data["plan"] = plan
+	}
+	if condition != "" {
+		data["condition"] = condition
+	}
+	if len(data) > 0 {
+		body["data"] = data
+	}
+	return body
 }
 
 // toolsCallFromBody reports whether a JSON-RPC body calls tools/call, and its id. Any member
@@ -305,8 +324,14 @@ func (p *SubscriptionToolRateLimitPolicy) OnResponseHeaders(ctx context.Context,
 	}
 	if d, ok := p.requestDelegate(respCtx.SharedContext); ok {
 		if rl, ok := d.(responseHeaderPolicer); ok {
-			return withEveryResponseHeaders(rl.OnResponseHeaders(ctx, respCtx, params))
+			action := withEveryResponseHeaders(rl.OnResponseHeaders(ctx, respCtx, params))
+			if mods, ok := action.(policy.DownstreamResponseHeaderModifications); ok && len(mods.HeadersToSet) > 0 {
+				return action
+			}
 		}
 	}
-	return nil
+	// A request let through over its quota (onExceed: allow) has no results with the delegate; its
+	// headers were kept when it was checked.
+	condition, _ := respCtx.SharedContext.Metadata[metadataKeyCondition].(string)
+	return overQuotaResponseHeaders(respCtx.SharedContext, condition)
 }

@@ -29,7 +29,11 @@ import (
 )
 
 // metadataKeyDelegate records which limiter a request was counted against, for its response.
-const metadataKeyDelegate = "subscription-request-ratelimit:delegate"
+const (
+	metadataKeyDelegate = "subscription-request-ratelimit:delegate"
+	// metadataKeyCondition records which condition the request was counted against, for its response.
+	metadataKeyCondition = "subscription-request-ratelimit:condition"
+)
 
 // SubscriptionRequestRateLimitPolicy counts each request against the plan's limits.
 type SubscriptionRequestRateLimitPolicy struct {
@@ -96,6 +100,7 @@ func (p *SubscriptionRequestRateLimitPolicy) OnRequestHeaders(ctx context.Contex
 
 	if reqCtx.SharedContext != nil && reqCtx.SharedContext.Metadata != nil {
 		reqCtx.SharedContext.Metadata[metadataKeyDelegate] = key
+		reqCtx.SharedContext.Metadata[metadataKeyCondition] = ec.ID
 	}
 	resp, analytics := checkLimit(ctx, reqCtx, delegate, ec, plan.SubscriptionID, "requests", "Subscription plan request limit exceeded")
 	if resp != nil {
@@ -131,8 +136,14 @@ func (p *SubscriptionRequestRateLimitPolicy) OnResponseHeaders(ctx context.Conte
 	}
 	if d, ok := p.requestDelegate(respCtx.SharedContext); ok {
 		if rl, ok := d.(responseHeaderPolicer); ok {
-			return withEveryResponseHeaders(rl.OnResponseHeaders(ctx, respCtx, params))
+			action := withEveryResponseHeaders(rl.OnResponseHeaders(ctx, respCtx, params))
+			if mods, ok := action.(policy.DownstreamResponseHeaderModifications); ok && len(mods.HeadersToSet) > 0 {
+				return action
+			}
 		}
 	}
-	return nil
+	// A request let through over its quota (onExceed: allow) has no results with the delegate; its
+	// headers were kept when it was checked.
+	condition, _ := respCtx.SharedContext.Metadata[metadataKeyCondition].(string)
+	return overQuotaResponseHeaders(respCtx.SharedContext, condition)
 }

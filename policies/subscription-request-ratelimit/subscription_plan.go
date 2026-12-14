@@ -371,6 +371,12 @@ func checkLimit(ctx context.Context, reqCtx *policy.RequestHeaderContext, delega
 	if !ec.Reject {
 		slog.Warn("subscription limit exceeded; onExceed is allow, letting it through",
 			"condition", ec.ID, "subscriptionId", subscriptionID, "apiId", reqCtx.APIId)
+		if reqCtx.SharedContext != nil {
+			if reqCtx.SharedContext.Metadata == nil {
+				reqCtx.SharedContext.Metadata = map[string]interface{}{}
+			}
+			reqCtx.SharedContext.Metadata[overQuotaHeadersKey(ec.ID)] = maps.Clone(immediate.Headers)
+		}
 		return nil, quotaMetadata(ec.ID, quotaOver, quotaAllowed, limit)
 	}
 	slog.Debug("subscription limit exceeded", "condition", ec.ID, "subscriptionId", subscriptionID)
@@ -583,18 +589,14 @@ func throttledResponse(delegated policy.ImmediateResponse, unit, faultMessage, p
 	}
 }
 
-// withEveryResponseHeaders turns the delegate's response headers into the ones subscription-validation
-// v1 used on a rejection, so a request within its limits gets the same headers: X-RateLimit-Limit,
-// -Remaining and -Reset (Unix time), and RateLimit-Limit, -Remaining, -Reset (seconds) and -Policy
-// (<limit>;w=<window seconds>). The delegate's own RateLimit and RateLimit-Policy structured fields,
-// in a later draft's format, are replaced by these; its other effects are kept as they are.
-func withEveryResponseHeaders(action policy.ResponseHeaderAction) policy.ResponseHeaderAction {
-	mods, ok := action.(policy.DownstreamResponseHeaderModifications)
-	if !ok {
-		return action
-	}
+// v1RateLimitHeaders turns the delegate's rate-limit headers into the ones subscription-validation
+// v1 used on a rejection, so every response gets the same headers: X-RateLimit-Limit, -Remaining and
+// -Reset (Unix time), and RateLimit-Limit, -Remaining, -Reset (seconds) and -Policy (<limit>;w=<window
+// seconds>). The delegate's own RateLimit and RateLimit-Policy structured fields, in a later draft's
+// format, are replaced by these. Other headers are dropped.
+func v1RateLimitHeaders(headers map[string]string) map[string]string {
 	in := map[string]string{}
-	for name, value := range mods.HeadersToSet {
+	for name, value := range headers {
 		in[strings.ToLower(name)] = value
 	}
 	out := map[string]string{}
@@ -623,9 +625,51 @@ func withEveryResponseHeaders(action policy.ResponseHeaderAction) policy.Respons
 		out["x-ratelimit-reset"] = strconv.FormatInt(resetUnix, 10)
 		out["ratelimit-reset"] = strconv.FormatInt(seconds, 10)
 	}
-	mods.HeadersToSet = out
+	return out
+}
+
+// withEveryResponseHeaders applies v1RateLimitHeaders to the delegate's response header action; its
+// other effects are kept as they are.
+func withEveryResponseHeaders(action policy.ResponseHeaderAction) policy.ResponseHeaderAction {
+	mods, ok := action.(policy.DownstreamResponseHeaderModifications)
+	if !ok {
+		return action
+	}
+	mods.HeadersToSet = v1RateLimitHeaders(mods.HeadersToSet)
 	mods.HeadersToAppend = nil
 	return mods
+}
+
+// withEveryResponseBodyHeaders does the same for a buffered response, whose delegate sets the
+// headers with the body; the body and its other effects are kept as they are.
+func withEveryResponseBodyHeaders(action policy.ResponseAction) policy.ResponseAction {
+	mods, ok := action.(policy.DownstreamResponseModifications)
+	if !ok {
+		return action
+	}
+	mods.HeadersToSet = v1RateLimitHeaders(mods.HeadersToSet)
+	mods.HeadersToAppend = nil
+	return mods
+}
+
+// overQuotaHeadersKey is the request metadata key under which a request let through over its
+// quota (onExceed: allow) keeps the delegate's rate-limit headers for its response: the delegate
+// records no results for such a request, so its response hook has none to report.
+func overQuotaHeadersKey(conditionID string) string {
+	return "subscription-limit:over-quota-headers:" + conditionID
+}
+
+// overQuotaResponseHeaders is the response header action for a request let through over its quota,
+// or nil when the request wasn't.
+func overQuotaResponseHeaders(shared *policy.SharedContext, conditionID string) policy.ResponseHeaderAction {
+	if shared == nil || shared.Metadata == nil || conditionID == "" {
+		return nil
+	}
+	headers, _ := shared.Metadata[overQuotaHeadersKey(conditionID)].(map[string]string)
+	if len(headers) == 0 {
+		return nil
+	}
+	return policy.DownstreamResponseHeaderModifications{HeadersToSet: v1RateLimitHeaders(headers)}
 }
 
 // headerInt reads an integer header the delegate set; its keys are lower case.

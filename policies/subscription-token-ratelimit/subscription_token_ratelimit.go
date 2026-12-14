@@ -199,7 +199,7 @@ func (p *SubscriptionTokenRateLimitPolicy) OnResponseBody(ctx context.Context, r
 	}
 	if d, ok := p.requestDelegate(respCtx.SharedContext); ok {
 		if rl, ok := d.(responseBodyPolicer); ok {
-			return rl.OnResponseBody(ctx, respCtx, params)
+			return withEveryResponseBodyHeaders(rl.OnResponseBody(ctx, respCtx, params))
 		}
 	}
 	return nil
@@ -278,10 +278,11 @@ func costSource(spec map[string]interface{}, field string) map[string]interface{
 	}
 	location, _ := usage["location"].(string)
 	switch strings.ToLower(location) {
+	// A template's token counts are in the provider's response: its header or the metadata set from it.
 	case "header":
-		return map[string]interface{}{"type": "request_header", "key": path}
+		return map[string]interface{}{"type": "response_header", "key": path}
 	case "metadata":
-		return map[string]interface{}{"type": "metadata", "key": path}
+		return map[string]interface{}{"type": "response_metadata", "key": path}
 	default:
 		return map[string]interface{}{"type": "response_body", "jsonPath": path}
 	}

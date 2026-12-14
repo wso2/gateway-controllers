@@ -365,3 +365,24 @@ func TestEveryResponseCarriesXRateLimitHeaders(t *testing.T) {
 		t.Fatalf("uncounted request: action = %#v, want none", got)
 	}
 }
+
+// A request let through over its quota (onExceed: allow) still gets the rate-limit headers: the
+// delegate keeps no results for it, so they are the ones kept when it was checked.
+func TestOverQuotaAllowedRequestKeepsHeaders(t *testing.T) {
+	p := newPolicy(t, "r-allow", nil)
+	conds := cond(1, "allow")
+	assertAllowed(t, send(p, reqCtx(t, "sub-a", "plan-a", conds)), 1)
+	over := reqCtx(t, "sub-a", "plan-a", conds)
+	assertAllowed(t, send(p, over), 2)
+
+	action := p.OnResponseHeaders(context.Background(), &policy.ResponseHeaderContext{
+		SharedContext: over.SharedContext, ResponseStatus: 200, ResponseHeaders: policy.NewHeaders(nil),
+	}, nil)
+	mods, ok := action.(policy.DownstreamResponseHeaderModifications)
+	if !ok {
+		t.Fatalf("response action = %#v, want header modifications", action)
+	}
+	if mods.HeadersToSet["x-ratelimit-limit"] != "1" || mods.HeadersToSet["x-ratelimit-remaining"] != "0" || mods.HeadersToSet["ratelimit-remaining"] != "0" {
+		t.Fatalf("headers = %v, want limit 1 and remaining 0", mods.HeadersToSet)
+	}
+}

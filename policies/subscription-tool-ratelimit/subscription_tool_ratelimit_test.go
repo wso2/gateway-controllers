@@ -121,15 +121,17 @@ func TestBodyPathCountsToolCalls(t *testing.T) {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`
 		Error   struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
+			Code    int               `json:"code"`
+			Message string            `json:"message"`
+			Data    map[string]string `json:"data"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(resp.Body, &body); err != nil {
 		t.Fatalf("body is not JSON: %s", resp.Body)
 	}
+	// The error's data names the condition whose limit was used up, as the 429 body does.
 	if body.JSONRPC != "2.0" || string(body.ID) != `"call-1"` || body.Error.Code != -32000 ||
-		body.Error.Message != "Subscription plan limit exceeded: 2 tool calls per 1 hour" {
+		body.Error.Message != "Subscription plan limit exceeded: 2 tool calls per 1 hour" || body.Error.Data["condition"] != "tool-calls" {
 		t.Fatalf("unexpected JSON-RPC body %s", resp.Body)
 	}
 	if resp.Fault == nil || resp.Fault.Code != policy.FaultCodeThrottledSubscription || resp.Fault.Type != policy.FaultTypeThrottling ||

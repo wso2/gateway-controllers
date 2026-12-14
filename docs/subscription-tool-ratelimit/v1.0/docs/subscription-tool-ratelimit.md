@@ -111,7 +111,8 @@ When a window with `onExceed: reject` is used up, the call is rejected with `429
   "id": 7,
   "error": {
     "code": -32000,
-    "message": "Subscription plan \"Gold\" limit exceeded: 20 tool calls per 1 hour"
+    "message": "Subscription plan \"Gold\" limit exceeded: 20 tool calls per 1 hour",
+    "data": { "plan": "Gold", "condition": "tool-calls" }
   }
 }
 ```

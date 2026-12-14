@@ -248,10 +248,10 @@ func TestTokenCostSources(t *testing.T) {
 		"promptTokens": map[string]interface{}{"identifier": "x-prompt", "location": "header"},
 		"totalTokens":  map[string]interface{}{"identifier": "total", "location": "metadata"},
 	}}
-	if got := tokenCostSources(spec, "prompt"); len(got) != 1 || got[0].(map[string]interface{})["type"] != "request_header" {
+	if got := tokenCostSources(spec, "prompt"); len(got) != 1 || got[0].(map[string]interface{})["type"] != "response_header" {
 		t.Fatalf("unexpected prompt sources %v", got)
 	}
-	if got := tokenCostSources(spec, "total"); len(got) != 1 || got[0].(map[string]interface{})["type"] != "metadata" {
+	if got := tokenCostSources(spec, "total"); len(got) != 1 || got[0].(map[string]interface{})["type"] != "response_metadata" {
 		t.Fatalf("unexpected total sources %v", got)
 	}
 	if got := tokenCostSources(spec, "completion"); got != nil {
