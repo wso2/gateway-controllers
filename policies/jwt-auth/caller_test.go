@@ -36,10 +36,10 @@ func callerParams(t *testing.T, jwksURI string, caller map[string]interface{}) m
 }
 
 var auth0Caller = map[string]interface{}{
-	"subject": []interface{}{
+	"subjectTypeRules": []interface{}{
 		map[string]interface{}{"type": "user", "match": []interface{}{map[string]interface{}{"claim": "$.sub_profile", "values": []interface{}{"user"}}}},
 	},
-	"actor": []interface{}{
+	"actorTypeRules": []interface{}{
 		map[string]interface{}{"type": "agent", "match": []interface{}{map[string]interface{}{"claim": "$.act.sub_profile", "pattern": "(^| )ai_agent( |$)"}}},
 	},
 }

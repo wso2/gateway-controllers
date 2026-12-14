@@ -18,7 +18,6 @@
 package jwtauth
 
 import (
-	"context"
 	"log/slog"
 	"sync"
 
@@ -49,10 +48,9 @@ var (
 	callerSetsOrder []string                         // digests, oldest first
 )
 
-// compiledCallers compiles the caller blocks of a key-manager list once per digest. Lookups
-// share a read lock. The cache is bounded: when full, the oldest set is evicted (its lookup
-// caches go with it once no cached verdict still points at it). Compile errors are logged once
-// per digest, with the key manager and field path and never a value.
+// compiledCallers compiles the caller blocks of a key-manager list once per digest. Reads share
+// a read lock. The cache is bounded: when full, the oldest set is evicted. Compile errors are
+// logged once per digest, with the key manager and field path and never a value.
 func compiledCallers(kmDigest string, keyManagersRaw interface{}) compiledCallerSet {
 	callerSetsMu.RLock()
 	set, ok := callerSets[kmDigest]
@@ -167,17 +165,19 @@ func normaliseIssuer(s string) string {
 	return s
 }
 
-// deriveCaller runs steps 1–6 for a verified token (stored with the verdict).
-func deriveCaller(claims jwt.MapClaims, entry callerEntry, keyManager string) *callerctx.Derived {
+// deriveCaller builds the caller for a verified token. It is stored with the verdict and shared
+// across requests: attachCaller copies it.
+func deriveCaller(claims jwt.MapClaims, entry callerEntry, keyManager string) *policy.CallerContext {
 	iss, _ := claims["iss"].(string)
 	return callerctx.Derive(map[string]interface{}(claims), entry.cfg, iss, keyManager)
 }
 
-// attachCaller sets the caller on the auth layer this policy just wrote, after every check has
-// passed, running the per-request lookup (step 7). Attach gives the caller the layer's own
-// subject and issuer. It never changes the response.
-func attachCaller(ctx context.Context, shared *policy.SharedContext, before *policy.AuthContext, action policy.RequestHeaderAction, d *callerctx.Derived, cfg *callerctx.Config) {
-	if d == nil || shared == nil || shared.AuthContext == nil || shared.AuthContext == before {
+// attachCaller sets a copy of the caller on the auth layer this policy just wrote, after every
+// check has passed. Attach gives the copy the layer's own subject and issuer; a nil caller
+// attaches the all-unknown caller, so every authenticated layer this policy writes carries one.
+// It never changes the response.
+func attachCaller(shared *policy.SharedContext, before *policy.AuthContext, action policy.RequestHeaderAction, c *policy.CallerContext) {
+	if shared == nil || shared.AuthContext == nil || shared.AuthContext == before {
 		return
 	}
 	if _, rejected := action.(policy.ImmediateResponse); rejected {
@@ -187,5 +187,5 @@ func attachCaller(ctx context.Context, shared *policy.SharedContext, before *pol
 	if !node.Authenticated {
 		return
 	}
-	callerctx.Attach(node, callerctx.Finish(ctx, d, cfg))
+	callerctx.Attach(node, c)
 }

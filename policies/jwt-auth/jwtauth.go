@@ -46,7 +46,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/wso2/api-platform/sdk/core/callerctx"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	"github.com/wso2/api-platform/sdk/core/utils/cache"
 )
@@ -231,10 +230,9 @@ type cachedVerdict struct {
 	reason        string
 	code          string // the live failure's error code, so a cached verdict reports the same one
 	expiresAt     time.Time
-	// caller holds the claim-derived caller context (steps 1–6) and callerCfg the compiled
-	// rules of the key manager that verified the token, for the per-request lookup (D13).
-	caller    *callerctx.Derived
-	callerCfg *callerctx.Config
+	// caller is the caller context derived from the token's claims (D13). Shared across
+	// requests: never modified; attachCaller copies it.
+	caller *policy.CallerContext
 }
 
 // KeyManager represents a key manager with either remote JWKS or local certificate
@@ -2440,7 +2438,7 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 				action := p.finishAuthentication(reqCtx, verdict.claims, verdict.scopes, verdict.applicationID, onFailureStatusCode, onAuthorizationFailureStatusCode, errorMessageFormat, errorMessage,
 					userAudiences, scopeConstraints, claimConstraints, userClaimMappings, userIdClaim,
 					headerName, authHeader, token, forwardToken, forwardedTokenHeader, forwardTokenStripScheme, authHeaderScheme)
-				attachCaller(ctx, reqCtx.SharedContext, authBefore, action, verdict.caller, verdict.callerCfg)
+				attachCaller(reqCtx.SharedContext, authBefore, action, verdict.caller)
 				return action
 			}
 			if debugEnabled() {
@@ -2736,7 +2734,7 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 				)
 			}
 			p.putVerdict(ctx, cacheKey, cachedVerdict{ok: true, claims: claims, scopes: scopes, applicationID: applicationID, expiresAt: expiresAt,
-				caller: derivedCaller, callerCfg: callerEntryForKM.cfg})
+				caller: derivedCaller})
 		} else {
 			if debugEnabled() {
 				slog.Debug("JWT Auth Policy: Skipping positive cache write, computed expiry is not in the future",
@@ -2751,7 +2749,7 @@ func (p *JwtAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 	action := p.finishAuthentication(reqCtx, claims, scopes, applicationID, onFailureStatusCode, onAuthorizationFailureStatusCode, errorMessageFormat, errorMessage,
 		userAudiences, scopeConstraints, claimConstraints, userClaimMappings, userIdClaim,
 		headerName, authHeader, token, forwardToken, forwardedTokenHeader, forwardTokenStripScheme, authHeaderScheme)
-	attachCaller(ctx, reqCtx.SharedContext, authBefore, action, derivedCaller, callerEntryForKM.cfg)
+	attachCaller(reqCtx.SharedContext, authBefore, action, derivedCaller)
 	return action
 }
 

@@ -53,7 +53,7 @@ func TestForwardAllowlistAndCaller(t *testing.T) {
 			"issuer": "https://issuer.example.com",
 			"jwks":   map[string]any{"remote": map[string]any{"uri": jwksServer.URL + "/jwks.json"}},
 			"caller": map[string]any{
-				"actor": []any{map[string]any{"type": "agent", "match": []any{map[string]any{"claim": "$.act.kind", "values": []any{"agent"}}}}},
+				"actorTypeRules": []any{map[string]any{"type": "agent", "match": []any{map[string]any{"claim": "$.act.kind", "values": []any{"agent"}}}}},
 			},
 		}},
 	}

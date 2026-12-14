@@ -131,9 +131,9 @@ type IntrospectionResult struct {
 	// issuer when the response has none. Classification compares actors with it, and the auth
 	// layer (and so the caller) reports it, so the two always agree.
 	issuer string
-	// caller is the claim-derived caller context (steps 1–6) of an active result, cached with
-	// it. Shared across requests: never modified; callerctx.Finish clones it.
-	caller *callerctx.Derived
+	// caller is the claim-derived caller context of an active result, cached with it. Shared
+	// across requests: never modified; callerctx.Attach copies it.
+	caller *policy.CallerContext
 }
 
 var ins = &OpaqueTokenAuthPolicy{
@@ -230,7 +230,6 @@ func (p *OpaqueTokenAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 
 	// Introspect against each selected provider until one reports the token active.
 	var result *IntrospectionResult
-	var matched *IntrospectionProvider
 	var lastErr error
 	var answered bool
 	for _, provider := range selected {
@@ -249,7 +248,6 @@ func (p *OpaqueTokenAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 		if res.Active {
 			slog.Debug("Opaque Token Auth Policy: Token reported active", "provider", provider.Name)
 			result = res
-			matched = provider
 			break
 		}
 		slog.Debug("Opaque Token Auth Policy: Token reported inactive", "provider", provider.Name)
@@ -305,9 +303,9 @@ func (p *OpaqueTokenAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *po
 
 	slog.Debug("Opaque Token Auth Policy: All validations passed, authentication successful")
 	action := p.handleAuthSuccessHeaders(reqCtx.SharedContext, result, token, userIdClaim, headerName, authHeader, forwardToken, forwardedTokenHeader)
-	// Step 7 runs only after every check has passed; it never changes the response.
-	if result.caller != nil && reqCtx.SharedContext.AuthContext != nil {
-		callerctx.Attach(reqCtx.SharedContext.AuthContext, callerctx.Finish(ctx, result.caller, matched.callerCfg))
+	// The caller is attached only after every check has passed; it never changes the response.
+	if reqCtx.SharedContext.AuthContext != nil {
+		callerctx.Attach(reqCtx.SharedContext.AuthContext, result.caller)
 	}
 	return action
 }

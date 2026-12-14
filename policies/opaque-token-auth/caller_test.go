@@ -26,8 +26,8 @@ import (
 )
 
 var opaqueCaller = map[string]interface{}{
-	"subject": []interface{}{map[string]interface{}{"type": "user", "match": []interface{}{map[string]interface{}{"claim": "$.sub_type", "values": []interface{}{"user"}}}}},
-	"actor":   []interface{}{map[string]interface{}{"type": "agent", "match": []interface{}{map[string]interface{}{"claim": "$.act.kind", "values": []interface{}{"agent"}}}}},
+	"subjectTypeRules": []interface{}{map[string]interface{}{"type": "user", "match": []interface{}{map[string]interface{}{"claim": "$.sub_type", "values": []interface{}{"user"}}}}},
+	"actorTypeRules":   []interface{}{map[string]interface{}{"type": "agent", "match": []interface{}{map[string]interface{}{"claim": "$.act.kind", "values": []interface{}{"agent"}}}}},
 }
 
 func delegatedIntrospection() map[string]interface{} {
