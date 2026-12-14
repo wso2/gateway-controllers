@@ -27,7 +27,7 @@ import (
 	"github.com/wso2/gateway-controllers/policies/prompt-template/it/steps"
 )
 
-var config = suite.Config{Register: steps.Register}
+var config = suite.Config{Register: steps.Register, Companions: []string{"prompt-compressor"}}
 
 func TestMain(m *testing.M) {
 	suite.Main(m, config)

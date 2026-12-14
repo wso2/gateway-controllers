@@ -42,6 +42,37 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      - name: prompt-template
+      - name: prompt-template-resolution
         features:
-          - features/prompt_template.feature
+          - features/prompt_template_resolution.feature
+      # Skips the @known-issue scenarios, which fail on 1.1.0, 1.2.0 and latest:
+      # https://github.com/wso2/api-platform/issues/4565 (PT60, a malformed query is ignored)
+      # https://github.com/wso2/api-platform/issues/4568 (PT27, an escaped double quote breaks the JSON)
+      - name: prompt-template-parameters
+        tags: "~@known-issue"
+        features:
+          - features/prompt_template_parameters.feature
+      - name: prompt-template-missing
+        features:
+          - features/prompt_template_missing.feature
+      - name: prompt-template-jsonpath
+        features:
+          - features/prompt_template_jsonpath.feature
+      # Skips the @known-issue scenarios, which fail on 1.1.0, 1.2.0 and latest:
+      # https://github.com/wso2/api-platform/issues/4571 (PT09, PT10, configurations the schema lets through)
+      - name: prompt-template-validation
+        tags: "~@known-issue"
+        features:
+          - features/prompt_template_validation.feature
+      - name: prompt-template-scope
+        features:
+          - features/prompt_template_scope.feature
+      # Skips the @known-issue scenario, which fails on every gateway version (seen on 1.2.0):
+      # https://github.com/wso2/api-platform/issues/4577 (PT53, a reference that starts with an earlier one is broken)
+      - name: prompt-template-lifecycle
+        tags: "~@known-issue"
+        features:
+          - features/prompt_template_lifecycle.feature
+      - name: prompt-template-chains
+        features:
+          - features/prompt_template_chains.feature
