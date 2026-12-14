@@ -223,6 +223,7 @@ Set `audiences` to turn the check on. A token is then accepted only if its `aud`
 - **Your authorization server must put that value in `aud`.** Some authorization servers copy the RFC 8707 `resource` parameter into `aud`; others set `aud` to a client ID or an API identifier configured on their side. List whatever value your authorization server actually issues; you can list more than one.
 - **The comparison is exact.** Scheme, host, port, path and a trailing slash must all match; no URL normalisation is applied.
 - **It is off by default.** With `audiences` left out or empty, the audience is not checked, as in earlier versions.
+- **It applies only to requests that need a token.** An operation that `tools`, `resources`, `prompts` or `methods` exempts from authentication skips token validation entirely, so its `aud` is never checked. `audiences` narrows which tokens are accepted; it does not make an exempt operation require one.
 
 A token rejected for its audience gets the same response as any other token that cannot be validated: `onfailurestatuscode` (default `401`), a body shaped by `errormessageformat`, and a `WWW-Authenticate` challenge with `resource_metadata`. With the default `errormessageformat` (`json`), the challenge also carries `error="invalid_token"`; with `plain` or `minimal` it does not. The fault's `Description` (`no valid audience found in token`) records the reason for fault policies and analytics; the client is not told.
 
@@ -535,14 +536,14 @@ spec:
     ...
 ```
 
-A token with `"aud": "https://mcp1.gw.example.com/mcpserver/mcp"`, or with an `aud` array that includes it, is accepted. A token for any other audience, or with no `aud`, is rejected with `401`. See [Audience Validation](#audience-validation).
+A token with `"aud": "https://mcp1.gw.example.com/mcpserver/mcp"`, or with an `aud` array that includes it, is accepted. A token for any other audience, or with no `aud`, is rejected with `401`. This applies to every operation that requires authentication; an operation exempted from it is forwarded without any token check, so `audiences` does not apply to it. See [Audience Validation](#audience-validation).
 
 #### Error Responses
 
 | Situation | Status | Body |
 |-----------|--------|------|
 | Token missing, expired, issued for an audience not in `audiences`, or otherwise invalid | `onfailurestatuscode` (default `401`) | Shaped by `errormessageformat`; accompanied by a `WWW-Authenticate: Bearer resource_metadata="…"` header. |
-| Request body is not valid JSON, or not a valid JSON-RPC request object, when the policy decides from the body (see [How a request is identified](#how-a-request-is-identified)). On a gateway with an MCP operation resolver, a `2026-07-28` request is decided from its headers; attach `mcp-spec-validation` to reject its malformed body at the gateway. | `400` | A JSON-RPC 2.0 error object — code `-32700` (Parse error) for invalid JSON syntax, `-32600` (Invalid Request) otherwise. Not affected by `errormessageformat`. |
+| Request body is not valid JSON, is not a single JSON object, gives `method`, `params`, `params.name` or `params.uri` the wrong type, or names one of them twice (including in different case), when the policy decides from the body. The policy checks only the members its decision depends on; it does not otherwise validate the JSON-RPC envelope, so `{}` reaches the `methods` rule (see [How a request is identified](#how-a-request-is-identified)). On a gateway with an MCP operation resolver, a `2026-07-28` request is decided from its headers; attach `mcp-spec-validation` to reject its malformed body at the gateway. | `400` | A JSON-RPC 2.0 error object — code `-32700` (Parse error) for invalid JSON syntax, `-32600` (Invalid Request) otherwise. Not affected by `errormessageformat`. |
 | Policy configuration is invalid (e.g. a malformed `keymanagers` entry) | `500` | JSON error object. |
 
 ## Related Policies
