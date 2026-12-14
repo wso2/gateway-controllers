@@ -139,13 +139,18 @@ class AnnotationsTests(unittest.TestCase):
     def test_a_block_that_did_not_compile_is_one_annotation_with_the_compiler_output(self):
         text = (
             lines("p build", "# github.com/x/p/it", "step.go:3:1: undefined: Foo")
-            + lines("p/sqlite", "=== started on gateway 1.2.0 ===", "cannot build the suite: exit status 1",
-                    "=== failed: exit status 1 in 2s ===")
+            + lines("p/sqlite", "=== started on gateway 1.2.0 ===", "cannot build the suite: exit status 1")
         )
         found = af.annotations(text)
         self.assertEqual(["p/sqlite: block failed"], [a["title"] for a in found])
         self.assertIn("cannot build the suite", found[0]["message"])
         self.assertIn("undefined: Foo", found[0]["message"])
+
+    def test_a_block_that_did_not_compile_is_reported_although_run_suites_prints_no_result_line(self):
+        text = lines("p/sqlite", "cannot build the suite: exit status 1")
+        found = af.annotations(text)
+        self.assertEqual(["p/sqlite: block failed"], [a["title"] for a in found])
+        self.assertEqual("The block failed without a failed scenario.", found[0]["message"].splitlines()[0])
 
     def test_a_scenario_without_a_godog_record_does_not_take_the_record_of_a_similarly_named_one(self):
         text = lines(
@@ -237,7 +242,7 @@ class AnnotationsTests(unittest.TestCase):
                 text = (
                     lines("backend-jwt build", "other.go:1:1: undefined: FromAnotherPolicy")
                     + lines(policy + " build", "step.go:3:1: undefined: Foo")
-                    + lines(job, "cannot build the suite: exit status 1", "=== failed: exit status 1 in 2s ===")
+                    + lines(job, "cannot build the suite: exit status 1")
                 )
                 message = af.annotations(text)[0]["message"]
                 self.assertIn("undefined: Foo", message)
@@ -245,7 +250,7 @@ class AnnotationsTests(unittest.TestCase):
 
     def test_a_block_with_no_build_log_of_its_policy_gets_no_compiler_output(self):
         text = (lines("other build", "x.go:1: undefined: Bar")
-                + lines("p/sqlite", "cannot build the suite: exit status 1", "=== failed: exit status 1 in 2s ==="))
+                + lines("p/sqlite", "cannot build the suite: exit status 1"))
         self.assertNotIn("undefined: Bar", af.annotations(text)[0]["message"])
 
     def test_a_runner_that_failed_with_no_failed_scenario_is_reported_with_its_cause(self):

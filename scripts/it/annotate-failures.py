@@ -45,6 +45,8 @@ RESTART = "starting it again"
 CAUSE = re.compile(r"(?i)(panic:|fatal error|cannot build the suite|failed to boot|timed out|test timed out|cannot list the blocks)")
 BUILD_SUFFIX = " build"
 DISCOVERY = "cannot list the blocks"
+# run-suites prints it when the suite does not compile, and ends the block without a result line.
+BUILD_FAILED = "cannot build the suite"
 
 
 def split_jobs(text):
@@ -206,7 +208,7 @@ def annotations(text, gateway_version=""):
                 scenarios[key]["jobs"].append(job)
             else:
                 found.append(runner_annotation(job, leaf, lines, jobs, result, where))
-        if not leaves and (result or any(DISCOVERY in t for t in lines)):
+        if not leaves and (result or any(DISCOVERY in t or BUILD_FAILED in t for t in lines)):
             found.append(runner_annotation(job, {"level": "block", "block": job, "runner": ""}, lines, jobs, result, where))
     return [scenario_annotation(f, where) if "jobs" in f else f for f in found]
 
@@ -252,7 +254,7 @@ def runner_annotation(job, leaf, lines, jobs, result, where):
     what = f"runner {leaf['runner']}" if leaf["level"] == "runner" else "block"
     parts = [f"The {what} failed without a failed scenario" + (f" ({result})." if result else ".")]
     parts += causes(lines)
-    if any("cannot build the suite" in t for t in lines):
+    if any(BUILD_FAILED in t for t in lines):
         parts += build_output(jobs, policy_of(job, jobs))
     parts.append(f"Block {job}{where}.")
     title = f"{job}: {what} failed" if leaf["level"] == "runner" else f"{job}: block failed"
