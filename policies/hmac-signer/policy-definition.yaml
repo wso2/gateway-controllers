@@ -1,0 +1,98 @@
+name: hmac-signer
+version: v1.0.0
+description: |
+  Computes an HMAC-SHA256 (or SHA-512) signature over a configurable canonical
+  string built from request components, using a gateway-managed signing key, and
+  injects the result as a header on the upstream request. The backend recomputes
+  the HMAC with the shared secret and rejects requests whose signatures do not match.
+
+  Signed content is controlled by the signedContent parameter — an ordered list of
+  tokens whose resolved values are joined with delimiter (default "\n") to form the
+  message passed to HMAC. Available tokens: body, method, path, query,
+  header:<name>, request-id. Default is ["body"].
+
+  Method, path, and query are read from the pre-mutation downstream snapshot.
+  Header values are read from the live request (after earlier policies have run)
+  so the signature covers headers the gateway adds.
+
+  Example canonical string for signedContent: [method, path, body], delimiter "\n":
+    POST\n/api/orders\n{"amount":100}
+
+
+parameters:
+  type: object
+  additionalProperties: false
+  required:
+    - secret
+
+  properties:
+    secret:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        Shared HMAC signing key. Use a gateway secret reference:
+          secret: '{{ secret "hmac-signing-key" }}'
+        The value is loaded at deploy time from the gateway secret store and
+        is never visible in the API definition or request headers.
+      minLength: 1
+      maxLength: 4096
+      pattern: '\S'
+
+    outputHeader:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        Header name where the computed HMAC digest is written (always lowercased).
+      default: x-signature
+      minLength: 1
+      maxLength: 256
+      pattern: "^[a-zA-Z0-9\\-_]+$"
+
+    algorithm:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: HMAC hash algorithm.
+      default: sha256
+      enum: [sha256, sha512]
+
+    encoding:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: Encoding for the HMAC digest bytes.
+      default: hex
+      enum: [hex, base64]
+
+    signedContent:
+      type: array
+      x-wso2-policy-advanced-param: false
+      description: |
+        Ordered list of tokens whose values are joined with delimiter to form the
+        message passed to HMAC. Default is ["body"].
+        Valid tokens:
+          body            — raw request body bytes (empty string for bodyless requests)
+          method          — uppercase HTTP method (GET, POST, …)
+          path            — request path without query string, as received by the backend
+                            (API context stripped, upstream basePath prepended if set)
+          query           — raw query string (empty string when absent)
+          header:<name>   — first value of a named request header (empty string if absent)
+          request-id      — gateway-generated per-request correlation ID
+        Method, path, and query are from the pre-mutation downstream snapshot.
+        Header values are from the live request (after earlier policies have run).
+      minItems: 1
+      items:
+        type: string
+        pattern: "^(body|method|path|query|request-id|header:[A-Za-z0-9!#$%&'*+.^_`|~-]+)$"
+      default: [body]
+
+    delimiter:
+      type: string
+      x-wso2-policy-advanced-param: false
+      description: |
+        String used to join signed-content components. Default is a newline ("\n"),
+        which is safe because HTTP method, path, query, and header values cannot
+        contain a newline. Set to "" for direct concatenation (no separator).
+      default: "\n"
+
+systemParameters:
+  type: object
+  properties: {}
