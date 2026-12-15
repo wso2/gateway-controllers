@@ -713,6 +713,54 @@ Feature: Token-based rate limiting for LLM providers
     When I delete the LLM provider "${CTX:providerNameBeta}"
     Then the response should be successful
 
+  # A limit given only as empty lists configures no quota, so the policy has nothing to enforce: every
+  # request passes, whatever usage it reports, and no rate limit headers are added.
+  Scenario: A limit given only as empty lists enforces nothing
+    Given I generate a unique resource name from "tbrl-no-quota-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-no-quota-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-no-quota-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-no-quota-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-no-quota" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-no-quota" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion       | ${CTX:gatewaySpecVersion}                                       |
+      | name             | ${CTX:templateName}                                             |
+      | displayName      | ${CTX:templateDisplayName}                                      |
+      | spec.totalTokens | {"location":"payload","identifier":"$.json.usage.total_tokens"} |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion}  |
+      | name               | ${CTX:providerName}        |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}     |
+      | template           | ${CTX:templateName}        |
+      | spec.context       | ${CTX:providerContext}     |
+      | spec.upstream.url  | http://testbench:3002      |
+      | accessControl.mode | allow_all                  |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[]}}]}] |
+    Then the response status code should be 201
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 200 with body:
+      """
+      {"usage":{"total_tokens":0}}
+      """
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":1000}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should not exist
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":1000}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should not exist
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
   Scenario: An explicit empty prompt and completion limit still enforces the total-token limit
     Given I generate a unique resource name from "tbrl-empty-both-template" and store it as "templateName"
     And I generate a unique value from "tbrl-empty-both-template" and store it as "templateDisplayName"

@@ -316,3 +316,44 @@ Feature: Scope of token-based rate limits across resources, providers and proxie
     Then the response should be successful
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
+
+  # The policy limits LLM traffic only. Attached to a plain REST API, whose traffic carries no LLM
+  # provider, it steps aside: every request passes, whatever usage its response reports, and no rate
+  # limit headers are added.
+  Scenario: A limit attached to a REST API that is not an LLM provider leaves its traffic untouched
+    Given I generate a unique value from "tbrl-scope-rest" and store it as "apiName"
+    And I generate a unique API version from "tbrl-scope-rest" and store it as "apiVersion"
+    And I generate a unique API context from "/tbrl-scope-rest" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/chat/completions","policies":[{"name":"token-based-ratelimit","version":"v1","params":{"totalTokenLimits":[{"count":5,"duration":"1h"}]}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    # Each response reports 10 tokens, twice the limit, yet no request is throttled.
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":10}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should not exist
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":10}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should not exist
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":10}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should not exist
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
