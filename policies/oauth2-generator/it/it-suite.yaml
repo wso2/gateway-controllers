@@ -60,3 +60,6 @@ blocks:
       - name: oauth2-generator-purge
         features:
           - features/oauth2_generator_purge.feature
+      - name: oauth2-generator-observability
+        features:
+          - features/oauth2_generator_observability.feature
