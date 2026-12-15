@@ -2424,12 +2424,11 @@ func TestParseCostExtractionConfigEdgeCases(t *testing.T) {
 		t.Fatalf("expected int multiplier conversion to float, got %+v", cfg.Sources)
 	}
 
+	// A nonempty list with no usable source used to come back disabled and error-free; it is
+	// refused now, because the configuration says a cost is measured and nothing measures it.
 	cfg, err = parseCostExtractionConfig(map[string]interface{}{"enabled": true, "sources": []interface{}{map[string]interface{}{}}})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.Enabled {
-		t.Fatalf("expected config disabled when all sources invalid, got %+v", cfg)
+	if err == nil {
+		t.Fatalf("expected an error when no entry in sources is usable, got cfg=%+v", cfg)
 	}
 }
 
