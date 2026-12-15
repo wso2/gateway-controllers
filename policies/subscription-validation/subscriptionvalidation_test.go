@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package subscriptionvalidation
 
 import (
@@ -459,6 +477,92 @@ func TestOnRequestHeaders_RateLimitEnforced(t *testing.T) {
 		t.Fatalf("expected error=%q, got %q", "rate_limit_exceeded", body["error"])
 	}
 	assertRateLimitHeaders(t, resp, 3, 0)
+}
+
+// --- rate limit eviction ------------------------------------------------------
+
+func TestEvictStaleRateLimits(t *testing.T) {
+	now := time.Now()
+	idle := now.Add(-3 * time.Hour) // idle for longer than rateLimitEvictionTTL
+	for name, tc := range map[string]struct {
+		entry    rateLimitEntry
+		wantKept bool
+	}{
+		"idle Day entry inside its window is kept": {
+			entry:    rateLimitEntry{windowStart: idle, window: 24 * time.Hour, count: 5, lastSeen: idle},
+			wantKept: true,
+		},
+		"idle Month entry inside its window is kept": {
+			entry:    rateLimitEntry{windowStart: now.Add(-10 * 24 * time.Hour), window: 30 * 24 * time.Hour, count: 5, lastSeen: idle},
+			wantKept: true,
+		},
+		"idle Day entry whose window has ended is evicted": {
+			entry:    rateLimitEntry{windowStart: now.Add(-25 * time.Hour), window: 24 * time.Hour, count: 5, lastSeen: idle},
+			wantKept: false,
+		},
+		"idle Min entry is evicted": {
+			entry:    rateLimitEntry{windowStart: idle, window: time.Minute, count: 5, lastSeen: idle},
+			wantKept: false,
+		},
+		"recently seen entry whose window has ended is kept": {
+			entry:    rateLimitEntry{windowStart: now.Add(-2 * time.Minute), window: time.Minute, count: 5, lastSeen: now.Add(-time.Hour)},
+			wantKept: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entry := tc.entry
+			entries := map[string]*rateLimitEntry{"api-1:tok-1": &entry}
+			evictStaleRateLimits(entries, now)
+			if _, kept := entries["api-1:tok-1"]; kept != tc.wantKept {
+				t.Fatalf("kept = %v, want %v", kept, tc.wantKept)
+			}
+		})
+	}
+}
+
+// A token that goes idle for longer than the eviction TTL in the middle of a Day window keeps its
+// count: the next requests continue it, and the request over the limit is rejected.
+func TestOnRequestHeaders_RateLimitCountSurvivesIdleEviction(t *testing.T) {
+	store := newStore([]policyenginev1.SubscriptionData{
+		{
+			APIId:              "api-1",
+			SubscriptionToken:  policyenginev1.HashSubscriptionToken("tok-1"),
+			Status:             "ACTIVE",
+			ThrottleLimitCount: 2,
+			ThrottleLimitUnit:  "Day",
+			StopOnQuotaReach:   true,
+		},
+	})
+	p := newPolicy(defaultCfg(), store)
+
+	send := func() policy.RequestHeaderAction {
+		return p.OnRequestHeaders(context.Background(), headerCtxWithToken("api-1", "tok-1", ""), make(map[string]interface{}))
+	}
+	assertSuccess(t, send())
+
+	// Move the entry three hours into the past, as if the token had been idle since, then run the
+	// cleaner as it would run now.
+	p.rateLimitMu.Lock()
+	entry := p.rateLimits["api-1:tok-1"]
+	if entry == nil {
+		p.rateLimitMu.Unlock()
+		t.Fatal("expected a rate limit entry after the first request")
+	}
+	entry.windowStart = entry.windowStart.Add(-3 * time.Hour)
+	entry.lastSeen = entry.lastSeen.Add(-3 * time.Hour)
+	evictStaleRateLimits(p.rateLimits, time.Now())
+	_, kept := p.rateLimits["api-1:tok-1"]
+	p.rateLimitMu.Unlock()
+	if !kept {
+		t.Fatal("the idle entry was evicted inside its Day window")
+	}
+
+	assertSuccess(t, send())
+	resp, ok := send().(policy.ImmediateResponse)
+	if !ok || resp.StatusCode != 429 {
+		t.Fatalf("expected the third request in the Day window to be rejected with 429, got %#v", resp)
+	}
+	assertRateLimitHeaders(t, resp, 2, 0)
 }
 
 func TestOnRequestHeaders_RateLimitNotEnforcedWhenStopOnQuotaFalse(t *testing.T) {
