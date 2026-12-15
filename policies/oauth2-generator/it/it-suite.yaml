@@ -57,3 +57,6 @@ blocks:
       - name: oauth2-generator-caching
         features:
           - features/oauth2_generator_caching.feature
+      - name: oauth2-generator-purge
+        features:
+          - features/oauth2_generator_purge.feature
