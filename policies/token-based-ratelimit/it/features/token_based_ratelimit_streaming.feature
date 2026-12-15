@@ -151,6 +151,16 @@ Feature: Token-based rate limiting of streamed LLM responses
       """
     Then the response status code should be 200
     And the response header "X-RateLimit-Remaining" should match pattern "^(40|39)$"
+    And I store the response header "X-RateLimit-Remaining" as "remainingAfterStream"
+    # The deduction is exactly 10 from wherever the counter stood: 50 becomes 40 and 49 becomes 39.
+    # The scripted reply carries both stored counters back, so the two mismatched pairs are refused.
+    When I send a "POST" request to "${CTX:providerContext}/scripted/chat" with body:
+      """
+      {"x_testbench_reply":{"body":{"counterChange":"${CTX:remainingAfterAbandon} to ${CTX:remainingAfterStream}","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}}}
+      """
+    Then the response status code should be 200
+    And the JSON response field "counterChange" should not equal "50 to 39"
+    And the JSON response field "counterChange" should not equal "49 to 40"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful

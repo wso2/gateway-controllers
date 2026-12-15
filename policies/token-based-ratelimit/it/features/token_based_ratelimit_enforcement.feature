@@ -56,23 +56,24 @@ Feature: Consistent enforcement of token-based rate limits
       {"usage":{"total_tokens":0}}
       """
 
-    # Eight requests of 6 tokens at once: all 48 tokens are counted, leaving exactly 2.
+    # Eight requests of 5 tokens at once: all 40 tokens are counted, leaving exactly 10.
     When I send 8 concurrent "POST" requests to "${CTX:providerContext}/chat/completions" with per-request body:
       """
-      {"usage":{"total_tokens":6},"request":{i}}
+      {"usage":{"total_tokens":5},"request":{i}}
       """
-    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Remaining" is "2" with body:
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Remaining" is "10" with body:
       """
       {"usage":{"total_tokens":0}}
       """
     Then the response status code should be 200
 
-    # Five one-token requests at once against the 2 left: whatever passes is counted, and the quota
-    # then refuses what follows.
+    # Five two-token requests at once spend exactly the 10 left. Each is admitted, because at most
+    # four of them can be counted before the last one arrives, and all of them are counted.
     When I send 5 concurrent "POST" requests to "${CTX:providerContext}/chat/completions" with per-request body:
       """
-      {"usage":{"total_tokens":1},"request":{i}}
+      {"usage":{"total_tokens":2},"request":{i}}
       """
+    # With the quota spent, the traffic that follows is throttled.
     And I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
       """
       {"usage":{"total_tokens":0}}

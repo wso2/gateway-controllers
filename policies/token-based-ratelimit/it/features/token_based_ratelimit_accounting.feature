@@ -175,7 +175,7 @@ Feature: Token accounting against provider-reported usage
     Then the response should be successful
 
   # TBR16: A response that leaves out a usage field, or the whole usage object, is handled safely:
-  # the fields it does report are counted exactly, a missing one is charged at most one token, and
+  # the fields it does report are counted exactly, a missing one is charged the default of one token, and
   # no counter is reset or pushed past what was used.
   Scenario: A response that omits token-usage fields leaves every counter consistent
     When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
@@ -202,7 +202,7 @@ Feature: Token accounting against provider-reported usage
       """
     Then the response status code should be 200
     And the response header "RateLimit" should match pattern "\x22prompt_tokens\x22;r=96;"
-    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=(100|99);"
+    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=99;"
     And the response header "RateLimit" should match pattern "\x22total_tokens\x22;r=91;"
 
     # No usage at all.
@@ -211,9 +211,9 @@ Feature: Token accounting against provider-reported usage
       {"x_testbench_reply":{"body":{"model":"gpt-4o","choices":[{"message":{"role":"assistant","content":"no usage"}}]}}}
       """
     Then the response status code should be 200
-    And the response header "RateLimit" should match pattern "\x22prompt_tokens\x22;r=(96|95);"
-    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=(100|99|98);"
-    And the response header "RateLimit" should match pattern "\x22total_tokens\x22;r=(91|90);"
+    And the response header "RateLimit" should match pattern "\x22prompt_tokens\x22;r=95;"
+    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=98;"
+    And the response header "RateLimit" should match pattern "\x22total_tokens\x22;r=90;"
 
     # A complete report afterwards is counted exactly on top of what was counted before.
     When I send a "POST" request to "${CTX:providerContext}/scripted/chat" with body:
@@ -221,15 +221,15 @@ Feature: Token accounting against provider-reported usage
       {"x_testbench_reply":{"body":{"model":"gpt-4o","usage":{"prompt_tokens":10,"completion_tokens":10,"total_tokens":20}}}}
       """
     Then the response status code should be 200
-    And the response header "RateLimit" should match pattern "\x22prompt_tokens\x22;r=(86|85);"
-    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=(90|89|88);"
-    And the response header "RateLimit" should match pattern "\x22total_tokens\x22;r=(71|70);"
+    And the response header "RateLimit" should match pattern "\x22prompt_tokens\x22;r=85;"
+    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=88;"
+    And the response header "RateLimit" should match pattern "\x22total_tokens\x22;r=70;"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
 
   # TBR17: Negative, non-numeric and null token counts cannot give quota back or stop the counting:
-  # a negative count is not credited, a non-numeric one is charged at most one token, and the
+  # a negative count is not credited, a non-numeric or null one is charged the default of one token, and the
   # limit is still enforced at the expected point.
   Scenario: Negative or non-numeric token counts neither credit quota nor stop enforcement
     When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
@@ -269,16 +269,16 @@ Feature: Token accounting against provider-reported usage
       {"x_testbench_reply":{"body":{"usage":{"total_tokens":"many"}}}}
       """
     Then the response status code should be 200
-    And the response header "X-RateLimit-Remaining" should match pattern "^(15|14)$"
+    And the response header "X-RateLimit-Remaining" should be "14"
 
     When I send a "POST" request to "${CTX:providerContext}/scripted/chat" with body:
       """
       {"x_testbench_reply":{"body":{"usage":{"total_tokens":null}}}}
       """
     Then the response status code should be 200
-    And the response header "X-RateLimit-Remaining" should match pattern "^(15|14|13)$"
+    And the response header "X-RateLimit-Remaining" should be "13"
 
-    # 15 tokens at most remain. Had the negative count been credited, 65 would remain and the
+    # 13 tokens remain. Had the negative count been credited, 65 would remain and the
     # request after this one would still pass.
     When I send a "POST" request to "${CTX:providerContext}/scripted/chat" with body:
       """
