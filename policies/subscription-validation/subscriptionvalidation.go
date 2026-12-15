@@ -377,7 +377,9 @@ func (p *SubscriptionValidationPolicy) checkRateLimit(apiID, token string, entry
 
 	p.rateLimitMu.Lock()
 	rl, exists := p.rateLimits[key]
-	if !exists || now.Sub(rl.windowStart) >= window {
+	// A new window starts when the current one has ended or the plan's unit has changed, so a
+	// count made under one unit never carries into a window of another length.
+	if !exists || rl.window != window || now.Sub(rl.windowStart) >= window {
 		p.rateLimits[key] = &rateLimitEntry{windowStart: now, window: window, count: 1, lastSeen: now}
 		p.rateLimitMu.Unlock()
 		return nil
@@ -385,7 +387,6 @@ func (p *SubscriptionValidationPolicy) checkRateLimit(apiID, token string, entry
 
 	rl.count++
 	rl.lastSeen = now
-	rl.window = window
 	exceeded := rl.count > entry.ThrottleLimitCount
 	resetAt := rl.windowStart.Add(window)
 	limit := entry.ThrottleLimitCount

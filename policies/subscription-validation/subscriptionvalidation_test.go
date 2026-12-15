@@ -565,6 +565,44 @@ func TestOnRequestHeaders_RateLimitCountSurvivesIdleEviction(t *testing.T) {
 	assertRateLimitHeaders(t, resp, 2, 0)
 }
 
+// A change of the plan's unit starts a new window: the count made under the old unit does not
+// carry over, and the counter is kept for the new window's length.
+func TestOnRequestHeaders_RateLimitUnitChangeStartsNewWindow(t *testing.T) {
+	plan := func(unit string) []policyenginev1.SubscriptionData {
+		return []policyenginev1.SubscriptionData{{
+			APIId:              "api-1",
+			SubscriptionToken:  policyenginev1.HashSubscriptionToken("tok-1"),
+			Status:             "ACTIVE",
+			ThrottleLimitCount: 2,
+			ThrottleLimitUnit:  unit,
+			StopOnQuotaReach:   true,
+		}}
+	}
+	store := newStore(plan("Min"))
+	p := newPolicy(defaultCfg(), store)
+	send := func() policy.RequestHeaderAction {
+		return p.OnRequestHeaders(context.Background(), headerCtxWithToken("api-1", "tok-1", ""), make(map[string]interface{}))
+	}
+
+	assertSuccess(t, send())
+	store.ReplaceAll(plan("Month"))
+	assertSuccess(t, send())
+	assertSuccess(t, send())
+
+	p.rateLimitMu.Lock()
+	entry := p.rateLimits["api-1:tok-1"]
+	p.rateLimitMu.Unlock()
+	if entry == nil || entry.window != 30*24*time.Hour || entry.count != 2 {
+		t.Fatalf("expected a Month counter with count 2, got %+v", entry)
+	}
+
+	resp, ok := send().(policy.ImmediateResponse)
+	if !ok || resp.StatusCode != 429 {
+		t.Fatalf("expected the third request in the Month window to be rejected with 429, got %#v", resp)
+	}
+	assertRateLimitHeaders(t, resp, 2, 0)
+}
+
 func TestOnRequestHeaders_RateLimitNotEnforcedWhenStopOnQuotaFalse(t *testing.T) {
 	store := newStore([]policyenginev1.SubscriptionData{
 		{
