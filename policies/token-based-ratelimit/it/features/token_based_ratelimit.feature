@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @token-based-ratelimit
 Feature: Token-based rate limiting for LLM providers
@@ -82,6 +80,7 @@ Feature: Token-based rate limiting for LLM providers
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
 
+  # TBR7: With prompt, completion and total limits together, exceeding the prompt limit throttles.
   Scenario: Prompt, completion, and total quotas are tracked and enforced independently
     Given I generate a unique resource name from "tbrl-multi-template" and store it as "templateName"
     And I generate a unique value from "tbrl-multi-template" and store it as "templateDisplayName"
@@ -384,6 +383,7 @@ Feature: Token-based rate limiting for LLM providers
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
 
+  # TBR3: Once the duration of an exceeded limit elapses, the counter resets.
   Scenario: The rate limit window resets once its duration elapses
     Given I generate a unique resource name from "tbrl-window-template" and store it as "templateName"
     And I generate a unique value from "tbrl-window-template" and store it as "templateDisplayName"
@@ -853,6 +853,521 @@ Feature: Token-based rate limiting for LLM providers
       {"usage":{"prompt_tokens":0,"completion_tokens":1,"total_tokens":1}}
       """
     Then the response status code should be 429
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+  # TBR1: Requests that stay below a total-token limit succeed, and each one's tokens add up.
+  Scenario: Requests below a total-token limit succeed and their tokens accumulate
+    Given I generate a unique resource name from "tbrl-accumulate-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-accumulate-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-accumulate-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-accumulate-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-accumulate" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-accumulate" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion       | ${CTX:gatewaySpecVersion}                                       |
+      | name             | ${CTX:templateName}                                             |
+      | displayName      | ${CTX:templateDisplayName}                                      |
+      | spec.totalTokens | {"location":"payload","identifier":"$.json.usage.total_tokens"} |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":20,"duration":"1h"}]}}]}] |
+    Then the response status code should be 201
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+    Then the response header "X-RateLimit-Remaining" should be "20"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "20"
+    And the response header "X-RateLimit-Remaining" should be "16"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "10"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "5"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+  # TBR2: The request that takes the total past the limit still completes; the next one is refused.
+  Scenario: The request that crosses the total-token limit completes and the next is throttled
+    Given I generate a unique resource name from "tbrl-cross-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-cross-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-cross-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-cross-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-cross" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-cross" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion       | ${CTX:gatewaySpecVersion}                                       |
+      | name             | ${CTX:templateName}                                             |
+      | displayName      | ${CTX:templateDisplayName}                                      |
+      | spec.totalTokens | {"location":"payload","identifier":"$.json.usage.total_tokens"} |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":10,"duration":"1h"}]}}]}] |
+    Then the response status code should be 201
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":6}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "4"
+
+    # 8 tokens against 4 remaining: the quota is not yet spent when the request arrives, so it
+    # reaches the model and its response is returned.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":8,"marker":"crossing-request"}}
+      """
+    Then the response status code should be 200
+    And the response body should contain "crossing-request"
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    # The next request is not guaranteed to see the tokens of the response before it, so poll for the
+    # 429; the poll still fails if the limit is never enforced.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
+      """
+      {"usage":{"total_tokens":1}}
+      """
+    Then the response status code should be 429
+    And the response header "X-RateLimit-Quota" should be "total_tokens"
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+  # TBR4, TBR5: A limit on one token category counts only that category; the others are not counted
+  # and are reported nowhere.
+  Scenario Outline: A limit on <quota> alone counts only <quota> and throttles once it is spent
+    Given I generate a unique resource name from "tbrl-only-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-only-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-only-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-only-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-only" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-only" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion            | ${CTX:gatewaySpecVersion}                                            |
+      | name                  | ${CTX:templateName}                                                  |
+      | displayName           | ${CTX:templateDisplayName}                                           |
+      | spec.promptTokens     | {"location":"payload","identifier":"$.json.usage.prompt_tokens"}     |
+      | spec.completionTokens | {"location":"payload","identifier":"$.json.usage.completion_tokens"} |
+      | spec.totalTokens      | {"location":"payload","identifier":"$.json.usage.total_tokens"}      |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"<limitsKey>":[{"count":10,"duration":"1h"}]}}]}] |
+    Then the response status code should be 201
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+
+    # Only the <quota> of the response counts: the large count of the other category is ignored.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      <first>
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "6"
+    And the response header "RateLimit-Policy" should match pattern "^\x22<quota>\x22;q=10;w=3600$"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      <second>
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+    Then the response status code should be 429
+    And the response header "X-RateLimit-Quota" should be "<quota>"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+    Examples:
+      | limitsKey             | quota             | first                                                                   | second                                                                  |
+      | promptTokenLimits     | prompt_tokens     | {"usage":{"prompt_tokens":4,"completion_tokens":500,"total_tokens":504}} | {"usage":{"prompt_tokens":6,"completion_tokens":300,"total_tokens":306}} |
+      | completionTokenLimits | completion_tokens | {"usage":{"prompt_tokens":500,"completion_tokens":4,"total_tokens":504}} | {"usage":{"prompt_tokens":300,"completion_tokens":6,"total_tokens":306}} |
+
+  # TBR6: With only a total-token limit and a template that reports prompt and completion tokens but
+  # no total, the two are added up and enforced against the total.
+  Scenario: A total-token limit adds prompt and completion tokens when the template has no total
+    Given I generate a unique resource name from "tbrl-sum-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-sum-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-sum-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-sum-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-sum" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-sum" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion            | ${CTX:gatewaySpecVersion}                                            |
+      | name                  | ${CTX:templateName}                                                  |
+      | displayName           | ${CTX:templateDisplayName}                                           |
+      | spec.promptTokens     | {"location":"payload","identifier":"$.json.usage.prompt_tokens"}     |
+      | spec.completionTokens | {"location":"payload","identifier":"$.json.usage.completion_tokens"} |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":20,"duration":"1h"}]}}]}] |
+    Then the response status code should be 201
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0}}
+      """
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"prompt_tokens":3,"completion_tokens":4}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "13"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"prompt_tokens":6,"completion_tokens":7}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0}}
+      """
+    Then the response status code should be 429
+    And the response header "X-RateLimit-Quota" should be "total_tokens"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+  # TBR7: With prompt, completion and total limits together, every counter is tracked on its own and
+  # exceeding any one of them throttles the requests that follow.
+  Scenario Outline: With all three limits, exceeding the <quota> limit alone throttles
+    Given I generate a unique resource name from "tbrl-any-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-any-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-any-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-any-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-any" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-any" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion            | ${CTX:gatewaySpecVersion}                                            |
+      | name                  | ${CTX:templateName}                                                  |
+      | displayName           | ${CTX:templateDisplayName}                                           |
+      | spec.promptTokens     | {"location":"payload","identifier":"$.json.usage.prompt_tokens"}     |
+      | spec.completionTokens | {"location":"payload","identifier":"$.json.usage.completion_tokens"} |
+      | spec.totalTokens      | {"location":"payload","identifier":"$.json.usage.total_tokens"}      |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"promptTokenLimits":[{"count":10,"duration":"1h"}],"completionTokenLimits":[{"count":10,"duration":"1h"}],"totalTokenLimits":[{"count":15,"duration":"1h"}]}}]}] |
+    Then the response status code should be 201
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      <usage>
+      """
+    Then the response status code should be 200
+    And the response header "RateLimit" should match pattern "\x22prompt_tokens\x22;r=<promptLeft>;"
+    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=<completionLeft>;"
+    And the response header "RateLimit" should match pattern "\x22total_tokens\x22;r=<totalLeft>;"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+    Then the response status code should be 429
+    And the response header "X-RateLimit-Quota" should be "<quota>"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+    Examples:
+      | quota             | usage                                                                | promptLeft | completionLeft | totalLeft |
+      | prompt_tokens     | {"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}} | 0          | 9              | 4         |
+      | completion_tokens | {"usage":{"prompt_tokens":1,"completion_tokens":10,"total_tokens":11}} | 9          | 0              | 4         |
+      | total_tokens      | {"usage":{"prompt_tokens":7,"completion_tokens":8,"total_tokens":15}}  | 3          | 2              | 0         |
+
+  # TBR8: Two total-token limits with different durations in one category: whichever is more
+  # restrictive is enforced, whatever its window and wherever it is listed. Each case allows 10
+  # tokens under the stricter limit and far more under the other one.
+  Scenario Outline: Of two total-token limits with different durations, the more restrictive is enforced (<case>)
+    Given I generate a unique resource name from "tbrl-windows-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-windows-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-windows-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-windows-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-windows" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-windows" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion       | ${CTX:gatewaySpecVersion}                                       |
+      | name             | ${CTX:templateName}                                             |
+      | displayName      | ${CTX:templateDisplayName}                                      |
+      | spec.totalTokens | {"location":"payload","identifier":"$.json.usage.total_tokens"} |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":<limits>}}]}] |
+    Then the response status code should be 201
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"total_tokens":0}}
+      """
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":6}}
+      """
+    Then the response status code should be 200
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":4}}
+      """
+    Then the response status code should be 200
+
+    # 10 tokens are spent: the more restrictive limit refuses the next request, although the other
+    # limit has most of its tokens left. The polling requests report no usage and spend nothing,
+    # so only a limit with no tokens left can refuse them.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
+      """
+      {"usage":{"total_tokens":0}}
+      """
+    Then the response status code should be 429
+    And the response header "X-RateLimit-Quota" should be "total_tokens"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+    Examples:
+      | case                                    | limits                                                              |
+      | shorter window stricter, listed second  | [{"count":100,"duration":"24h"},{"count":10,"duration":"1h"}]       |
+      | shorter window stricter, listed first   | [{"count":10,"duration":"1h"},{"count":100,"duration":"24h"}]       |
+      | longer window stricter                  | [{"count":50,"duration":"1m"},{"count":10,"duration":"1h"}]         |
+
+  # TBR9: Prompt and total limits with different durations reset on their own: the prompt counter
+  # starts again when its short window ends, while the total counter keeps what it had.
+  Scenario: Limits of different durations reset independently
+    Given I generate a unique resource name from "tbrl-indep-reset-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-indep-reset-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-indep-reset-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-indep-reset-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-indep-reset" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-indep-reset" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion            | ${CTX:gatewaySpecVersion}                                            |
+      | name                  | ${CTX:templateName}                                                  |
+      | displayName           | ${CTX:templateDisplayName}                                           |
+      | spec.promptTokens     | {"location":"payload","identifier":"$.json.usage.prompt_tokens"}     |
+      | spec.completionTokens | {"location":"payload","identifier":"$.json.usage.completion_tokens"} |
+      | spec.totalTokens      | {"location":"payload","identifier":"$.json.usage.total_tokens"}      |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"promptTokenLimits":[{"count":5,"duration":"10s"}],"completionTokenLimits":[{"count":100,"duration":"1h"}],"totalTokenLimits":[{"count":100,"duration":"1h"}]}}]}] |
+    Then the response status code should be 201
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is not "0" with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}
+      """
+    Then the response status code should be 200
+    And the response header "RateLimit" should match pattern "\x22prompt_tokens\x22;r=0;"
+    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=97;"
+    And the response header "RateLimit" should match pattern "\x22total_tokens\x22;r=92;"
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+    Then the response header "X-RateLimit-Quota" should be "prompt_tokens"
+
+    # The 10-second prompt window ends: the prompt counter starts again, the hourly ones do not.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 200 with body:
+      """
+      {"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+      """
+    Then the response header "RateLimit" should match pattern "\x22prompt_tokens\x22;r=5;"
+    And the response header "RateLimit" should match pattern "\x22completion_tokens\x22;r=97;"
+    And the response header "RateLimit" should match pattern "\x22total_tokens\x22;r=92;"
+
+    When I delete the LLM provider "${CTX:providerName}"
+    Then the response should be successful
+
+  # TBR25: Changing the limit of a deployed provider applies the new limit to new requests.
+  Scenario: Updating the token limit of a deployed provider applies the new limit
+    Given I generate a unique resource name from "tbrl-update-template" and store it as "templateName"
+    And I generate a unique value from "tbrl-update-template" and store it as "templateDisplayName"
+    And I generate a unique resource name from "tbrl-update-provider" and store it as "providerName"
+    And I generate a unique value from "tbrl-update-provider" and store it as "providerDisplayName"
+    And I generate a unique API version from "tbrl-update" and store it as "providerVersion"
+    And I generate a unique API context from "/tbrl-update" and store it as "providerContext"
+    When I create LLM provider template from "resources/templates/llm-provider-template.yaml" with values:
+      | apiVersion       | ${CTX:gatewaySpecVersion}                                       |
+      | name             | ${CTX:templateName}                                             |
+      | displayName      | ${CTX:templateDisplayName}                                      |
+      | spec.totalTokens | {"location":"payload","identifier":"$.json.usage.total_tokens"} |
+    Then the response status code should be 201
+
+    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":5,"duration":"1h"}]}}]}] |
+    Then the response status code should be 201
+    # A request that reports no usage waits for the configured rate limit without spending quota.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is "5" with body:
+      """
+      {"usage":{"total_tokens":0}}
+      """
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":5}}
+      """
+    Then the response status code should be 200
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
+      """
+      {"usage":{"total_tokens":0}}
+      """
+    Then the response header "X-RateLimit-Limit" should be "5"
+
+    When I update LLM provider "${CTX:providerName}" from "resources/templates/llm-provider.yaml" with values:
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | name               | ${CTX:providerName}       |
+      | displayName        | ${CTX:providerDisplayName} |
+      | version            | ${CTX:providerVersion}    |
+      | template           | ${CTX:templateName}       |
+      | spec.context       | ${CTX:providerContext}    |
+      | spec.upstream.url  | http://testbench:3002     |
+      | accessControl.mode | allow_all                 |
+      | spec.policies      | [{"name":"token-based-ratelimit","version":"v1","paths":[{"path":"/chat/completions","methods":["POST"],"params":{"totalTokenLimits":[{"count":50,"duration":"1h"}]}}]}] |
+    Then the response should be successful
+    # The provider spent the old limit of 5. Once the new limit of 50 is served, requests pass again.
+    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until header "X-RateLimit-Limit" is "50" with body:
+      """
+      {"usage":{"total_tokens":0}}
+      """
+    Then the response status code should be 200
+
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":40}}
+      """
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "50"
+
+    # 45 tokens at most have been counted against the new limit of 50, so a 10-token request still
+    # passes and the one after it is refused.
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
+      """
+      {"usage":{"total_tokens":10}}
+      """
+    Then the response status code should be 200
+    When I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 429 with body:
+      """
+      {"usage":{"total_tokens":0}}
+      """
+    Then the response header "X-RateLimit-Limit" should be "50"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response should be successful
