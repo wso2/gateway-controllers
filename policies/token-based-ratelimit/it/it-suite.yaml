@@ -78,3 +78,19 @@ blocks:
       - name: token-based-ratelimit-restart
         features:
           - features/token_based_ratelimit_restart.feature
+
+  # The overlay points the Redis TLS settings at a CA file that does not exist, so the policy fails
+  # whenever it is created. It runs in a block of its own; no Redis runs, as the policy fails before
+  # it would connect.
+  - name: token-based-ratelimit-redis-tls
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/redis-tls-misconfigured.toml
+      - name: testbench
+    runners:
+      - name: token-based-ratelimit-redis-tls
+        features:
+          - features/token_based_ratelimit_redis_tls.feature
