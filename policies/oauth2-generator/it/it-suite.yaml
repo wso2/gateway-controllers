@@ -42,9 +42,6 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      - name: oauth2-generator
-        features:
-          - features/oauth2_generator.feature
       - name: oauth2-auth
         features:
           - features/oauth2_auth.feature
@@ -57,3 +54,6 @@ blocks:
       - name: oauth2-generator-validation
         features:
           - features/oauth2_generator_validation.feature
+      - name: oauth2-generator-errors
+        features:
+          - features/oauth2_generator_errors.feature
