@@ -41,6 +41,8 @@ blocks:
         db:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
+      # The TLS backends the transport scenarios call as the token endpoint.
+      - name: tls-backend
     runners:
       - name: oauth2-generator-token-request
         features:
@@ -63,3 +65,6 @@ blocks:
       - name: oauth2-generator-observability
         features:
           - features/oauth2_generator_observability.feature
+      - name: oauth2-generator-transport
+        features:
+          - features/oauth2_generator_transport.feature
