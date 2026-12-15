@@ -68,3 +68,49 @@ blocks:
       - name: oauth2-generator-transport
         features:
           - features/oauth2_generator_transport.feature
+
+  # The policy's shared token cache in the Redis component (overlays/redis.toml). Gateway 1.1.0
+  # does not interpolate {{ env }} in config.toml, so Redis would reject the password there; the
+  # runner is gated to 1.2.0 and later. The three Redis blocks run on SQLite only: the token
+  # cache does not use the gateway's database.
+  - name: oauth2-generator-redis
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/redis.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      - name: oauth2-generator-redis
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/oauth2_generator_redis.feature
+
+  # Redis unreachable (a host name that does not resolve), with the policy's failure mode set to
+  # "open" in one gateway and "closed" in the other. The mode is a gateway setting, so each needs
+  # its own block.
+  - name: oauth2-generator-redis-down-open
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/redis-down-open.toml
+      - name: testbench
+    runners:
+      - name: oauth2-generator-redis-down-open
+        features:
+          - features/oauth2_generator_redis_fail_open.feature
+
+  - name: oauth2-generator-redis-down-closed
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/redis-down-closed.toml
+      - name: testbench
+    runners:
+      - name: oauth2-generator-redis-down-closed
+        features:
+          - features/oauth2_generator_redis_fail_closed.feature
