@@ -69,6 +69,7 @@ Feature: Token-based rate limiting with a misconfigured Redis TLS setting
       {"usage":{"total_tokens":1}}
       """
     Then the response status code should be 500
+    And the response body should not contain "missing-ca.pem"
     And the response header "X-RateLimit-Limit" should not exist
     And the "gateway-runtime" service logs should contain "missing-ca.pem"
 
