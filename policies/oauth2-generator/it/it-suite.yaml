@@ -54,3 +54,6 @@ blocks:
       - name: oauth2-generator-injection
         features:
           - features/oauth2_generator_injection.feature
+      - name: oauth2-generator-validation
+        features:
+          - features/oauth2_generator_validation.feature
