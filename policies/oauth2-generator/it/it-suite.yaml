@@ -43,13 +43,14 @@ blocks:
       - name: testbench
     runners:
       - name: oauth2-generator
-        tags: "gateway-version>1.2.0"
         features:
           - features/oauth2_generator.feature
       - name: oauth2-auth
-        tags: "gateway-version>1.2.0"
         features:
           - features/oauth2_auth.feature
       - name: oauth2-generator-token-request
         features:
           - features/oauth2_generator_token_request.feature
+      - name: oauth2-generator-injection
+        features:
+          - features/oauth2_generator_injection.feature

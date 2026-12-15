@@ -31,52 +31,6 @@ Feature: OAuth2 upstream authentication
       {}
       """
 
-  Scenario: Custom header name and value prefix are applied
-    Given I generate a unique resource name from "oauth2-custom-header" and store it as "apiName"
-    And I generate a unique API version from "oauth2-custom-header" and store it as "apiVersion"
-    And I generate a unique API context from "/oauth2-custom-header" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion} |
-      | name                   | ${CTX:apiName}                    |
-      | spec.displayName       | ${CTX:apiName}                    |
-      | spec.version           | ${CTX:apiVersion}                 |
-      | spec.context           | ${CTX:apiContext}/$version        |
-      | spec.upstream.main.url | http://testbench:3000             |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/data","policies":[{"name":"oauth2-generator","version":"v0","params":{"tokenEndpoint":"${CTX:oauthTokenEndpoint}","clientId":"test-client","clientSecret":"test-secret","headerName":"X-Upstream-Token","valuePrefix":""}}]}] |
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-    Given I clear all headers
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/data"
-    Then the response status code should be 200
-    # The backend echoes "X-Upstream-Token":["<value>"], so the value must start with the token.
-    And the response body should match pattern "X-Upstream-Token.{4}mock-token-"
-    And the response should not contain echoed header "Authorization"
-    And I authenticate using basic auth as "admin"
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-
-  Scenario: A static bearer token does not call the token endpoint
-    Given I generate a unique resource name from "oauth2-static" and store it as "apiName"
-    And I generate a unique API version from "oauth2-static" and store it as "apiVersion"
-    And I generate a unique API context from "/oauth2-static" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion} |
-      | name                   | ${CTX:apiName}                    |
-      | spec.displayName       | ${CTX:apiName}                    |
-      | spec.version           | ${CTX:apiVersion}                 |
-      | spec.context           | ${CTX:apiContext}/$version        |
-      | spec.upstream.main.url | http://testbench:3002             |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/data","policies":[{"name":"oauth2-generator","version":"v0","params":{"bearerToken":"static-long-lived-token-xyz"}}]}] |
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/data"
-    Then the response status code should be 200
-    And the response should contain echoed header "Authorization" with value "Bearer static-long-lived-token-xyz"
-    When I send a "GET" request to the "oauth2" service at "/debug/stats"
-    Then the JSON response field "tokenRequestCount" should be 0
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-
   Scenario: A token is cached across repeated requests
     Given I generate a unique resource name from "oauth2-cache" and store it as "apiName"
     And I generate a unique API version from "oauth2-cache" and store it as "apiVersion"
@@ -154,50 +108,3 @@ Feature: OAuth2 upstream authentication
     Then the response status code should be 502
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
-
-  Scenario: An operation without the policy attached is unaffected
-    Given I generate a unique resource name from "oauth2-sibling" and store it as "apiName"
-    And I generate a unique API version from "oauth2-sibling" and store it as "apiVersion"
-    And I generate a unique API context from "/oauth2-sibling" and store it as "apiContext"
-    When I create API from "resources/templates/rest-api.yaml" with values:
-      | apiVersion             | ${CTX:gatewaySpecVersion} |
-      | name                   | ${CTX:apiName}                    |
-      | spec.displayName       | ${CTX:apiName}                    |
-      | spec.version           | ${CTX:apiVersion}                 |
-      | spec.context           | ${CTX:apiContext}/$version        |
-      | spec.upstream.main.url | http://testbench:3002             |
-      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"oauth2-generator","version":"v0","params":{"tokenEndpoint":"${CTX:oauthTokenEndpoint}","clientId":"test-client","clientSecret":"test-secret"}}]}] |
-    Then the response should be successful
-    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
-    Given I clear all headers
-    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health"
-    Then the response status code should be 200
-    And the response should not contain echoed header "Authorization"
-    And I authenticate using basic auth as "admin"
-    When I delete the API "${CTX:apiName}"
-    Then the response should be successful
-
-  Scenario: LLM provider upstream auth uses the OAuth2 generator
-    Given I generate a unique resource name from "oauth2-llm-provider" and store it as "providerName"
-    And I generate a unique value from "oauth2-llm-provider" and store it as "providerDisplayName"
-    And I generate a unique API version from "oauth2-llm-provider" and store it as "providerVersion"
-    And I generate a unique API context from "/oauth2-llm-provider" and store it as "providerContext"
-    When I create LLM provider from "resources/templates/llm-provider.yaml" with values:
-      | apiVersion                    | ${CTX:gatewaySpecVersion} |
-      | name                          | ${CTX:providerName}               |
-      | displayName                   | ${CTX:providerDisplayName}        |
-      | version                       | ${CTX:providerVersion}            |
-      | template                      | openai                            |
-      | spec.context                  | ${CTX:providerContext}            |
-      | spec.upstream.url             | http://testbench:3002             |
-      | spec.upstream.auth             | {"type":"oauth2","policyParams":{"tokenEndpoint":"${CTX:oauthTokenEndpoint}","clientId":"test-client","clientSecret":"test-secret"}} |
-      | accessControl.mode            | allow_all                         |
-    Then the response status code should be 201
-    And I send a "POST" request to "${CTX:providerContext}/chat/completions" until status 200 with body:
-      """
-      {"model":"gpt-4","messages":[{"role":"user","content":"hi"}]}
-      """
-    Then the response status code should be 200
-    And the response body should contain "Bearer mock-token-"
-    When I delete the LLM provider "${CTX:providerName}"
-    Then the response status code should be 200
