@@ -1,0 +1,10 @@
+{
+  "name": "hmac-validator",
+  "displayName": "HMAC Validator",
+  "version": "1.0",
+  "provider": "Choreo Labs",
+  "categories": [
+    "Security"
+  ],
+  "description": "Validates inbound HMAC-SHA256/SHA512 request signatures computed by the client. Implements a two-level key indirection pattern: the client names its primary key in a header; the gateway resolves the secondary signing key. Rejects unauthenticated requests with HTTP 401."
+}
