@@ -41,19 +41,19 @@ All available policies, sorted alphabetically.
 | [Basic Auth](./basic-auth/v1.1/docs/basic-auth.md) | Security, AI, WebSub, WebBroker | Implements HTTP Basic Authentication to protect APIs with username and password credentials. |
 | [Content Length Guardrail](./content-length-guardrail/v1.1/docs/content-length.md) | Guardrails, AI | Validates the byte length of request or response body content. |
 | [CORS](./cors/v1.0/docs/cors.md) | Security, AI, MCP | Cross-Origin Resource Sharing (CORS) policy that handles preflight requests and adds appropriate CORS headers to responses. |
-| [Cost-Based Model Routing](./cost-based-model-routing/v0.11/docs/cost-based-model-routing.md) | AI | Budgets exact, pattern-matched, and unlisted requested models, then uses the fallback model's own budget or rejects with HTTP 429 without looping. |
+| [Cost-Based Model Routing](./cost-based-model-routing/v0.11/docs/cost-based-model-routing.md) | AI, Routing | Budgets exact, pattern-matched, and unlisted requested models, then uses the fallback model's own budget or rejects with HTTP 429 without looping. |
 | [Dynamic Endpoint](./dynamic-endpoint/v1.0/docs/dynamic-endpoint.md) | Transformation | Routes requests to a named upstream definition at request time. |
 | [Error Response Formatter](./error-response-formatter/v1.0/docs/error-response-formatter.md) | Transformation | Renders a gateway-generated error into an operator-defined shape, and sets the headers that go with it. |
 | [Granite Guardian Prompt Injection](./granite-guardian-prompt-injection/v0.10/docs/granite-guardian-prompt-injection.md) | Guardrails, AI | Detects prompt injection and jailbreak attempts in LLM API requests using IBM Granite Guardian 3.3 8B. |
 | [Host Rewrite](./host-rewrite/v1.1/docs/host-rewrite.md) | Transformation | Sets the Host/:authority header sent to the upstream. |
-| [Intelligent Model Routing](./intelligent-model-routing/v0.9/docs/intelligent-model-routing.md) | AI | Routes AI/LLM requests to different models using LLM-powered classification. |
+| [Intelligent Model Routing](./intelligent-model-routing/v0.9/docs/intelligent-model-routing.md) | AI, Routing | Routes AI/LLM requests to different models using LLM-powered classification. |
 | [Interceptor Service](./interceptor-service/v1.1/docs/interceptor-service.md) | Transformation | Invokes a user-defined HTTP interceptor service in the request and/or response phase. |
 | [JSON Schema Guardrail](./json-schema-guardrail/v1.1/docs/json-schema.md) | Guardrails, AI | Validates request or response body content against a JSON Schema. |
 | [JSON/XML Mediator](./json-xml-mediator/v1.1/docs/json-xml-mediator.md) | Transformation | Mediates request and response payloads between downstream and upstream JSON/XML formats. |
 | [JWT Auth](./jwt-auth/v1.7/docs/jwt-authentication.md) | Security, AI, WebSub, WebBroker | Validates JWT access tokens included in API requests. |
 | [LLM Cost](./llm-cost/v1.2/docs/llm-cost.md) | AI | Calculates the monetary cost of LLM API calls at response time from the token field locations declared in the route's LlmProviderTemplate, and stores the result in SharedContext for use by downstream policies. |
 | [LLM Cost Based Ratelimit](./llm-cost-based-ratelimit/v1.3/docs/llm-cost-based-ratelimit.md) | AI | A specialized rate limiting policy that enforces monetary budget limits on LLM API usage. |
-| [LLM Header Router](./llm-header-router/v0.9/docs/llm-header-router.md) | AI | Selects an LLM provider for OpenAI Chat Completions requests using a configurable request header. |
+| [LLM Header Router](./llm-header-router/v0.9/docs/llm-header-router.md) | AI, Routing | Selects an LLM provider for OpenAI Chat Completions requests using a configurable request header. |
 | [Log Message](./log-message/v1.1/docs/log-message.md) | Logging, Analytics & Monitoring, MCP, WebSub, WebBroker | This policy provides the capability to log the payload and headers of a request/response. |
 | [MCP Access Control](./mcp-acl-list/v1.2/docs/mcp-acl-list.md) | MCP | MCP ACL List policy controls access to tools, resources, and prompts using mode and exceptions. |
 | [MCP Authentication](./mcp-auth/v1.6/docs/mcp-authentication.md) | MCP, Security | This policy is used to secure traffic to Model Context Protocol server as defined in the specification (https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization). |
@@ -63,8 +63,8 @@ All available policies, sorted alphabetically.
 | [MCP Spec Validation](./mcp-spec-validation/v0.10/docs/mcp-spec-validation.md) | MCP, Security | Validates incoming MCP requests for conformance with the MCP specification applicable to the declared protocol version. |
 | [MCP Tool Schema Validator](./mcp-tool-schema-validator/v0.10/docs/mcp-tool-schema-validator.md) | MCP, Security | Validates MCP tools/call arguments and structured results against JSON Schemas configured per tool. |
 | [Model Access Control](./model-access-control/v0.8/docs/model-access-control.md) | AI | Allows or denies the requested LLM model, reading it where the provider's template says. |
-| [Model Round Robin](./model-round-robin/v1.2/docs/model-round-robin.md) | AI | Implements round-robin load balancing for AI models. |
-| [Model Weighted Round Robin](./model-weighted-round-robin/v1.2/docs/model-weighted-round-robin.md) | AI | Implements weighted round-robin load balancing for AI models. |
+| [Model Round Robin](./model-round-robin/v1.2/docs/model-round-robin.md) | AI, Routing | Implements round-robin load balancing for AI models. |
+| [Model Weighted Round Robin](./model-weighted-round-robin/v1.2/docs/model-weighted-round-robin.md) | AI, Routing | Implements weighted round-robin load balancing for AI models. |
 | [Mutual TLS Auth](./mtls-auth/v0.10/docs/mtls-authentication.md) | Security | Authenticates API callers using mutual TLS. |
 | [NeMo Guard Content Safety](./nvidia-nemoguard-content-safety/v0.10/docs/nvidia-nemoguard-content-safety.md) | Guardrails, AI | Validates request and/or response content using NVIDIA NeMo Guard (llama-3.1-nemoguard-8b-content-safety). |
 | [OAuth2 Generator](./oauth2-generator/v0.10/docs/oauth2-generator.md) | Security, AI | Generates an upstream credential and injects it into a configurable request header before forwarding the request to the backend. |
@@ -87,18 +87,18 @@ All available policies, sorted alphabetically.
 | [Request Rewrite](./request-rewrite/v1.1/docs/request-rewrite.md) | Transformation | Rewrites incoming requests by updating path, query parameters, and/or HTTP method before forwarding to upstream services. |
 | [Respond](./respond/v1.1/docs/respond.md) | AI | Returns an immediate response to the client without forwarding the request to the upstream backend. |
 | [Semantic Cache](./semantic-cache/v1.4/docs/semantic-caching.md) | AI | Implements semantic caching for LLM responses using vector similarity search. |
-| [Semantic Model Routing](./semantic-model-routing/v0.9/docs/semantic-model-routing.md) | AI | Routes AI/LLM requests to different models based on semantic similarity between the user request and predefined example utterances. |
+| [Semantic Model Routing](./semantic-model-routing/v0.9/docs/semantic-model-routing.md) | AI, Routing | Routes AI/LLM requests to different models based on semantic similarity between the user request and predefined example utterances. |
 | [Semantic Prompt Guard](./semantic-prompt-guard/v1.1/docs/semantic-prompt-guard.md) | Guardrails, AI | Blocks or allows prompts based on semantic similarity to configured allow/deny phrase embeddings. |
 | [Semantic Tool Filtering](./semantic-tool-filtering/v1.1/docs/semantic-tool-filtering.md) | Guardrails, AI | Dynamically filters the tools provided within an API request based on their semantic relevance to the user query. |
 | [Sentence Count Guardrail](./sentence-count-guardrail/v1.1/docs/sentence-count.md) | Guardrails, AI | Validates the sentence count of request or response body content. |
 | [Set Headers](./set-headers/v1.2/docs/set-headers.md) | Transformation, MCP, WebSub, WebBroker | This policy provides the capability to set or append arbitrary headers to either the request or the response. |
 | [Subscription Validation](./subscription-validation/v1.1/docs/subscription-validation.md) | Security | Validates that incoming requests are associated with an active subscription for the target API. |
-| [Time-Based Model Routing](./time-based-model-routing/v0.10/docs/time-based-model-routing.md) | AI | Routes LLM requests to configured models and optional providers according to time windows evaluated in a configured timezone. |
+| [Time-Based Model Routing](./time-based-model-routing/v0.10/docs/time-based-model-routing.md) | AI, Routing | Routes LLM requests to configured models and optional providers according to time windows evaluated in a configured timezone. |
 | [Token Based Ratelimit](./token-based-ratelimit/v1.3/docs/token-based-ratelimit.md) | AI | A specialized rate limiting policy for LLM APIs that enforces usage quotas based on token counts. |
 | [TypeSafe Jev Content Safety](./typesafe-jev-content-safety/v0.9/docs/typesafe-jev-content-safety.md) | Guardrails, AI | Screens request or response body content using TypeSafe AI's Jev System One model. |
 | [TypeSafe Jev MCP Tool Intent Verification](./typesafe-jev-mcp-tool-intent-verification/v0.9/docs/typesafe-jev-mcp-tool-intent-verification.md) | MCP, Security | Screens MCP tools/call requests using TypeSafe AI's Jev System One model. |
 | [TypeSafe Jev MCP Tool Result Screening](./typesafe-jev-mcp-tool-result-screening/v0.9/docs/typesafe-jev-mcp-tool-result-screening.md) | MCP, Security | Screens the results of MCP tools/call requests using TypeSafe AI's Jev System One model, before the agent reads them. |
-| [TypeSafe Jev Model Routing](./typesafe-jev-model-routing/v0.8/docs/typesafe-jev-model-routing.md) | AI | Routes AI/LLM requests to different models using TypeSafe AI's Jev System One model. |
+| [TypeSafe Jev Model Routing](./typesafe-jev-model-routing/v0.8/docs/typesafe-jev-model-routing.md) | AI, Routing | Routes AI/LLM requests to different models using TypeSafe AI's Jev System One model. |
 | [TypeSafe Jev Tool Filtering](./typesafe-jev-tool-filtering/v0.8/docs/typesafe-jev-tool-filtering.md) | AI, Transformation | Narrows an LLM request's tools array down to the tools relevant to the current user prompt, using TypeSafe AI's Jev System One model. |
 | [URL Guardrail](./url-guardrail/v1.1/docs/url.md) | Guardrails, AI | Validates URLs found in request or response body content. |
 | [Validate Request with OPA](./opa-policy/v0.2/docs/opa-policy.md) | Security | Validates requests against an Open Policy Agent (OPA) policy engine. |
