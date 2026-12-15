@@ -407,16 +407,35 @@ func TestWindowOrderDoesNotChangeTheLimit(t *testing.T) {
 }
 
 // A window too long for a duration doesn't wrap around (to a negative window, skipped, or a short one):
-// it is held to the longest one that fits.
+// it is held to 1779 months, half the longest duration, so the GCRA limiter's expiry fits too.
 func TestHugeWindowDoesNotWrap(t *testing.T) {
-	for _, amount := range []int{3559, 7117, math.MaxInt32} {
-		if d := windowDuration(amount, "MONTH"); d <= 0 || d < time.Duration(3558)*monthDuration {
-			t.Fatalf("%d months = %v, want a positive duration at least 3558 months long", amount, d)
+	for _, amount := range []int{1780, 3559, 7117, math.MaxInt32} {
+		d := windowDuration(amount, "MONTH")
+		if d != time.Duration(1779)*monthDuration {
+			t.Fatalf("%d months = %v, want 1779 months", amount, d)
 		}
+		// The GCRA limiter keeps an entry for the window plus a burst allowance shorter than it.
+		if d+d-1 <= 0 {
+			t.Fatalf("%d months: window plus burst allowance wraps around", amount)
+		}
+	}
+	if d := windowDuration(1779, "MONTH"); d != 1779*monthDuration {
+		t.Fatalf("1779 months = %v", d)
 	}
 	if d := windowDuration(2, "MONTH"); d != 2*monthDuration {
 		t.Fatalf("2 months = %v", d)
 	}
+}
+
+// A GCRA limit over a window of thousands of months is still enforced: its entry expiry, the window
+// plus a burst allowance, doesn't wrap around to an entry that has already expired.
+func TestHugeGCRAWindowIsEnforced(t *testing.T) {
+	p := newPolicy(t, "r1", map[string]interface{}{"algorithm": "gcra", "backend": "memory"})
+	conds := `[{"type":"request-count","params":{"limits":[{"count":2,"timeAmount":3000,"timeUnit":"MONTH"}],"onExceed":"reject"}}]`
+	for i := 1; i <= 2; i++ {
+		assertAllowed(t, send(p, reqCtx(t, "sub-1", "plan-1", conds)), i)
+	}
+	assertThrottled(t, send(p, reqCtx(t, "sub-1", "plan-1", conds)))
 }
 
 // A response context without a shared context gets no headers, and no panic.

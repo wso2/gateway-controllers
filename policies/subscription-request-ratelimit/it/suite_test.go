@@ -27,7 +27,7 @@ import (
 	"github.com/wso2/gateway-controllers/policies/subscription-request-ratelimit/it/steps"
 )
 
-var config = suite.Config{Register: steps.Register}
+var config = suite.Config{Register: steps.Register, Companions: []string{"subscription-validation/v2"}}
 
 func TestMain(m *testing.M) {
 	suite.Main(m, config)

@@ -198,15 +198,6 @@ systemParameters:
       description: Configures in-memory storage settings when backend is memory.
       additionalProperties: false
       properties:
-        maxEntries:
-          type: integer
-          description: |
-            Specifies the maximum in-memory rate-limit entries before eviction.
-          minimum: 100
-          maximum: 10000000
-          default: 10000
-          "wso2/defaultValue": "${config.policy_configurations.ratelimit_v1.memory.max_entries}"
-
         cleanupInterval:
           type: string
           description: |

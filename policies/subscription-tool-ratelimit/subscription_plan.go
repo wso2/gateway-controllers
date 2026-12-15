@@ -224,9 +224,11 @@ func windowDuration(amount int, unit string) time.Duration {
 	default:
 		return 0
 	}
-	// An amount past what a duration can hold (3559 months, say) would wrap around; it is held to
-	// the longest whole number of units that fits, which is as good as never resetting.
-	if limit := int64(math.MaxInt64) / int64(base); int64(amount) > limit {
+	// A window is held to half of the longest duration (1779 months, about 146 years), which is as
+	// good as never resetting. A longer one would wrap around, and so would the GCRA limiter's entry
+	// expiry, the window plus a burst allowance shorter than the window, which made every request
+	// find its entry expired.
+	if limit := int64(math.MaxInt64/2) / int64(base); int64(amount) > limit {
 		return time.Duration(limit) * base
 	}
 	return time.Duration(amount) * base

@@ -66,7 +66,7 @@ The policy delegates counting to the `advanced-ratelimit` engine and takes the s
 | `algorithm` | string | No | `"fixed-window"` | `"fixed-window"` (a counter per window) or `"gcra"` (smooth limiting). |
 | `backend` | string | No | `"memory"` | `"memory"` counts per gateway replica; `"redis"` counts across replicas exactly; `"redis-local-async"` counts locally and reconciles with Redis asynchronously (bounded overshoot). |
 | `redis` | object | No | - | Redis connection (`host`, `port`, `username`, `password`, `db`, `keyPrefix`, `failureMode`, `connectionTimeout`, `readTimeout`, `writeTimeout`, `poolSize`, `tls.*`), as for `advanced-ratelimit`. With `failureMode` `open` (default) requests pass when Redis is unavailable. With `closed`, a request whose condition has `onExceed: reject` is rejected with `429`, also when Redis can't be reached while the limiter is first set up; with `onExceed: allow` it passes. |
-| `memory` | object | No | - | In-memory storage (`maxEntries`, `cleanupInterval`). |
+| `memory` | object | No | - | In-memory storage (`cleanupInterval`). |
 | `local` | object | No | - | `redis-local-async` tuning (`syncInterval`, `flushWorkers`, `maxPipelineCommands`, `maxLocalEntries`). |
 
 ```toml
@@ -155,7 +155,7 @@ With a plan of 100 requests a minute and 5000 a day, each subscription can make 
 ## Limitations
 
 - In the event gateway every run of the chain counts as one request (see [Event APIs](#event-apis)).
-- `MONTH` windows are 30 days.
+- **Windows follow the clock.** With the default `fixed-window` algorithm a window starts on a clock boundary in UTC (the minute, the hour, midnight), not at a subscription's first request, and a `MONTH` window is 30 days rather than a calendar month. A subscription can use a full window's quota just before a boundary and again just after it. Use `algorithm: gcra` to spread the limit evenly.
 
 ## Fault reporting
 
