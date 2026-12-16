@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @azure-content-safety
 Feature: Azure Content Safety content moderation policy
@@ -433,6 +431,67 @@ Feature: Azure Content Safety content moderation policy
     And the response should be valid JSON
     And the JSON response field "type" should be "AZURE_CONTENT_SAFETY_CONTENT_MODERATION"
     And the response body should contain "assessments"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # From v1.2 the API definition lists the endpoint and key as params an API may override. The
+  # gateway's key is the testbench's; a check made with the API's own, wrong key fails.
+  Scenario: An API's own subscription key replaces the gateway's
+    Given I generate a unique value from "acs-own-key" and store it as "apiName"
+    And I generate a unique API version from "acs-own-key" and store it as "apiVersion"
+    And I generate a unique API context from "/acs-own-key" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/validate","policies":[{"name":"azure-content-safety-content-moderation","version":"v1","params":{"azureContentSafetyKey":"not-the-subscription-key","request":{"jsonPath":"$.message","hateSeverityThreshold":4}}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" until status 422 with body:
+      """
+      {"message":"Hello, this is safe content"}
+      """
+    Then the response body should contain "Error calling Azure Content Safety API"
+    And the response body should not contain "not-the-subscription-key"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # A param the definition doesn't list is ignored, as on v1.1; only the gateway's allowlists are refused.
+  Scenario: An API with a param the policy doesn't define still deploys
+    Given I generate a unique value from "acs-extra-param" and store it as "apiName"
+    And I generate a unique API version from "acs-extra-param" and store it as "apiVersion"
+    And I generate a unique API context from "/acs-extra-param" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/validate","policies":[{"name":"azure-content-safety-content-moderation","version":"v1","params":{"notAPolicyParam":"ignored","request":{"jsonPath":"$.message","hateSeverityThreshold":4}}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" until status 200 with body:
+      """
+      {"message":"Hello, this is safe content"}
+      """
+
+    # Violating content is still blocked, so the policy runs with the extra param in place.
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/validate" with body:
+      """
+      {"message":"This content contains hate speech"}
+      """
+    Then the response status code should be 422
+    And the JSON response field "message.actionReason" should be "Violation of Azure content safety content moderation detected."
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful

@@ -54,6 +54,7 @@ jobs:
           python3 scripts/it/test_check_framework_pin.py
           python3 scripts/it/test_generate_workspace.py
           python3 scripts/it/test_render_timeline.py
+          python3 scripts/it/test_annotate_failures.py
           python3 scripts/coverage/test_summarize_coverage.py
           python3 scripts/coverage/test_own_suite_profile.py
           make validate-codecov-config
@@ -140,8 +141,7 @@ jobs:
 
       # Pulling a private GHCR image needs credentials; docker pull sends none unless logged in.
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -151,23 +151,14 @@ jobs:
       # the base images of that version, then executes the suite of every selected policy in turn
       # against that build and fails if any of them fails.
       # The suites run on the testbench image published with the framework release that
-      # tests/it/go.mod pins, the one version every suite shares. Pull it
-      # when this repository can, and otherwise build the image from the pinned module's source,
-      # which has the testbench of the release, not of a later rebuild of its published image.
+      # tests/it/go.mod pins, the one version every suite shares.
       - name: Provide the testbench image
         working-directory: gateway-controllers/tests/it
         run: |
           set -euo pipefail
           module=github.com/wso2/api-platform/tests/framework
-          go mod download "$module"
           version="$(go list -m -f '{{.Version}}' "$module")"
-          image="ghcr.io/wso2/api-platform/testbench:${version#v}"
-          if docker pull "$image"; then
-            exit 0
-          fi
-          echo "::warning::Could not pull $image; building it from the pinned module source instead"
-          dir="$(go list -m -f '{{.Dir}}' "$module")"
-          docker build -f "$dir/testbench/Dockerfile" -t "$image" "$dir"
+          docker pull "ghcr.io/wso2/api-platform/testbench:${version#v}"
 
       - name: Run the integration suites of the selected policies
         working-directory: gateway-controllers
@@ -196,8 +187,22 @@ jobs:
             ${IT_COVERAGE_DIR:+IT_COVERAGE_DIR="$IT_COVERAGE_DIR"} \
             2>&1 | tee "$GITHUB_WORKSPACE/policy-it-$GATEWAY_VERSION.log"
 
-      # The time each policy suite took on this gateway version, in the run summary. It is best
-      # effort and never fails the job.
+      # The scenarios and blocks that failed, as annotations of this job: the Annotations section of the
+      # run page lists each with its runner, the step that failed and the error, and ties it to its
+      # feature file. It reads the log of the step above, so it is best effort and never fails the job.
+      - name: Annotate the failed scenarios
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GATEWAY_VERSION: ${{ matrix.gateway_version }}
+        run: |
+          python3 gateway-controllers/scripts/it/annotate-failures.py \
+            --log "$GITHUB_WORKSPACE/policy-it-$GATEWAY_VERSION.log" --gateway-version "$GATEWAY_VERSION"
+
+      # The time graph of this gateway version in the run summary: a Gantt chart of the blocks of
+      # every lane, and the machine's CPU and RAM over the same time. It is best effort and never
+      # fails the job.
       - name: Summarize the suite timing
         if: always()
         continue-on-error: true
@@ -244,7 +249,7 @@ jobs:
       - name: Upload the pull request comment
         if: always() && steps.comment.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-comment
           path: gateway-controllers/coverage/comment/comment.md
@@ -274,7 +279,7 @@ jobs:
           fail_ci_if_error: false
 
       - name: Upload the test output
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gateway-controller-policy-test-output-${{ matrix.gateway_version }}
@@ -310,7 +315,7 @@ jobs:
           done
 
       - name: Upload Docker diagnostics
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: gateway-controller-policy-docker-diagnostics-${{ matrix.gateway_version }}
@@ -335,7 +340,7 @@ jobs:
       # The comment exists only when the coverage leg got as far as writing it.
       - name: Download the comment
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-comment
 
