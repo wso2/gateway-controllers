@@ -1,0 +1,10 @@
+{
+  "name": "soap-to-rest",
+  "displayName": "SOAP to REST",
+  "version": "1.0",
+  "provider": "Choreo Labs",
+  "categories": [
+    "Transformation"
+  ],
+  "description": "Exposes a SOAP operation as a REST resource. Builds a SOAP 1.1 or 1.2 envelope from the REST\nrequest's JSON body, path and query parameters, and converts the SOAP response or fault back to JSON."
+}

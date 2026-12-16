@@ -1,0 +1,166 @@
+name: soap-to-rest
+version: v1.0.0
+description: |
+  Exposes a SOAP operation as a REST resource. Builds a SOAP 1.1 or 1.2 envelope from the
+  REST request's JSON body, path parameters and query parameters, sends it to the backend as a
+  POST with the SOAP action, and converts the SOAP response to JSON. A SOAP fault is returned
+  to the client as a JSON error and reported as a gateway fault. Attach one instance to each
+  REST operation. Requests must carry a JSON body; send {} when every value comes from the
+  path or query string.
+
+parameters:
+  type: object
+  additionalProperties: false
+  required: ["backendPath"]
+  allOf:
+    # Auto mode (the default) needs the operation element's name.
+    - anyOf:
+        - required: ["operation"]
+          properties:
+            operation:
+              required: ["name"]
+        - required: ["request"]
+          properties:
+            request:
+              required: ["mode"]
+              properties:
+                mode:
+                  enum: ["template"]
+    # Template mode needs a template.
+    - not:
+        required: ["request"]
+        properties:
+          request:
+            required: ["mode"]
+            properties:
+              mode:
+                enum: ["template"]
+            not:
+              required: ["template"]
+  properties:
+    soapVersion:
+      type: string
+      description: SOAP version of the backend operation. 1.1 sends text/xml with a SOAPAction header; 1.2 sends application/soap+xml with the action as a content-type parameter.
+      enum: ["1.1", "1.2"]
+      default: "1.1"
+      x-wso2-policy-advanced-param: false
+    soapAction:
+      type: string
+      description: SOAP action URI of the backend operation, as declared in the WSDL binding. Leave empty when the binding declares none.
+      default: ""
+      x-wso2-policy-advanced-param: false
+    backendPath:
+      type: string
+      description: Path of the SOAP endpoint, appended to the upstream URL's path, for example /phoneverify/phoneverify.asmx with an upstream URL of http://ws.cdyne.com. The REST path and query string are not forwarded. "/" sends the request to the upstream URL followed by a slash.
+      pattern: "^/[^?#]*$"
+      x-wso2-policy-advanced-param: false
+    operation:
+      type: object
+      additionalProperties: false
+      description: The SOAP operation element. Required when request.mode is auto.
+      properties:
+        name:
+          type: string
+          description: Local name of the operation's request element, for example CheckPhoneNumber.
+          pattern: "^[A-Za-z_][A-Za-z0-9_.\\-]*$"
+        namespace:
+          type: string
+          description: Target namespace of the operation's request element.
+        qualifyChildElements:
+          type: boolean
+          description: Put the operation's child elements in the operation namespace (elementFormDefault="qualified"). Turn off for schemas that use unqualified local elements.
+          default: true
+          x-wso2-policy-advanced-param: true
+    request:
+      type: object
+      additionalProperties: false
+      description: How the SOAP request body is built.
+      properties:
+        mode:
+          type: string
+          description: auto converts the JSON body into children of the operation element, after any mapped path and query parameters. template renders the request.template XML instead.
+          enum: ["auto", "template"]
+          default: "auto"
+        parameters:
+          type: array
+          description: Auto mode only. Path or query parameters written as child elements of the operation element, in this order, before the JSON body's fields.
+          items:
+            type: object
+            additionalProperties: false
+            required: ["element", "from", "name"]
+            properties:
+              element:
+                type: string
+                description: Local name of the child element to write.
+                pattern: "^[A-Za-z_][A-Za-z0-9_.\\-]*$"
+              from:
+                type: string
+                description: Where the value comes from.
+                enum: ["path", "query"]
+              name:
+                type: string
+                description: Name of the path parameter (as in the operation path, for example id for /orders/{id}) or of the query parameter.
+                minLength: 1
+              required:
+                type: boolean
+                description: Reject the request with 400 when the parameter is absent. An absent optional parameter omits the element.
+                default: false
+        template:
+          type: string
+          description: |
+            Template mode only. XML content placed inside soap:Body. Placeholders [[body.<field>]] (dotted, with numeric segments for array items), [[path.<name>]] and [[query.<name>]] insert one XML-escaped value; a missing value renders as empty. Declare every namespace the template uses.
+        headerTemplate:
+          type: string
+          description: Optional XML content placed inside soap:Header, with the same placeholders as template. WS-Security is not supported.
+          x-wso2-policy-advanced-param: true
+    response:
+      type: object
+      additionalProperties: false
+      description: How the SOAP response is converted to JSON.
+      properties:
+        unwrapResponseElement:
+          type: boolean
+          description: Drop the operation's <Name>Response wrapper element and return its children as the top-level JSON object.
+          default: true
+        arrayElements:
+          type: array
+          description: Element names always rendered as JSON arrays, even when a response carries just one. Other repeated elements become arrays only when they repeat.
+          items:
+            type: string
+            pattern: "^[A-Za-z_][A-Za-z0-9_.\\-]*$"
+        inferTypes:
+          type: boolean
+          description: Render true/false as booleans and canonical numbers as JSON numbers. Off by default, so values such as phone numbers and identifiers stay strings.
+          default: false
+        maxBodyBytes:
+          type: integer
+          description: Largest SOAP response, in bytes, the policy converts. A larger response is rejected with 502.
+          minimum: 1
+          default: 10485760
+          x-wso2-policy-advanced-param: true
+    faults:
+      type: object
+      additionalProperties: false
+      description: How a SOAP fault from the backend is returned.
+      properties:
+        clientFaultStatus:
+          type: integer
+          description: HTTP status for a fault blaming the caller (SOAP 1.1 Client, SOAP 1.2 Sender).
+          minimum: 400
+          maximum: 599
+          default: 400
+        serverFaultStatus:
+          type: integer
+          description: HTTP status for any other fault (Server, Receiver, and custom codes).
+          minimum: 400
+          maximum: 599
+          default: 502
+        exposeFaultDetails:
+          type: boolean
+          description: Include the fault code, fault string and detail in the client response. Off by default, because backend fault strings can reveal internal details.
+          default: false
+
+systemParameters:
+  type: object
+  additionalProperties: false
+  properties: {}
