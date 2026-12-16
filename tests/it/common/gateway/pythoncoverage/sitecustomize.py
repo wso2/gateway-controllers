@@ -32,6 +32,14 @@ in the /coverage volume, where the Go counters go too, and it is collected in th
 (tests/it/common/itcoverage). scripts/coverage/python-coverage-profile.py maps the reports back to the
 policies' source in the repository.
 
+The coverage build also runs this file as a script (python3 -S sitecustomize.py --baseline) to write
+BASELINE: every statement of the policies built into the image, none of them run. The image carries it
+in the /coverage volume, so every gateway run has the policies' statements, as the Go counters carry
+the statements of every Go policy built in, and a Python policy whose code never ran, or whose
+executor wrote no report, is still reported, at 0%. It is written even when the image has no Python
+policies, listing no file, so its absence from a run means the run is not measured, not that there is
+nothing to measure (scripts/coverage/it-coverage-report.sh fails on it).
+
 A coverage failure is reported on stderr and never stops the executor from running.
 """
 
@@ -43,6 +51,7 @@ import uuid
 
 SOURCE = "/app/python-executor/policies"
 OUT = "/coverage/python"
+BASELINE = "baseline.json"
 
 
 def _policy_files():
@@ -52,6 +61,45 @@ def _policy_files():
         for filename in sorted(filenames):
             if filename.endswith(".py"):
                 yield os.path.join(dirpath, filename)
+
+
+def _statements(cov):
+    """Every policy file's statements, split into those cov ran and those it did not."""
+    files = {}
+    for path in _policy_files():
+        _, statements, _, missing, _ = cov.analysis2(path)
+        missing = set(missing)
+        files[path] = {
+            "executed_lines": sorted(set(statements) - missing),
+            "missing_lines": sorted(missing),
+        }
+    return files
+
+
+def _write(files, name):
+    """Publishes a report under name only once it is whole: it is written to a temporary file the
+    profile script does not read, then renamed, so a failed write never leaves a partial report."""
+    path = os.path.join(OUT, name)
+    temporary = os.path.join(OUT, f".{name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(temporary, "w", encoding="utf-8") as out:
+            json.dump({"files": files}, out)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def _baseline():
+    """Writes BASELINE from a Coverage that never ran, so every statement is missing."""
+    import coverage
+
+    os.makedirs(OUT, exist_ok=True)
+    cov = coverage.Coverage(data_file=None, source=[SOURCE], config_file=False)
+    _write(_statements(cov), BASELINE)
 
 
 def _start():
@@ -72,24 +120,19 @@ def _start():
         try:
             cov.stop()
             cov.save()
-            files = {}
-            for path in _policy_files():
-                _, statements, _, missing, _ = cov.analysis2(path)
-                missing = set(missing)
-                files[path] = {
-                    "executed_lines": sorted(set(statements) - missing),
-                    "missing_lines": sorted(missing),
-                }
-            name = f"coverage-{os.getpid()}-{uuid.uuid4().hex}.json"
-            with open(os.path.join(OUT, name), "w", encoding="utf-8") as out:
-                json.dump({"files": files}, out)
+            _write(_statements(cov), f"coverage-{os.getpid()}-{uuid.uuid4().hex}.json")
         except Exception as error:  # noqa: BLE001 - the executor's exit must not fail on coverage
             print(f"python coverage: writing the report failed: {error}", file=sys.stderr)
 
     atexit.register(report)
 
 
-try:
-    _start()
-except Exception as error:  # noqa: BLE001 - the executor must start even when coverage cannot
-    print(f"python coverage: not measuring the Python policies: {error}", file=sys.stderr)
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--baseline"]:
+        sys.exit("usage: python3 -S sitecustomize.py --baseline")
+    _baseline()
+else:
+    try:
+        _start()
+    except Exception as error:  # noqa: BLE001 - the executor must start even when coverage cannot
+        print(f"python coverage: not measuring the Python policies: {error}", file=sys.stderr)
