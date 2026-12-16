@@ -114,12 +114,19 @@ runs on a gateway that carries all the policies, so the counters of a run also r
 suite merely uses (set-headers on another policy's API) and code that runs when the gateway starts.
 The report does not credit those: it takes a policy's counters from the runs its own suite started,
 and a policy without `it/it-suite.yaml` reports 0%. `make it-coverage`
-is `make it` on the latest gateway with three additions, none of which touch the framework:
+is `make it` on the latest gateway with four additions, none of which touch the framework:
 
 - `build-gateway -coverage` has the gateway-builder compile the policy engine with every policy's
   code instrumented (`COVERAGE` and `COVERPKG`, see `tests/it/common/gateway/build.go`). The
   runtime image also declares `/coverage` a volume. Only the builder of the latest gateway can do
   this, so a coverage run needs `GATEWAY_VERSION=latest`.
+- The Python policies run in the gateway's Python executor, not in the policy engine, so the Go
+  instrumentation cannot see them. The coverage build's runtime image therefore also installs
+  coverage.py and `tests/it/common/gateway/pythoncoverage/sitecustomize.py`, which measures
+  `/app/python-executor/policies` and writes a JSON report to `/coverage/python` when the executor
+  stops. `scripts/coverage/python-coverage-profile.py` maps those reports back to the policies' source
+  (`policies/<name>/src/<package>/...`) as lines of the same profile, so a Python policy is reported,
+  credited from its own suite, exactly as a Go one.
 - `run-suites -coverage-out` sets `IT_COLLECT_COVERAGE`, which makes each suite give the gateway
   `GOCOVERDIR=/coverage` (`gateway.EnableCoverageCollection`). The policy engine writes its counters
   there when it stops, at the end of the block.
