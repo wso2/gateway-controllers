@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,8 @@ package gateway
 
 import (
 	"context"
+	_ "embed"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -217,11 +219,24 @@ func EnableCoverageCollection(t interface{ Setenv(key, value string) }) {
 // removed the runtime container; see package itcoverage.
 const coverageVolume = "/coverage"
 
+// pythonCoverageVersion is the coverage.py release a coverage build measures the Python policies
+// with. It must support the Python of the runtime image.
+const pythonCoverageVersion = "7.10.6"
+
+// pythonCoverageDir holds coverage.py and sitecustomize.py in the runtime image of a coverage build.
+const pythonCoverageDir = "/app/python-coverage"
+
+// pythonSiteCustomize starts coverage.py in the Python executor of a coverage build; see the file.
+//
+//go:embed pythoncoverage/sitecustomize.py
+var pythonSiteCustomize []byte
+
 // coverageRunner changes the two commands that make the runtime instrumented. The framework
 // starts the gateway-builder without the coverage switches, and offers no option to add them to a
 // build from a released gateway, so the command is changed on its way to docker:
 //   - the builder run, which compiles the policy engine, gets COVERAGE and COVERPKG;
-//   - the build of the runtime image is given a copy of its Dockerfile that declares the volume.
+//   - the build of the runtime image is given a copy of its Dockerfile that declares the volume
+//     and has the Python executor measure the Python policies (pythonCoverageLines).
 //
 // Every other command passes through.
 type coverageRunner struct{ builder.Runner }
@@ -252,11 +267,30 @@ func isRuntimeDockerfile(path string) bool {
 	return strings.HasSuffix(path, "/gateway-runtime/Dockerfile")
 }
 
+// pythonCoverageLines are the Dockerfile lines that make the Python executor of the runtime measure
+// the Python policies, which the Go instrumentation cannot reach. They install coverage.py and
+// sitecustomize.py into a folder of their own and put it first on PYTHONPATH, so Python loads them
+// as the executor starts; the executor then writes a JSON report to /coverage/python when it stops.
+// The file is written from base64 so the lines need no heredoc support from the builder.
+func pythonCoverageLines() string {
+	return fmt.Sprintf(`
+# Added for a coverage run: the Python executor measures the Python policies with coverage.py.
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3-pip && \
+    PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install --no-cache-dir --target %[1]s coverage==%[2]s && \
+    apt-get purge -y python3-pip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* && \
+    echo %[3]s | base64 -d > %[1]s/sitecustomize.py
+ENV PYTHONPATH="%[1]s:${PYTHONPATH}"
+USER wso2
+`, pythonCoverageDir, pythonCoverageVersion, base64.StdEncoding.EncodeToString(pythonSiteCustomize))
+}
+
 // dockerfileWithCoverageVolume writes a copy of the Dockerfile with the coverage volume declared
-// and returns its path, in a folder of its own that the caller removes. The original is left
-// alone: the gateway-builder runs as root in its container, so on Linux the file it wrote is
-// not writable by this process. The build context stays the folder of the original, so the copy
-// finds the same files.
+// and the Python policies measured (pythonCoverageLines), and returns its path, in a folder of its
+// own that the caller removes. The original is left alone: the gateway-builder runs as root in its
+// container, so on Linux the file it wrote is not writable by this process. The build context stays
+// the folder of the original, so the copy finds the same files. The volume comes last: a build step
+// after it could not change the folder.
 func dockerfileWithCoverageVolume(dockerfile string) (string, error) {
 	content, err := os.ReadFile(dockerfile)
 	if err != nil {
@@ -267,6 +301,7 @@ func dockerfileWithCoverageVolume(dockerfile string) (string, error) {
 		return "", fmt.Errorf("declaring the coverage volume: %w", err)
 	}
 	patched := filepath.Join(dir, "Dockerfile")
+	content = append(content, pythonCoverageLines()...)
 	content = append(content, fmt.Appendf(nil, "\n# Added for a coverage run: counters survive the container.\nVOLUME %s\n", coverageVolume)...)
 	if err := os.WriteFile(patched, content, 0o644); err != nil {
 		_ = os.RemoveAll(dir)
