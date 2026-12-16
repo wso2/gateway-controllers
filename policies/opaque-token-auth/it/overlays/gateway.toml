@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,12 +13,21 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
-# No retries, so a failing introspection endpoint answers within the request timeout.
+# The gateway of the suite's main block. Every route names its providers in issuers, so a runner
+# only ever calls its own. Durations are short so the timeout, retry and cache scenarios finish
+# quickly. The retry count is left at its default of 2.
+
 [policy_configurations.opaquetokenauth_v1]
-introspectionretrycount = 0
-introspectiontimeout = "3s"
+introspectiontimeout = "2s"
+introspectionretryinterval = "100ms"
+introspectioncachettl = "4s"
+leeway = "5s"
+
+# Sends each analytics event to the collector as soon as the gateway hands it over, so a scenario
+# reads its own event without waiting for a batch to fill.
+[analytics.publishers.moesif]
+batch_size = 1
 
 # The testbench echo service answers POST /introspect with its request reflection, which has no
 # "active" member, so every token it is asked about is inactive.
@@ -28,3 +36,110 @@ name = "compat-inactive"
 
 [policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
 uri = "http://testbench:3002/introspect"
+
+# One provider for each runner that scripts responses, so runners never share a script.
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-header"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-header/${BLOCK}/introspect/ota-header"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-reject"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-reject/${BLOCK}/introspect/ota-reject"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-failure"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-failure/${BLOCK}/introspect/ota-failure"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-cache"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-cache/${BLOCK}/introspect/ota-cache"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-claims"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-claims/${BLOCK}/introspect/ota-claims"
+
+# Nothing listens on port 1, so every call to this provider fails to connect.
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-unreachable"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:1/introspect"
+
+# Selected by issuer value rather than by name.
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-select-a"
+issuer = "https://idp-a.example"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-select-a/${BLOCK}/introspect/ota-select-a"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-select-b"
+issuer = "https://idp-b.example"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-select-b/${BLOCK}/introspect/ota-select-b"
+
+# Each takes only the tokens its pattern matches.
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-pattern-a"
+tokenPattern = "^otapata_"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-pattern-a/${BLOCK}/introspect/ota-pattern-a"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-pattern-b"
+tokenPattern = "^otapatb_"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-pattern-b/${BLOCK}/introspect/ota-pattern-b"
+
+# The ways the gateway authenticates itself to the introspection endpoint.
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-auth-basic"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-auth-basic/${BLOCK}/introspect/ota-auth-basic"
+clientId = "ota-client"
+clientSecret = "ota-secret"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-auth-post"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-auth-post/${BLOCK}/introspect/ota-auth-post"
+clientId = "ota-client"
+clientSecret = "ota-secret"
+authStyle = "post"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-auth-bearer"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-auth-bearer/${BLOCK}/introspect/ota-auth-bearer"
+bearerToken = "ota-static-bearer"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-auth-hint"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "http://testbench:3026/${BLOCK}/ota-auth-hint/${BLOCK}/introspect/ota-auth-hint"
+clientId = "ota-client"
+clientSecret = "ota-secret"
+tokenTypeHint = "refresh_token"
