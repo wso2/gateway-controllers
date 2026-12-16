@@ -304,3 +304,112 @@ Feature: Intelligent model routing policy
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  Scenario: Blank request text routes to the default model without a classifier call
+    Given I generate a unique value from "imr-blank-text" and store it as "apiName"
+    And I generate a unique API version from "imr-blank-text" and store it as "apiVersion"
+    And I generate a unique API context from "/imr-blank-text" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat","policies":[{"name":"intelligent-model-routing","version":"v0","params":{"routingRules":[{"name":"Flex tier response.","context":"Requests the classifier labels as flex tier","model":"imr-flex-model"}],"defaultModel":"imr-default-model","requestModel":{"location":"payload","identifier":"$.model"},"llmEndpoint":"${CTX:captureUpstream}/${CTX:apiName}/chat/completions"}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"model":"imr-original-model","messages":[{"role":"user","content":"   "}]}
+      """
+    Then the response status code should be 200
+    And the JSON response field "json.model" should be "imr-default-model"
+
+    When I send a "GET" request to the "capture" service at "/test/captured?path=/${CTX:apiName}/chat/completions"
+    Then the response status code should be 204
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  Scenario: A body that is not JSON is forwarded unchanged
+    Given I generate a unique value from "imr-not-json" and store it as "apiName"
+    And I generate a unique API version from "imr-not-json" and store it as "apiVersion"
+    And I generate a unique API context from "/imr-not-json" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat","policies":[{"name":"intelligent-model-routing","version":"v0","params":{"routingRules":[{"name":"Flex tier response.","context":"Requests the classifier labels as flex tier","model":"imr-flex-model"}],"defaultModel":"imr-default-model","requestModel":{"location":"payload","identifier":"$.model"},"llmEndpoint":"http://testbench:3008/openai/v1/chat-flex"}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      this is not json
+      """
+    Then the response status code should be 200
+    And the JSON response field "data" should be "this is not json"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  Scenario: A request lacking the parent of the model field is forwarded unchanged
+    Given I generate a unique value from "imr-no-model-parent" and store it as "apiName"
+    And I generate a unique API version from "imr-no-model-parent" and store it as "apiVersion"
+    And I generate a unique API context from "/imr-no-model-parent" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat","policies":[{"name":"intelligent-model-routing","version":"v0","params":{"routingRules":[{"name":"Flex tier response.","context":"Requests the classifier labels as flex tier","model":"imr-flex-model"}],"defaultModel":"imr-default-model","requestModel":{"location":"payload","identifier":"$.options.model"},"llmEndpoint":"http://testbench:3008/openai/v1/chat-flex"}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"model":"imr-original-model","messages":[{"role":"user","content":"Route this request"}]}
+      """
+    Then the response status code should be 200
+    And the JSON response field "json.model" should be "imr-original-model"
+    And the JSON response field "json.options" should not exist
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # Nothing listens on this port, so the classifier connection is refused.
+  Scenario: An unreachable classifier lets the request through on the default model
+    Given I generate a unique value from "imr-unreachable" and store it as "apiName"
+    And I generate a unique API version from "imr-unreachable" and store it as "apiVersion"
+    And I generate a unique API context from "/imr-unreachable" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"POST","path":"/chat","policies":[{"name":"intelligent-model-routing","version":"v0","params":{"routingRules":[{"name":"Flex tier response.","context":"Requests the classifier labels as flex tier","model":"imr-flex-model"}],"defaultModel":"imr-default-model","requestModel":{"location":"payload","identifier":"$.model"},"llmEndpoint":"http://testbench:9/chat/completions"}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"model":"imr-original-model","messages":[{"role":"user","content":"Route this request"}]}
+      """
+    Then the response status code should be 200
+    And the JSON response field "json.model" should be "imr-default-model"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
