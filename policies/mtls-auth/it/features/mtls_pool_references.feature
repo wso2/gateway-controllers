@@ -55,6 +55,7 @@ Feature: Pool entries referenced by APIs, and the levers that revoke a client
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-wrong-ca"
     Then the response status code should be 200
     When I delete the certificate named "${CTX:partnerB}"
@@ -80,6 +81,7 @@ Feature: Pool entries referenced by APIs, and the levers that revoke a client
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid"
     Then the response status code should be 200
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-multi-san"
@@ -114,6 +116,7 @@ Feature: Pool entries referenced by APIs, and the levers that revoke a client
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-wrong-ca"
     Then the response status code should be 200
     When I update API "${CTX:apiName}" from "resources/templates/rest-api.yaml" with values:
@@ -145,6 +148,7 @@ Feature: Pool entries referenced by APIs, and the levers that revoke a client
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid"
     Then the response status code should be 200
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-renewed"
@@ -180,6 +184,7 @@ Feature: Pool entries referenced by APIs, and the levers that revoke a client
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid"
     Then the response status code should be 200
 
@@ -197,5 +202,6 @@ Feature: Pool entries referenced by APIs, and the levers that revoke a client
       | spec.operations        | [{"method":"GET","path":"/anything"}] |
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/anything" until the route answers 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/anything" to its upstream
     When I send a "GET" request over HTTPS to "${CTX:apiContext}/${CTX:apiVersion}/anything" with client certificate "client-valid"
     Then the response status code should be 200

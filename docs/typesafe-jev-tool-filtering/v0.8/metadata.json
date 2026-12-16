@@ -2,10 +2,22 @@
   "name": "typesafe-jev-tool-filtering",
   "displayName": "TypeSafe Jev Tool Filtering",
   "version": "0.8",
-  "provider": "WSO2",
+  "provider": "Choreo Labs",
   "categories": [
     "AI",
     "Transformation"
   ],
-  "description": "Narrows an LLM request's tools array down to the tools relevant to the current user prompt, using TypeSafe AI's Jev System One model. Sends the prompt and normalized tool metadata to Jev as one Noul relevance question per tool, keeps the tools that survive the configured rank or threshold selection, and rewrites the request with their complete original definitions. Fails open, so a provider failure forwards the original request rather than a partially filtered one."
+  "description": "Narrows an LLM request's tools array down to the tools relevant to the current user prompt, using TypeSafe AI's Jev System One model. Sends the prompt and normalized tool metadata to Jev as one Noul relevance question per tool, keeps the tools that survive the configured rank or threshold selection, and rewrites the request with their complete original definitions. Fails open, so a provider failure forwards the original request rather than a partially filtered one.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

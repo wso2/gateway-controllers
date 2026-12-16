@@ -2,9 +2,21 @@
   "name": "time-based-model-routing",
   "displayName": "Time-Based Model Routing",
   "version": "0.10",
-  "provider": "WSO2",
+  "provider": "Choreo Labs",
   "categories": [
     "AI"
   ],
-  "description": "Routes LLM requests to configured models and optional providers according to time windows evaluated in a configured timezone."
+  "description": "Routes LLM requests to configured models and optional providers according to time windows evaluated in a configured timezone.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

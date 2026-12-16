@@ -2,9 +2,21 @@
   "name": "prompt-template",
   "displayName": "Prompt Template",
   "version": "1.1",
-  "provider": "WSO2",
+  "provider": "Choreo Labs",
   "categories": [
     "AI"
   ],
-  "description": "Dynamically modifies the prompt by applying custom templates using a configured strategy.\nOnly processes request body."
+  "description": "Dynamically modifies the prompt by applying custom templates using a configured strategy.\nOnly processes request body.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

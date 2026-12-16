@@ -143,18 +143,23 @@ Feature: mcp-auth and mcp-authz honor the deprecated gatewayHost when gatewayUrl
       """
       {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"warmup","version":"1.0.0"}}}
       """
+    # The 401 is answered before the upstream, so also wait until the upstream is warm; this
+    # reads only the router's state and sends nothing to the backend.
+    And I wait until the router can forward "${CTX:mcpContext}/mcp" to its upstream
 
+    # A Host header with no port makes the challenge use port 8080 (see the first scenario).
+    # \x22 is a double quote, which a step's quoted text cannot hold.
+    Given I set request host to "mcp-e2e-authz-probe.example.com"
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and store it as "token"
     And I set header "Authorization" to "Bearer ${CTX:token}"
     And I use the MCP Client to send an initialize request to "${CTX:mcpContext}/mcp"
     Then the response should be successful
     And I use the MCP Client to send "add" tools/call request to "${CTX:mcpContext}/mcp"
     Then the response status code should be 403
-    And the response header "WWW-Authenticate" should contain "http://mcp-e2e-gatewayhost.example.com"
-    And the response header "WWW-Authenticate" should contain "${CTX:mcpContext}/.well-known/oauth-protected-resource"
+    And the response header "WWW-Authenticate" should match pattern "resource_metadata=\x22http://mcp-e2e-gatewayhost\.example\.com:8080${CTX:mcpContext}/\.well-known/oauth-protected-resource\x22"
     And the response header "WWW-Authenticate" should contain "add-scope"
 
-    When I clear all headers
+    When I reset the request
     And I authenticate using basic auth as "admin"
     And I delete the MCP proxy "${CTX:mcpName}"
     Then the response should be successful

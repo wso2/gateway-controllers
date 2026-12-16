@@ -505,7 +505,7 @@ func (p *McpAuthPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.Req
 			for _, ui := range p.Issuers {
 				if issuer, ok := kms[ui]; ok {
 					filteredIssuers = append(filteredIssuers, issuer)
-					slog.Debug("MCP Auth Policy: Added issuer from user configuration", "issuer", issuer)
+					slog.Debug("MCP Auth Policy: Added issuer from user configuration", "issuerCount", len(filteredIssuers))
 				}
 			}
 			issuers = filteredIssuers
@@ -964,11 +964,11 @@ func (p *McpAuthPolicy) authenticate(ctx context.Context, headerCtx *policy.Requ
 
 	// Params are forwarded to the delegated policy verbatim, so any parameter it
 	// already understands needs no mapping here — only an entry in this policy's
-	// definition to make it configurable, since `parameters` sets
-	// additionalProperties: false. forwardToken, forwardedTokenHeader,
-	// forwardTokenStripScheme and userIdClaim reach jwt-auth this way and keep its
-	// names, types and defaults deliberately: a divergence in either name or type
-	// would be read as absent and silently fall back to jwt-auth's default.
+	// definition, which is what makes it a supported, documented parameter.
+	// audiences, forwardToken, forwardedTokenHeader, forwardTokenStripScheme and
+	// userIdClaim reach jwt-auth this way and keep its names, types and defaults
+	// deliberately: a divergence in either name or type would be read as absent and
+	// silently fall back to jwt-auth's default.
 	//
 	// requiredScopes is the one parameter that must not be forwarded. mcp-auth
 	// advertises it through protected resource metadata without enforcing it,
@@ -1014,7 +1014,7 @@ func (p *McpAuthPolicy) authenticate(ctx context.Context, headerCtx *policy.Requ
 			}
 		}
 		wwwAuthHeader := generateWwwAuthenticateHeaderFromFields(ds.Scheme, ds.Authority, headerCtx.Vhost, headerCtx.APIContext, params, scopes, escapedDesc)
-		headers[WWWAuthenticateHeader] = wwwAuthHeader
+		setChallenge(headers, wwwAuthHeader)
 		echoSessionID(headers, sessionId)
 		return policy.ImmediateResponse{
 			StatusCode: ir.StatusCode,
@@ -1123,4 +1123,18 @@ func generateWwwAuthenticateHeaderFromFields(scheme, authority, vhost, apiContex
 		headerValue += ", error=\"invalid_token\", error_description=\"" + errorDesc + "\""
 	}
 	return headerValue
+}
+
+// setChallenge makes value the response's only WWW-Authenticate challenge. The delegated
+// JWT Auth policy sets its own (from jwt-auth v1.6, under the lowercase key), and a header map
+// keyed by case-variant names would carry both: a client could then read the bare jwt-auth
+// challenge and never see this policy's resource_metadata, which is how an MCP client finds
+// the authorization server.
+func setChallenge(headers map[string]string, value string) {
+	for name := range headers {
+		if strings.EqualFold(name, WWWAuthenticateHeader) {
+			delete(headers, name)
+		}
+	}
+	headers[WWWAuthenticateHeader] = value
 }

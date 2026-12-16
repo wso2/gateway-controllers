@@ -34,8 +34,9 @@ defaults:
     propagation: 60s
 
 blocks:
+  # The four runners share no state, so they run at the same time.
   - name: redirect
-    parallel: 1
+    parallel: 4
     components:
       - name: platform-gateway
         db:
@@ -43,6 +44,29 @@ blocks:
       - name: testbench
     runners:
       - name: redirect
-        tags: "gateway-version>=1.2.0"
+        tags: "~@known-issue"
         features:
           - features/redirect.feature
+      - name: redirect-api-lifecycle
+        features:
+          - features/redirect_api_lifecycle.feature
+      - name: redirect-security
+        features:
+          - features/redirect_security.feature
+      - name: redirect-validation
+        features:
+          - features/redirect_validation.feature
+
+  # The restart runner restarts gateway services, which would interrupt any runner beside it, so it
+  # gets a block of its own.
+  - name: redirect-restart
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      - name: redirect-restart
+        features:
+          - features/redirect_restart.feature

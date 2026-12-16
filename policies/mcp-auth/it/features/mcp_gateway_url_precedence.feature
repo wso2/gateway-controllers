@@ -41,7 +41,7 @@ Feature: MCP gateway URL precedence
       | specVersion       | 2025-06-18                                |
       | spec.gatewayurl   | https://mcp-e2e-gatewayurl.example.com:7777 |
       | spec.vhost        | ${CTX:vhostName}.example.com              |
-      | spec.upstream.url | http://testbench:3009/mcp                 |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath}                 |
       | spec.policies     | [{"name":"mcp-auth","version":"v1","params":{"issuers":["mock-jwks"]}}] |
     Then the response should be successful
 
@@ -80,7 +80,7 @@ Feature: MCP gateway URL precedence
       | specVersion       | 2025-06-18                                                                                                                                                                       |
       | spec.gatewayurl   | https://mcp-e2e-gatewayurl.example.com:7777                                                                                                                                      |
       | spec.vhost        | ${CTX:vhostName}.example.com                                                                                                                                                     |
-      | spec.upstream.url | http://testbench:3009/mcp                                                                                                                                                        |
+      | spec.upstream.url | http://testbench:3009${CTX:gatewayMCPUpstreamPath}                                                                                                                                                        |
       | spec.policies     | [{"name":"mcp-auth","version":"v1","params":{"issuers":["mock-jwks"]}},{"name":"mcp-authz","version":"v1","params":{"tools":[{"name":"add","scopes":{"anyOf":["add-scope"]}}]}}] |
     Then the response should be successful
 
@@ -91,6 +91,9 @@ Feature: MCP gateway URL precedence
       """
       {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"warmup","version":"1.0.0"}}}
       """
+    # The 401 is answered before the upstream, so also wait until the upstream is warm; this
+    # reads only the router's state and sends nothing to the backend.
+    And I wait until the router can forward "${CTX:mcpContext}/mcp" to its upstream
 
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and store it as "token"
     And I set header "Authorization" to "Bearer ${CTX:token}"

@@ -28,6 +28,8 @@ Feature: Mcp ratelimit policy
 
   # The response must match the expected error response recorded from the policy before a
   # change (resources/expected-error-responses), so a change a client could observe fails.
+  # MRL #8: the 429 body is a JSON-RPC error with code -32000, the message, and the client's id.
+  # MRL #9 (headers): the 429 carries Retry-After and the X-RateLimit-* and RateLimit-* headers.
   Scenario: mcp-ratelimit rejects a tool call over the limit
     Given I generate a unique resource name from "compat-mcp-rl" and store it as "mcpName"
     And I generate a unique value from "compat-mcp-rl" and store it as "mcpDisplayName"

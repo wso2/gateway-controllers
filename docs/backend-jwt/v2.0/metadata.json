@@ -2,9 +2,21 @@
   "name": "backend-jwt",
   "displayName": "Backend JWT",
   "version": "2.0",
-  "provider": "WSO2",
+  "provider": "Choreo Labs",
   "categories": [
     "Security"
   ],
-  "description": "Generates a signed JWT containing authenticated user information and injects it into the upstream request header. Designed to run after an authentication policy so that backend services can verify caller identity without access to the original client credential."
+  "description": "Generates a signed JWT containing authenticated user information and injects it into the upstream request header. Designed to run after an authentication policy so that backend services can verify caller identity without access to the original client credential.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

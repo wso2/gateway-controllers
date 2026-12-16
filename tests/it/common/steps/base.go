@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,6 +19,7 @@
 package steps
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -204,6 +205,7 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the response should contain Prometheus metrics$`, b.responseContainsPrometheusMetrics)
 	sc.Step(`^the response should contain metric "([^"]*)"$`, b.responseContainsMetric)
 	sc.Step(`^the response header "([^"]*)" should be "([^"]*)"$`, b.responseHeaderEquals)
+	sc.Step(`^the response header "([^"]*)" should have only the value "([^"]*)"$`, b.responseHeaderOnlyValue)
 	sc.Step(`^the response header "([^"]*)" should contain "([^"]*)"$`, b.responseHeaderContains)
 	sc.Step(`^the response header "([^"]*)" should not contain "([^"]*)"$`, b.responseHeaderNotContains)
 	sc.Step(`^the response header "([^"]*)" should not be "([^"]*)"$`, b.responseHeaderNotEquals)
@@ -252,6 +254,8 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^I clear all headers$`, b.clearHeaders)
 	sc.Step(`^I reset the request$`, b.resetRequest)
 	sc.Step(`^I set request host to "([^"]*)"$`, b.setRequestHost)
+	sc.Step(`^I generate a value of (\d+) KiB of "([^"]*)" and store it as "([^"]*)"$`,
+		stepscommon.GenerateRepeatedAndStore)
 	sc.Step(`^I generate a unique value from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueValue)
 	sc.Step(`^I generate a unique API version from "([^"]*)" and store it as "([^"]*)"$`,
@@ -260,21 +264,35 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.generateUniqueResourceName)
 	sc.Step(`^I generate a unique API context from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueContext)
+	sc.Step(`^I generate a UUID and store it as "([^"]*)"$`, stepscommon.GenerateUUIDAndStore)
 	sc.Step(`^I send a "([^"]*)" request( over HTTPS)? to "([^"]*)"$`, b.sendRequestOnListener)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" over HTTP/2$`, b.sendRequestOverHTTP2)
 	sc.Step(`^I send (\d+) "([^"]*)" requests to "([^"]*)"$`, b.sendRepeated)
+	sc.Step(`^I send (\d+) concurrent "([^"]*)" requests to "([^"]*)" alternating the "([^"]*)" header:$`,
+		b.sendConcurrentAlternating)
 	sc.Step(`^I send (\d+) concurrent "([^"]*)" requests to "([^"]*)" with per-request headers:$`,
 		b.sendConcurrent)
+	sc.Step(`^I send (\d+) concurrent "([^"]*)" requests to "([^"]*)" with per-request body:$`,
+		b.sendConcurrentWithBody)
+	sc.Step(`^I send (\d+) concurrent "([^"]*)" requests to "([^"]*)" cycling through:$`,
+		b.sendConcurrentCycling)
+	newConcurrentIdentifiedSteps(b, b.funnel.Client()).register(sc)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with body:$`, b.sendRequestWithBody)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the base64 body "([^"]*)"$`, b.sendRequestWithBase64Body)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+)$`, b.sendUntilStatus)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) or (\d+)$`, b.sendUntilStatusOneOf)
 	sc.Step(`^I send a "([^"]*)" request to the (first|second) gateway "([^"]*)" until status (\d+)$`,
 		b.sendUntilStatusAt)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) with body:$`,
 		b.sendUntilStatusWithBody)
-	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until header "([^"]*)" is "([^"]*)"$`,
-		b.sendUntilHeader)
-	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until header "([^"]*)" is "([^"]*)" with body:$`,
-		b.sendUntilHeaderWithBody)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until header "([^"]*)" is( not)? "([^"]*)"$`,
+		func(ctx context.Context, method, path, name, negation, want string) error {
+			return b.sendUntilHeaderMatches(ctx, method, path, name, want, negation != "", nil)
+		})
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until header "([^"]*)" is( not)? "([^"]*)" with body:$`,
+		func(ctx context.Context, method, path, name, negation, want string, body *godog.DocString) error {
+			return b.sendUntilHeaderMatches(ctx, method, path, name, want, negation != "", body)
+		})
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until it times out after "([^"]*)" seconds with status (\d+)$`,
 		b.sendUntilTimedOut)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until the JSON field "([^"]*)" has length less than (\d+) with body:$`,
@@ -287,6 +305,10 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		})
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until the response body contains "([^"]*)" with body:$`,
 		b.sendUntilBodyContains)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) and the response body contains "([^"]*)"$`,
+		b.sendUntilStatusAndBodyContains)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) and the response body contains "([^"]*)" with body:$`,
+		b.sendUntilStatusAndBodyContainsWithBody)
 }
 
 func (b *Base) responseSuccessful(ctx context.Context) error {
@@ -417,6 +439,58 @@ func (b *Base) sendRequestWithBody(
 	return b.sendRequestWithHeaders(ctx, method, path, body, nil)
 }
 
+// sendRequestWithBase64Body invokes a data-plane path with a body given in standard base64, so a
+// scenario can send bytes a doc string cannot hold: invalid UTF-8, NUL or a bare carriage return.
+// The Content-Type defaults to application/octet-stream when the scenario set none.
+func (b *Base) sendRequestWithBase64Body(ctx context.Context, method, path, encoded string) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	url, err := b.gatewayURL(resolved)
+	if err != nil {
+		return err
+	}
+	headers := b.scenarioHeaders(ctx)
+	payload, err := base64Body(ctx, encoded, headers)
+	if err != nil {
+		return err
+	}
+	return b.invokeWith(ctx, strings.ToUpper(method), url, headers, payload)
+}
+
+// base64Body decodes a step's base64 body and sets the binary Content-Type when none is set.
+func base64Body(ctx context.Context, encoded string, headers map[string]string) ([]byte, error) {
+	resolved, err := stepscommon.Expand(ctx, encoded)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := base64.StdEncoding.DecodeString(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("the body %q is not standard base64: %w", resolved, err)
+	}
+	// The scenario may have set the header under several spellings. Send one Content-Type: the
+	// non-empty value, or the binary default when none is set; two different values are an error.
+	contentType := ""
+	for name, value := range headers {
+		if !strings.EqualFold(name, "Content-Type") {
+			continue
+		}
+		if value != "" && contentType != "" && value != contentType {
+			return nil, fmt.Errorf("the scenario sets two Content-Type values, %q and %q", contentType, value)
+		}
+		if value != "" {
+			contentType = value
+		}
+		delete(headers, name)
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	headers["Content-Type"] = contentType
+	return payload, nil
+}
+
 // sendRequestWithHeaders invokes a data-plane path with scenario and request-specific headers.
 func (b *Base) sendRequestWithHeaders(
 	ctx context.Context, method, path string, body *godog.DocString, extra map[string]string,
@@ -497,6 +571,86 @@ func (b *Base) sendConcurrent(ctx context.Context, n int, method, path string, t
 		maxConcurrentSendInFlight)
 }
 
+// alternatingValue is one row of the alternating concurrent send: a header value and the status
+// every request that carries it must return.
+type alternatingValue struct {
+	value  string
+	status int
+}
+
+// sendConcurrentAlternating invokes a data-plane path n times concurrently. Request i (1-based)
+// sends the named header with the value of table row ((i-1) mod rows), replacing any scenario
+// header of that name, and must return that row's status. Like sendConcurrent, it publishes no
+// response.
+func (b *Base) sendConcurrentAlternating(
+	ctx context.Context, n int, method, path, header string, table *godog.Table,
+) error {
+	if n <= 0 || n > maxConcurrentSendRequests {
+		return fmt.Errorf("the concurrent request count must be between 1 and %d, got %d",
+			maxConcurrentSendRequests, n)
+	}
+	name := textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(header))
+	if name == "" {
+		return fmt.Errorf("a header name is required")
+	}
+	values, err := alternatingValues(ctx, table)
+	if err != nil {
+		return err
+	}
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	url, err := b.gatewayURL(resolved)
+	if err != nil {
+		return err
+	}
+	httpx.ClearPublished(ctx)
+	requests, wants := alternatingRequests(n, strings.ToUpper(method), url, b.requestHost(ctx),
+		b.scenarioHeaders(ctx), name, values)
+	return sendAllConcurrentlyExpecting(ctx, b.funnel.Client(), requests, wants, maxConcurrentSendInFlight)
+}
+
+func alternatingValues(ctx context.Context, table *godog.Table) ([]alternatingValue, error) {
+	if table == nil || len(table.Rows) == 0 {
+		return nil, fmt.Errorf("a table of header values and statuses is required")
+	}
+	values := make([]alternatingValue, 0, len(table.Rows))
+	for i, row := range table.Rows {
+		if row == nil || len(row.Cells) != 2 {
+			return nil, fmt.Errorf("alternating values row %d must contain exactly two cells", i+1)
+		}
+		value, err := stepscommon.Expand(ctx, strings.TrimSpace(row.Cells[0].Value))
+		if err != nil {
+			return nil, err
+		}
+		status, err := strconv.Atoi(strings.TrimSpace(row.Cells[1].Value))
+		if err != nil || status < 100 || status > 599 {
+			return nil, fmt.Errorf("alternating values row %d has an invalid status %q", i+1, row.Cells[1].Value)
+		}
+		values = append(values, alternatingValue{value: value, status: status})
+	}
+	return values, nil
+}
+
+func alternatingRequests(
+	n int, method, url, host string, shared map[string]string, header string, values []alternatingValue,
+) ([]httpx.Request, []int) {
+	requests := make([]httpx.Request, n)
+	wants := make([]int, n)
+	for i := range requests {
+		headers := maps.Clone(shared)
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		row := values[i%len(values)]
+		headers[header] = row.value
+		requests[i] = httpx.Request{Method: method, URL: url, Headers: headers, Host: host}
+		wants[i] = row.status
+	}
+	return requests, wants
+}
+
 func perRequestHeaders(ctx context.Context, table *godog.Table) ([]perRequestHeader, error) {
 	if table == nil || len(table.Rows) == 0 {
 		return nil, fmt.Errorf("a per-request headers table is required")
@@ -545,31 +699,282 @@ func concurrentRequests(
 }
 
 // sendAllConcurrently issues every request, at most inFlight at a time, without retrying.
+// Every response must succeed.
 func sendAllConcurrently(ctx context.Context, client *httpx.Client, requests []httpx.Request, inFlight int) error {
+	return sendAllConcurrentlyExpecting(ctx, client, requests, nil, inFlight)
+}
+
+// sendAllConcurrentlyExpecting issues every request, at most inFlight at a time, without
+// retrying. Request i must return wants[i]; with no wants, every response must succeed.
+func sendAllConcurrentlyExpecting(
+	ctx context.Context, client *httpx.Client, requests []httpx.Request, wants []int, inFlight int,
+) error {
+	return sendEachConcurrently(ctx, client, len(requests),
+		func(i int) httpx.Request { return requests[i] }, wants, inFlight)
+}
+
+// sendEachConcurrently issues n requests, at most inFlight at a time, without retrying. It builds
+// request i only once that request holds an in-flight slot, so no more than inFlight request
+// bodies exist at a time. Request i must return wants[i]; with no wants, every response must
+// succeed.
+func sendEachConcurrently(
+	ctx context.Context, client *httpx.Client, n int, build func(i int) httpx.Request, wants []int,
+	inFlight int,
+) error {
 	if client == nil {
 		return fmt.Errorf("an HTTP client is required")
 	}
 	if inFlight <= 0 {
 		return fmt.Errorf("the in-flight request limit must be positive, got %d", inFlight)
 	}
+	if wants != nil && len(wants) != n {
+		return fmt.Errorf("got %d expected statuses for %d requests", len(wants), n)
+	}
+	var expected []concurrentExpectation
+	if wants != nil {
+		expected = make([]concurrentExpectation, n)
+		for i, want := range wants {
+			expected[i] = concurrentExpectation{status: want}
+		}
+	}
+	return sendEachConcurrentlyChecking(ctx, client, n, build, expected, inFlight)
+}
+
+// concurrentExpectation is what the response to one concurrent request must be: the status, and
+// text its body contains. A zero status accepts any successful status; an empty contains checks
+// nothing in the body.
+type concurrentExpectation struct {
+	status   int
+	contains string
+}
+
+// check returns why resp does not meet the expectation, or nil.
+func (e concurrentExpectation) check(resp *httpx.Response) error {
+	switch {
+	case e.status == 0 && !resp.Succeeded():
+		return fmt.Errorf("returned %s", resp.Describe())
+	case e.status != 0 && resp.StatusCode != e.status:
+		return fmt.Errorf("returned %s, want status %d", resp.Describe(), e.status)
+	case e.contains != "" && !strings.Contains(resp.Text(), e.contains):
+		return fmt.Errorf("returned a body without %q: %s", e.contains, resp.Describe())
+	}
+	return nil
+}
+
+// sendEachConcurrentlyChecking is sendEachConcurrently with a full expectation per request. The
+// response to request i must meet expected[i]; with no expectations, every response must
+// succeed.
+func sendEachConcurrentlyChecking(
+	ctx context.Context, client *httpx.Client, n int, build func(i int) httpx.Request,
+	expected []concurrentExpectation, inFlight int,
+) error {
+	if client == nil {
+		return fmt.Errorf("an HTTP client is required")
+	}
+	if inFlight <= 0 {
+		return fmt.Errorf("the in-flight request limit must be positive, got %d", inFlight)
+	}
+	if expected != nil && len(expected) != n {
+		return fmt.Errorf("got %d expectations for %d requests", len(expected), n)
+	}
 	slots := make(chan struct{}, inFlight)
-	errs := make([]error, len(requests))
+	errs := make([]error, n)
 	var wg sync.WaitGroup
-	for i, req := range requests {
+	for i := range n {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			resp, err := client.Do(ctx, req, 0, 0)
-			switch {
-			case err != nil:
-				errs[i] = fmt.Errorf("request %d of %d: %w", i+1, len(requests), err)
-			case !resp.Succeeded():
-				errs[i] = fmt.Errorf("request %d of %d returned %s", i+1, len(requests), resp.Describe())
+			var want concurrentExpectation
+			if expected != nil {
+				want = expected[i]
+			}
+			resp, err := client.Do(ctx, build(i), 0, 0)
+			if err != nil {
+				errs[i] = fmt.Errorf("request %d of %d: %w", i+1, n, err)
+			} else if err := want.check(resp); err != nil {
+				errs[i] = fmt.Errorf("request %d of %d %w", i+1, n, err)
 			}
 		})
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// requestNumberPlaceholder is replaced with the request's 1-based number in the path and body
+// of each request sendConcurrentWithBody sends, and in the path, body and expected text of each
+// request sendConcurrentCycling sends.
+const requestNumberPlaceholder = "{i}"
+
+// sendConcurrentWithBody invokes a data-plane path n times concurrently. Request i (1-based)
+// replaces every {i} in the path and the body with i, so every request has its own path or
+// body. Every response must succeed. None is published, as with sendConcurrent.
+func (b *Base) sendConcurrentWithBody(ctx context.Context, n int, method, path string, body *godog.DocString) error {
+	if n <= 0 || n > maxConcurrentSendRequests {
+		return fmt.Errorf("the concurrent request count must be between 1 and %d, got %d",
+			maxConcurrentSendRequests, n)
+	}
+	if body == nil {
+		return fmt.Errorf("a per-request body is required")
+	}
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	headers := b.scenarioHeaders(ctx)
+	payload, err := b.expandBody(ctx, body, headers)
+	if err != nil {
+		return err
+	}
+	build, err := numberedRequests(n, strings.ToUpper(method), resolved, payload, b.requestHost(ctx), headers, b.gatewayURL)
+	if err != nil {
+		return err
+	}
+	httpx.ClearPublished(ctx)
+	return sendEachConcurrently(ctx, b.funnel.Client(), n, build, nil, maxConcurrentSendInFlight)
+}
+
+// numberedRequests returns a builder of n requests, which replaces {i} in the path and body of
+// request i (0-based index, 1-based number) with its number. At least one of them must contain
+// {i}, or every request would be the same. The URLs are resolved here, so a bad path fails
+// before any request is sent. Each body is built only when its request is built.
+func numberedRequests(
+	n int, method, path string, body []byte, host string, shared map[string]string,
+	gatewayURL func(string) (string, error),
+) (func(i int) httpx.Request, error) {
+	if !strings.Contains(path, requestNumberPlaceholder) && !bytes.Contains(body, []byte(requestNumberPlaceholder)) {
+		return nil, fmt.Errorf("the path or the body must contain %s to vary between requests", requestNumberPlaceholder)
+	}
+	urls := make([]string, n)
+	for i := range urls {
+		url, err := gatewayURL(strings.ReplaceAll(path, requestNumberPlaceholder, strconv.Itoa(i+1)))
+		if err != nil {
+			return nil, err
+		}
+		urls[i] = url
+	}
+	return func(i int) httpx.Request {
+		headers := maps.Clone(shared)
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		return httpx.Request{
+			Method: method, URL: urls[i], Headers: headers, Host: host,
+			Body: bytes.ReplaceAll(body, []byte(requestNumberPlaceholder), []byte(strconv.Itoa(i+1))),
+		}
+	}, nil
+}
+
+// cycledRequest is one request row of the table sendConcurrentCycling cycles through.
+type cycledRequest struct {
+	body     string
+	status   int
+	contains string
+}
+
+// sendConcurrentCycling invokes a data-plane path n times concurrently. The table's header row
+// names its columns: body, status and, optionally, contains. Request i (1-based) sends the body
+// of request row ((i-1) mod rows), and its response must have that row's status and contain its
+// text. Every {i} in the path, a body or an expected text is replaced with i, so related requests
+// and responses can be told apart. Like sendConcurrent, it publishes no response.
+func (b *Base) sendConcurrentCycling(ctx context.Context, n int, method, path string, table *godog.Table) error {
+	if n <= 0 || n > maxConcurrentSendRequests {
+		return fmt.Errorf("the concurrent request count must be between 1 and %d, got %d",
+			maxConcurrentSendRequests, n)
+	}
+	rows, err := cycledRequests(ctx, table)
+	if err != nil {
+		return err
+	}
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	urls := make([]string, n)
+	expected := make([]concurrentExpectation, n)
+	for i := range n {
+		number := strconv.Itoa(i + 1)
+		if urls[i], err = b.gatewayURL(strings.ReplaceAll(resolved, requestNumberPlaceholder, number)); err != nil {
+			return err
+		}
+		row := rows[i%len(rows)]
+		expected[i] = concurrentExpectation{
+			status:   row.status,
+			contains: strings.ReplaceAll(row.contains, requestNumberPlaceholder, number),
+		}
+	}
+	method = strings.ToUpper(method)
+	host := b.requestHost(ctx)
+	shared := b.scenarioHeaders(ctx)
+	build := func(i int) httpx.Request {
+		headers := maps.Clone(shared)
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		var body []byte
+		if row := rows[i%len(rows)]; row.body != "" {
+			body = []byte(strings.ReplaceAll(row.body, requestNumberPlaceholder, strconv.Itoa(i+1)))
+			if headers["Content-Type"] == "" {
+				headers["Content-Type"] = "application/json"
+			}
+		}
+		return httpx.Request{Method: method, URL: urls[i], Headers: headers, Host: host, Body: body}
+	}
+	httpx.ClearPublished(ctx)
+	return sendEachConcurrentlyChecking(ctx, b.funnel.Client(), n, build, expected, maxConcurrentSendInFlight)
+}
+
+// cycledRequests reads the table of sendConcurrentCycling, expanding context references in every
+// cell.
+func cycledRequests(ctx context.Context, table *godog.Table) ([]cycledRequest, error) {
+	if table == nil || len(table.Rows) < 2 {
+		return nil, fmt.Errorf("a table with a header row and at least one request row is required")
+	}
+	columns := map[string]int{}
+	for i, cell := range table.Rows[0].Cells {
+		name := strings.TrimSpace(cell.Value)
+		if name != "body" && name != "status" && name != "contains" {
+			return nil, fmt.Errorf("unknown column %q; the columns are body, status and contains", name)
+		}
+		if _, seen := columns[name]; seen {
+			return nil, fmt.Errorf("duplicate column %q", name)
+		}
+		columns[name] = i
+	}
+	for _, name := range []string{"body", "status"} {
+		if _, ok := columns[name]; !ok {
+			return nil, fmt.Errorf("the %s column is required", name)
+		}
+	}
+	rows := make([]cycledRequest, 0, len(table.Rows)-1)
+	for i, row := range table.Rows[1:] {
+		if row == nil || len(row.Cells) != len(columns) {
+			return nil, fmt.Errorf("request row %d must contain %d cells", i+1, len(columns))
+		}
+		cell := func(name string) (string, error) {
+			at, ok := columns[name]
+			if !ok {
+				return "", nil
+			}
+			return stepscommon.Expand(ctx, strings.TrimSpace(row.Cells[at].Value))
+		}
+		var parsed cycledRequest
+		var err error
+		if parsed.body, err = cell("body"); err != nil {
+			return nil, err
+		}
+		if parsed.contains, err = cell("contains"); err != nil {
+			return nil, err
+		}
+		status, err := cell("status")
+		if err != nil {
+			return nil, err
+		}
+		if parsed.status, err = strconv.Atoi(status); err != nil || parsed.status < 100 || parsed.status > 599 {
+			return nil, fmt.Errorf("request row %d has an invalid status %q", i+1, status)
+		}
+		rows = append(rows, parsed)
+	}
+	return rows, nil
 }
 
 // sendUntilStatus invokes a data-plane path until it answers with the wanted status.
@@ -725,14 +1130,16 @@ func (b *Base) sendUntilTimedOut(ctx context.Context, method, path, wantSeconds 
 // Costs exactly one request against whatever bucket is live once the condition holds. Polls
 // taken before that are charged to the OLD bucket, so they spend nothing the scenario counts.
 func (b *Base) sendUntilHeader(ctx context.Context, method, path, name, want string) error {
-	return b.sendUntilHeaderWithBody(ctx, method, path, name, want, nil)
+	return b.sendUntilHeaderMatches(ctx, method, path, name, want, false, nil)
 }
 
-// sendUntilHeaderWithBody polls a data-plane path, with a body when one is given, until a
-// response header carries the wanted value. See sendUntilHeader for why a header (rather than a
-// status) is the right condition for this class of wait.
-func (b *Base) sendUntilHeaderWithBody(
-	ctx context.Context, method, path, name, want string, body *godog.DocString,
+// sendUntilHeaderMatches polls a data-plane path, with a body when one is given, until a
+// response header carries the wanted value or, when negate is set, any other present value. See
+// sendUntilHeader for why a header (rather than a status) is the right condition for this class
+// of wait. The negated form waits for a value that is not known in advance, such as refreshed
+// credentials, to replace a known one.
+func (b *Base) sendUntilHeaderMatches(
+	ctx context.Context, method, path, name, want string, negate bool, body *godog.DocString,
 ) error {
 	resolved, err := stepscommon.Expand(ctx, path)
 	if err != nil {
@@ -763,10 +1170,33 @@ func (b *Base) sendUntilHeaderWithBody(
 			}
 			return response, nil
 		},
+		headerCondition(name, wantValue, negate),
+		fmt.Sprintf("waiting for %s %s to answer with header %s%s: %q",
+			strings.ToUpper(method), url, name, negatedPhrase(negate), wantValue))
+}
+
+func negatedPhrase(negate bool) string {
+	if negate {
+		return " other than"
+	}
+	return ""
+}
+
+// headerCondition reports whether a response's header equals want or, when negate is set, is
+// present and differs from it. A negated wait keeps polling while the header is absent, so a
+// transient error response without the header does not end a wait for a replacement value.
+func headerCondition(name, want string, negate bool) stepscommon.ResponseCondition {
+	return func(r *httpx.Response) bool {
+		if r == nil {
+			return false
+		}
 		// Get is case-insensitive per RFC 7230, matching responseHeaderEquals.
-		func(r *httpx.Response) bool { return r != nil && r.Headers.Get(name) == wantValue },
-		fmt.Sprintf("waiting for %s %s to answer with header %s: %q",
-			strings.ToUpper(method), url, name, wantValue))
+		got := r.Headers.Get(name)
+		if negate {
+			return got != "" && got != want
+		}
+		return got == want
+	}
 }
 
 // sendUntilJSONFieldStringLength polls a data-plane path, with a body, until a JSON response
@@ -875,6 +1305,61 @@ func (b *Base) sendUntilBodyContains(ctx context.Context, method, path, want str
 		},
 		fmt.Sprintf("waiting for %s %s to answer with a body containing %q",
 			strings.ToUpper(method), url, wantValue))
+}
+
+// sendUntilStatusAndBodyContains polls a data-plane path until it answers with the wanted status
+// AND a body containing the wanted substring.
+//
+// A status alone cannot tell a failure the scenario is about from one that comes before it. A
+// route that has just been deployed can answer 503 from the router with an empty body while its
+// cluster is still converging, and the same 503 later carries the upstream error text the
+// scenario asserts on. Waiting for both lets the assertion that follows read a settled response.
+func (b *Base) sendUntilStatusAndBodyContains(ctx context.Context, method, path string, wantStatus int, want string) error {
+	return b.sendUntilStatusAndBodyContainsWithBody(ctx, method, path, wantStatus, want, nil)
+}
+
+// sendUntilStatusAndBodyContainsWithBody polls until the answer has wantStatus and a body that
+// contains want, sending body with every request (none when body is nil). Waiting for an error
+// status by the status alone can stop at the gateway's own answer of that status while a route is
+// still being deployed, such as the policy engine's 500 before it holds the route's policy chain;
+// the body text tells the expected answer apart.
+func (b *Base) sendUntilStatusAndBodyContainsWithBody(
+	ctx context.Context, method, path string, wantStatus int, want string, body *godog.DocString,
+) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	url, err := b.gatewayURL(resolved)
+	if err != nil {
+		return err
+	}
+	wantValue, err := stepscommon.Expand(ctx, want)
+	if err != nil {
+		return err
+	}
+	headers := b.scenarioHeaders(ctx)
+	payload, err := b.expandBody(ctx, body, headers)
+	if err != nil {
+		return err
+	}
+
+	return stepscommon.AwaitResponse(ctx,
+		func(ctx context.Context) (*httpx.Response, error) {
+			response, sendErr := b.funnel.Send(ctx, httpx.Request{
+				Method: strings.ToUpper(method), URL: url, Body: payload, Headers: headers,
+				Host: b.requestHost(ctx),
+			})
+			if sendErr != nil {
+				return nil, retry.Transient(sendErr)
+			}
+			return response, nil
+		},
+		func(r *httpx.Response) bool {
+			return r != nil && r.StatusCode == wantStatus && strings.Contains(string(r.Body), wantValue)
+		},
+		fmt.Sprintf("waiting for %s %s to return %d with a body containing %q",
+			strings.ToUpper(method), url, wantStatus, wantValue))
 }
 
 func (b *Base) statusCodeIs(ctx context.Context, want int) error {
@@ -1079,6 +1564,26 @@ func (b *Base) responseHeaderEquals(ctx context.Context, name, want string) erro
 	got := resp.Headers.Get(name)
 	if got != resolved {
 		return fmt.Errorf("expected header %q to be %q, got %q (%s)",
+			name, resolved, got, resp.Describe())
+	}
+	return nil
+}
+
+// responseHeaderOnlyValue asserts that a header is sent exactly once, with the wanted value.
+// responseHeaderEquals reads only the first value, so it cannot tell a replaced header from one
+// that still carries a second, older value after the wanted one.
+func (b *Base) responseHeaderOnlyValue(ctx context.Context, name, want string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	resolved, err := stepscommon.Expand(ctx, want)
+	if err != nil {
+		return err
+	}
+	got := resp.Headers.Values(name)
+	if len(got) != 1 || got[0] != resolved {
+		return fmt.Errorf("expected header %q to have only the value %q, got %q (%s)",
 			name, resolved, got, resp.Describe())
 	}
 	return nil
@@ -1443,21 +1948,30 @@ func (b *Base) echoedHeaderValues(ctx context.Context, name, want string) ([]str
 		return nil, "", fmt.Errorf("expected echoed header %q to exist in response", name)
 	}
 
-	// A JSON echo may render a header as a string or an array of values.
+	values, ok := echoedStrings(value)
+	if !ok {
+		return nil, "", fmt.Errorf("expected echoed header %q to be string or array, got %T", name, value)
+	}
+	if len(values) == 0 {
+		return nil, "", fmt.Errorf("expected echoed header %q to hold %q, got empty array", name, resolved)
+	}
+	return values, resolved, nil
+}
+
+// echoedStrings returns the values of an echoed header. A JSON echo renders a header as a string
+// or an array of values; ok is false for any other shape.
+func echoedStrings(value any) ([]string, bool) {
 	switch v := value.(type) {
 	case string:
-		return []string{v}, resolved, nil
+		return []string{v}, true
 	case []any:
-		if len(v) == 0 {
-			return nil, "", fmt.Errorf("expected echoed header %q to hold %q, got empty array", name, resolved)
-		}
 		values := make([]string, len(v))
 		for i, item := range v {
 			values[i] = fmt.Sprintf("%v", item)
 		}
-		return values, resolved, nil
+		return values, true
 	default:
-		return nil, "", fmt.Errorf("expected echoed header %q to be string or array, got %T", name, value)
+		return nil, false
 	}
 }
 

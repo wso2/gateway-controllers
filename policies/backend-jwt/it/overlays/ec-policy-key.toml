@@ -1,0 +1,41 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+# Gateway configuration of the backend-jwt-ec-policy-key block: no gateway signing key ([signing]),
+# and a policy-level ES256 key. An ES256 signature differs every time a token is signed, so two
+# identical JWTs show that the second came from the token cache. The cache holds one token.
+
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "mock-jwks"
+issuer = "http://testbench:3001/token"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3001/jwks"
+
+# The block's signingKeys wiring mounts the framework's fixed integration-test keys at
+# /secrets/gateway-runtime/signing: active.pem is an EC P-256 key, whose public half is in
+# resources/keys/signing-keys.jwks.json.
+[policy_configurations.backendjwt_v1]
+algorithm = "ES256"
+issuer = "https://it-gateway.wso2.test"
+tokenexpiry = "15m"
+tokencaching = true
+cachemaxsize = 1
+
+[policy_configurations.backendjwt_v1.signingkey]
+path = "/secrets/gateway-runtime/signing/active.pem"

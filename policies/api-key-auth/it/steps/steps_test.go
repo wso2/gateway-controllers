@@ -19,7 +19,6 @@
 package steps
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +26,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -137,136 +139,6 @@ func TestSendRequestExpectingRejectionFailsOnATimeout(t *testing.T) {
 	err := steps.sendRequestExpectingRejection(newScenarioContext(), "GET", "/probe")
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "expected the gateway to reject the request")
-}
-
-func TestSendRequestOverHTTP2PublishesTheHTTP2Response(t *testing.T) {
-	var protocols http.Protocols
-	protocols.SetUnencryptedHTTP2(true)
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Seen-Key", r.Header.Get("API-Key"))
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	server.Config.Protocols = &protocols
-	server.Start()
-	t.Cleanup(server.Close)
-
-	steps := newSteps(fakeBase{url: server.URL, headers: map[string]string{"API-Key": "k1"}}, nil)
-	ctx := newScenarioContext()
-
-	require.NoError(t, steps.sendRequestOverHTTP2(ctx, "get", "/probe"))
-	resp, err := httpx.Published(ctx)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-	require.Equal(t, "k1", resp.Headers.Get("X-Seen-Key"))
-}
-
-func TestSendRequestOverHTTP2RejectsAServerThatDoesNotSpeakHTTP2(t *testing.T) {
-	steps := newStepsWithServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	err := steps.sendRequestOverHTTP2(newScenarioContext(), "GET", "/probe")
-	require.ErrorContains(t, err, "HTTP/2")
-}
-
-func TestSendRawRequestKeepsHeaderOrderCasingAndDuplicates(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = listener.Close() })
-	received := make(chan string, 1)
-	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		defer func() { _ = conn.Close() }()
-		reader := bufio.NewReader(conn)
-		var request strings.Builder
-		for {
-			line, err := reader.ReadString('\n')
-			if err != nil {
-				return
-			}
-			request.WriteString(line)
-			if line == "\r\n" {
-				break
-			}
-		}
-		received <- request.String()
-		_, _ = io.WriteString(conn, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno")
-	}()
-
-	steps := newSteps(fakeBase{host: "api.example.com"}, topologyAt(t, listener.Addr()))
-	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, 0)
-	ctx := newScenarioContext()
-
-	require.NoError(t, steps.sendRawRequest(ctx, "get", "ctx/probe", cells(
-		[2]string{"api-KEY", "first"},
-		[2]string{"api-KEY", "second"},
-		[2]string{"X-Tab", `a\tb`},
-	)))
-
-	require.Equal(t, "GET /ctx/probe HTTP/1.1\r\nHost: api.example.com\r\n"+
-		"api-KEY: first\r\napi-KEY: second\r\nX-Tab: a\tb\r\nConnection: close\r\n\r\n", <-received)
-	resp, err := httpx.Published(ctx)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
-	require.Equal(t, "no", string(resp.Body))
-}
-
-func TestDecodeRawHeaderValue(t *testing.T) {
-	tests := map[string]struct {
-		in, want string
-	}{
-		"tabs":                {`\t\t`, "\t\t"},
-		"spaces untouched":    {"   ", "   "},
-		"carriage return":     {`\r\n`, "\r\n"},
-		"escaped byte":        {`\x20\x20\x20`, "   "},
-		"escaped byte upper":  {`\x4A`, "J"},
-		"literal backslash":   {`a\\b`, `a\b`},
-		"mixed":               {`abc\x01def`, "abc\x01def"},
-		"crlf injection":      {`abc\r\nX-Injected: yes`, "abc\r\nX-Injected: yes"},
-		"trailing backslash":  {`abc\`, `abc\`},
-		"unknown escape kept": {`a\zb`, `a\zb`},
-		"truncated hex kept":  {`a\x2`, `a\x2`},
-		"invalid hex kept":    {`a\xZZb`, `a\xZZb`},
-		"empty":               {"", ""},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			require.Equal(t, tt.want, decodeRawHeaderValue(tt.in))
-		})
-	}
-}
-
-func TestRawHeaderLinesPreservesOrderAndDuplicates(t *testing.T) {
-	headers, err := rawHeaderLines(context.Background(), cells(
-		[2]string{"API-Key", "first"},
-		[2]string{"API-Key", "second"},
-		[2]string{"x-api-key", `\t`},
-	))
-	require.NoError(t, err)
-	require.Equal(t, []rawHeader{
-		{name: "API-Key", value: "first"},
-		{name: "API-Key", value: "second"},
-		{name: "x-api-key", value: "\t"},
-	}, headers)
-}
-
-func TestRawHeaderLinesExpandsContextValues(t *testing.T) {
-	ctx := newScenarioContext()
-	require.NoError(t, tcontext.Set(ctx, "akaKey", "secret-value"))
-
-	headers, err := rawHeaderLines(ctx, cells([2]string{"API-Key", "${CTX:akaKey}"}))
-	require.NoError(t, err)
-	require.Equal(t, []rawHeader{{name: "API-Key", value: "secret-value"}}, headers)
-}
-
-func TestRawHeaderLinesRejectsInvalidTables(t *testing.T) {
-	_, err := rawHeaderLines(context.Background(), nil)
-	require.Error(t, err, "empty table")
-
-	_, err = rawHeaderLines(context.Background(), cells([2]string{"  ", "value"}))
-	require.Error(t, err, "empty header name")
 }
 
 func TestConcurrentCyclingRowsParsesValuesAndAbsentMarker(t *testing.T) {
@@ -416,12 +288,112 @@ func TestRememberAndForgetStoppedProcess(t *testing.T) {
 	require.Len(t, list, 1)
 }
 
+// The errors mirror the framework's ComposeStack.Exec report for a non-zero exit status
+// ("runtime: exec in service %q exited %d: %s").
+func TestKilledWithItsContainerAcceptsOnlyAKillWhoseExecWasKilled(t *testing.T) {
+	execExited := func(code int, out string) error {
+		return fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", code, out)
+	}
+	require.True(t, killedWithItsContainer("KILL", execExited(137, "")))
+	require.True(t, killedWithItsContainer("KILL",
+		fmt.Errorf("sending: %w", execExited(137, ""))), "a wrapped report still counts")
+
+	require.False(t, killedWithItsContainer("STOP", execExited(137, "")), "STOP never stops the container")
+	require.False(t, killedWithItsContainer("CONT", execExited(137, "")))
+	require.False(t, killedWithItsContainer("KILL", execExited(1, "no process named policy-engine found")),
+		"a script failure is still a failure")
+	require.False(t, killedWithItsContainer("KILL", execExited(1370, "")))
+	require.False(t, killedWithItsContainer("KILL",
+		fmt.Errorf("runtime: locating service %q: %w", "gateway-runtime", errors.New("exited 137"))))
+	require.False(t, killedWithItsContainer("KILL", nil))
+}
+
+func TestRunSignalScriptAcceptsAKillThatTookItsContainerDown(t *testing.T) {
+	var ran []string
+	execReturning := func(err error) func(context.Context, []string) (string, error) {
+		return func(_ context.Context, cmd []string) (string, error) {
+			ran = append(ran, strings.Join(cmd, " "))
+			return "", err
+		}
+	}
+	killed := fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", 137, "")
+	failed := fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", 1,
+		"process 42 of policy-engine did not react to KILL")
+
+	require.NoError(t, runSignalScript(context.Background(), execReturning(killed), "KILL", "policy-engine",
+		"gateway-runtime"))
+	require.NoError(t, runSignalScript(context.Background(), execReturning(nil), "STOP", "policy-engine",
+		"gateway-runtime"))
+	require.Equal(t, []string{
+		"bash -c " + processSignalScript("KILL", "policy-engine"),
+		"bash -c " + processSignalScript("STOP", "policy-engine"),
+	}, ran, "each call runs the script for its own signal, once")
+
+	err := runSignalScript(context.Background(), execReturning(killed), "STOP", "policy-engine", "gateway-runtime")
+	require.ErrorContains(t, err, `sending STOP to process "policy-engine" in service "gateway-runtime"`)
+	err = runSignalScript(context.Background(), execReturning(failed), "KILL", "policy-engine", "gateway-runtime")
+	require.ErrorContains(t, err, "did not react to KILL")
+}
+
 func TestProcessSignalScriptTargetsTheCommandSuffixWithoutPkill(t *testing.T) {
 	script := processSignalScript("STOP", "policy-engine")
 	require.Contains(t, script, `grep -q '/policy-engine$'`)
 	require.Contains(t, script, "kill -STOP")
 	require.NotContains(t, script, "pkill")
 	require.NotContains(t, script, "pgrep")
+}
+
+func TestProcessSignalScriptSignalsEveryMatchAndWaitsForTheSignalToTakeEffect(t *testing.T) {
+	for signal, settled := range map[string]string{
+		"STOP": `STOP) [ "$s" = T ]`,
+		"CONT": `CONT) [ "$s" != T ]`,
+		"KILL": `KILL) { [ "$s" = gone ]`,
+	} {
+		script := processSignalScript(signal, "policy-engine")
+		require.Contains(t, script, "kill -"+signal+` "$pid" || exit 1`, signal)
+		require.Contains(t, script, settled, signal)
+		require.Contains(t, script, `exit 1`)
+	}
+	script := processSignalScript("STOP", "policy-engine")
+	require.NotContains(t, script, "&& exit 0", "a match must not end the scan before the other processes are signalled")
+}
+
+// The script is real shell run inside the gateway images, so it is run here when a Linux /proc and
+// bash are present, against a process whose command line ends the way the engine's does.
+func TestProcessSignalScriptStopsAndResumesARealProcess(t *testing.T) {
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Skip("needs a Linux /proc")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("needs bash")
+	}
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("needs sleep")
+	}
+	binary, err := os.ReadFile(sleep)
+	require.NoError(t, err)
+	// A copy of a real binary, not a script: a script's command line starts with its interpreter.
+	target := filepath.Join(t.TempDir(), "fake-policy-engine")
+	require.NoError(t, os.WriteFile(target, binary, 0o755))
+	proc := exec.Command(target, "1000")
+	require.NoError(t, proc.Start())
+	t.Cleanup(func() { _ = proc.Process.Kill(); _ = proc.Wait() })
+
+	run := func(signal string) error {
+		return exec.Command(bash, "-c", processSignalScript(signal, "fake-policy-engine")).Run()
+	}
+	state := func() string {
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", proc.Process.Pid))
+		require.NoError(t, err)
+		text := string(stat)
+		return text[strings.LastIndex(text, ") ")+2 : strings.LastIndex(text, ") ")+3]
+	}
+	require.NoError(t, run("STOP"))
+	require.Equal(t, "T", state(), "the script returns only once the process is stopped")
+	require.NoError(t, run("CONT"))
+	require.NotEqual(t, "T", state())
 }
 
 func TestResumeStoppedProcessesClearsTheList(t *testing.T) {

@@ -2,9 +2,21 @@
   "name": "prompt-compressor",
   "displayName": "Prompt Compressor",
   "version": "0.9",
-  "provider": "WSO2",
+  "provider": "Choreo Labs",
   "categories": [
     "AI"
   ],
-  "description": "Compresses selected prompt text in JSON request bodies before upstream LLM calls.\nSupports JSONPath targeting, ordered rule-based compression thresholds, and selective compression tags for compressing only specific prompt regions."
+  "description": "Compresses selected prompt text in JSON request bodies before upstream LLM calls.\nSupports JSONPath targeting, ordered rule-based compression thresholds, and selective compression tags for compressing only specific prompt regions.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

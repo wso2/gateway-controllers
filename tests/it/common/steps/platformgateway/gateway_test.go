@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,20 +19,25 @@
 package platformgateway
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,9 +49,11 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/cucumber/godog"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/tests/framework/core/catalog/shared"
+	testbenchcatalog "github.com/wso2/api-platform/tests/framework/core/catalog/testbench"
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/components"
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
@@ -56,7 +63,9 @@ import (
 	"github.com/wso2/api-platform/tests/framework/core/util/retry"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 	"github.com/wso2/api-platform/tests/framework/core/util/testpki"
+	analyticsservice "github.com/wso2/api-platform/tests/framework/testbench/services/analytics"
 	"github.com/wso2/api-platform/tests/framework/testbench/services/capture"
+	"github.com/wso2/api-platform/tests/framework/testbench/services/faultinjection"
 	stepscommon "github.com/wso2/gateway-controllers/tests/it/common/steps/common"
 )
 
@@ -85,6 +94,32 @@ func TestAwaitMappedTestbenchServiceProbesMappedEndpoint(t *testing.T) {
 		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: time.Second}), 0, 0),
 	}
 	require.NoError(t, gateway.awaitMappedTestbenchService(context.Background(), "capture"))
+}
+
+func TestFaultInjectionServiceResolvesToTheBlockPartition(t *testing.T) {
+	// The catalog's definition, so a renamed endpoint or component fails here.
+	instance, err := components.NewInstance(testbenchcatalog.Testbench(), 0, 1, "127.0.0.1", map[int]int{faultinjection.Port: 41026})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	block := &topology.ResolvedBlock{Name: "interceptor-service/sqlite"}
+	gateway := &Gateway{topo: &frameworkruntime.Topology{Instances: instances, Block: block}}
+	key := block.PartitionKey()
+	require.NotEmpty(t, key)
+
+	upstream, err := gateway.serviceUpstreamURL(context.Background(), "fault-injection", "")
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("http://testbench:%d/%s", faultinjection.Port, key), upstream)
+
+	scripts, err := gateway.serviceURL(context.Background(), "fault-injection", "/test/scripts/case-1")
+	require.NoError(t, err)
+	require.Equal(t, "http://127.0.0.1:41026/"+key+"/test/scripts/case-1", scripts)
+
+	unpartitioned := &Gateway{topo: &frameworkruntime.Topology{Instances: instances}}
+	_, err = unpartitioned.serviceUpstreamURL(context.Background(), "fault-injection", "")
+	require.ErrorContains(t, err, "requires a block partition")
+	_, err = unpartitioned.serviceURL(context.Background(), "fault-injection", "/test/scripts/case-1")
+	require.ErrorContains(t, err, "requires a block partition")
 }
 
 func TestServiceUpstreamURLPreservesServiceBasePath(t *testing.T) {
@@ -744,6 +779,88 @@ func TestGatewayLazyAndAnalyticsHelpers(t *testing.T) {
 	require.True(t, analyticsEventMatchesPath("/test", "/analytics/v1.0/test"))
 }
 
+// An event matches its request path with or without a query string on either side, since gateway
+// versions differ in whether the recorded URI keeps it.
+func TestAnalyticsEventMatchesPathIgnoresQueryStrings(t *testing.T) {
+	const path = "/ctx/openai/deployments/d1/chat/completions"
+	require.True(t, analyticsEventMatchesPath(path, path))
+	require.True(t, analyticsEventMatchesPath(path+"?api-version=2024-10-21", path+"?api-version=2024-10-21"))
+	require.True(t, analyticsEventMatchesPath(path, path+"?api-version=2024-10-21"))
+	require.True(t, analyticsEventMatchesPath(path+"?api-version=2024-10-21", path))
+	require.True(t, analyticsEventMatchesPath("/openai/deployments/d1/chat/completions?x=1", path))
+
+	require.False(t, analyticsEventMatchesPath(path, "/ctx/openai/deployments/d2/chat/completions?api-version=1"))
+	require.False(t, analyticsEventMatchesPath("?x=1", path))
+	require.False(t, analyticsEventMatchesPath(path, "?x=1"))
+	require.False(t, analyticsEventMatchesPath("/completions", "/ctx/chat-completions"))
+}
+
+// A line counts only when it contains every fragment, so a message logged for many keys is counted
+// for one key alone.
+func TestLinesContainingAll(t *testing.T) {
+	logs := strings.Join([]string{
+		`time=1 level=WARN msg="deployment not found in modelMappings" deployment=stray-deployment`,
+		`time=2 level=WARN msg="deployment not found in modelMappings" deployment=other-deployment`,
+		`time=3 level=INFO msg="request served" deployment=stray-deployment`,
+		`time=4 level=WARN msg="deployment not found in modelMappings" deployment=stray-deployment`,
+		``,
+	}, "\n")
+	require.Len(t, linesContainingAll(logs, []string{"not found in modelMappings", "deployment=stray-deployment"}), 2)
+	require.Len(t, linesContainingAll(logs, []string{"not found in modelMappings"}), 3)
+	require.Len(t, linesContainingAll(logs, []string{"deployment=other-deployment"}), 1)
+	require.Empty(t, linesContainingAll(logs, []string{"not found in modelMappings", "deployment=missing"}))
+	require.Empty(t, linesContainingAll(logs, nil))
+	require.Empty(t, linesContainingAll("", []string{"anything"}))
+}
+
+// A zero count is rejected before any log is read: an unreadable log matches no fragment, so a zero
+// count would pass without checking anything.
+func TestServiceLogLinesCountRejectsZero(t *testing.T) {
+	g := &Gateway{}
+	table := analyticsTable(t, []string{"not found in modelMappings"})
+	for _, want := range []int{0, -1} {
+		err := g.serviceLogLinesCount(context.Background(), "gateway-runtime", want, table)
+		require.ErrorContains(t, err, "must be at least 1")
+	}
+}
+
+// The absence check passes only for a log that was read: a note written in place of an unread log
+// would otherwise pass for any text.
+func TestCheckLogsNotContain(t *testing.T) {
+	readable := "───── gateway-runtime ─────\nlevel=INFO msg=\"request served\"\n"
+	require.NoError(t, checkLogsNotContain(readable, "gateway-runtime", "secret-value"))
+	require.ErrorContains(t, checkLogsNotContain(readable+"secret-value\n", "gateway-runtime", "secret-value"),
+		"unexpectedly contain")
+
+	for _, note := range []string{
+		"(no stack to read logs from)",
+		"───── gateway-runtime ─────\n(could not locate service: no such service)\n",
+		"───── gateway-runtime ─────\n(could not read logs: connection refused)\n",
+		"───── gateway-runtime ─────\n(log read failed: runtime: output exceeds the 67108864-byte limit)\n",
+	} {
+		require.ErrorContains(t, checkLogsNotContain(note, "gateway-runtime", "secret-value"), "cannot check")
+	}
+}
+
+func TestLogFragmentsFromTable(t *testing.T) {
+	local := tcontext.NewLocal("runner")
+	local.Set("deployment", "stray-deployment-run1")
+	ctx := tcontext.WithLocal(context.Background(), local)
+
+	fragments, err := logFragments(ctx, analyticsTable(t, []string{"not found in modelMappings"}, []string{"deployment=${CTX:deployment}"}))
+	require.NoError(t, err)
+	require.Equal(t, []string{"not found in modelMappings", "deployment=stray-deployment-run1"}, fragments)
+
+	_, err = logFragments(ctx, nil)
+	require.Error(t, err)
+	_, err = logFragments(ctx, &godog.Table{})
+	require.Error(t, err)
+	_, err = logFragments(ctx, analyticsTable(t, []string{"  "}))
+	require.Error(t, err)
+	_, err = logFragments(ctx, analyticsTable(t, []string{"a", "b"}))
+	require.Error(t, err)
+}
+
 func TestAnalyticsHeaderValuesMatch(t *testing.T) {
 	headers := map[string][]string{
 		"X-Multi-Response":  {"first", "second"},
@@ -932,6 +1049,214 @@ func TestAnalyticsEventsForPath(t *testing.T) {
 	require.Empty(t, analyticsEventsForPath(events, ""))
 }
 
+func TestAnalyticsPathKeyIgnoresTheQueryAndATrailingSlash(t *testing.T) {
+	require.Equal(t, "/a/v1/p", analyticsPathKey("/a/v1/p"))
+	require.Equal(t, "/a/v1/p", analyticsPathKey(" /a/v1/p/?x=1 "))
+	require.Equal(t, "/a/v1/p", analyticsPathKey("/a/v1/p?x=1"))
+}
+
+func TestSetAsideAnalyticsCountReadsTheScenarioRecord(t *testing.T) {
+	ctx := tcontext.WithLocal(tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"))
+	require.Zero(t, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+
+	require.NoError(t, tcontext.Set(ctx, keyAnalyticsSetAside, map[string][]string{"/a/v1/p": {`{"a":1}`, `{"a":2}`}}))
+	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+	require.Equal(t, []string{`{"a":1}`, `{"a":2}`}, setAsideAnalyticsDocuments(ctx, "/a/v1/p"))
+	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p/?x=1"))
+	require.Zero(t, setAsideAnalyticsCount(ctx, "/a/v1/other"))
+}
+
+func TestSetAsideSkipSkipsOnlyTheEventsSetAside(t *testing.T) {
+	doc := func(marker string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"request": {"uri": "/p", "headers": {"X-Marker": [%q]}}}`, marker))
+	}
+	documents := []json.RawMessage{doc("first"), doc("second"), doc("third")}
+	setAside := func(docs ...json.RawMessage) []string {
+		recorded := make([]string, len(docs))
+		for i, d := range docs {
+			recorded[i] = compactDocument(d)
+		}
+		return recorded
+	}
+
+	skip, err := setAsideSkip(documents, nil, "/p")
+	require.NoError(t, err)
+	require.Zero(t, skip)
+
+	skip, err = setAsideSkip(documents, setAside(doc("first"), doc("second")), "/p")
+	require.NoError(t, err)
+	require.Equal(t, 2, skip)
+
+	skip, err = setAsideSkip(documents, setAside(documents...), "/p")
+	require.NoError(t, err)
+	require.Equal(t, 3, skip)
+
+	// The collector dropped older events: what follows the set-aside point is unknown.
+	_, err = setAsideSkip(documents, setAside(doc("zero"), doc("first"), doc("second"), doc("third")), "/p")
+	require.ErrorContains(t, err, `holds 3 events for path "/p", fewer than the 4 set aside`)
+
+	// The collector dropped "first", and a newer event of the path took its place. The path still
+	// holds as many events as were set aside, but "second" now leads.
+	replaced := []json.RawMessage{doc("second"), doc("third"), doc("fourth")}
+	_, err = setAsideSkip(replaced, setAside(doc("first"), doc("second")), "/p")
+	require.ErrorContains(t, err, `event 1 of the 2 set aside for path "/p" is no longer the collector's event 1`)
+}
+
+func TestJudgeAnalyticsEventsText(t *testing.T) {
+	documents := []json.RawMessage{
+		json.RawMessage(`{"request":{"uri":"/p","headers":{"X-Visible":["visible-value"]}}}`),
+		json.RawMessage(`{"request":{"uri":"/p","headers":{"Authorization":["Bearer secret-value"]}}}`),
+	}
+	require.NoError(t, judgeAnalyticsEventsText(documents, "/p", true, "visible-value"))
+	require.NoError(t, judgeAnalyticsEventsText(documents, "/p", false, "absent-value"))
+
+	tests := []struct {
+		name        string
+		documents   []json.RawMessage
+		wantPresent bool
+		text        string
+		want        string
+	}{
+		{name: "text absent", documents: documents, wantPresent: true, text: "absent-value",
+			want: `none of the 2 analytics events for path "/p" contains "absent-value"`},
+		{name: "text present", documents: documents, wantPresent: false, text: "secret-value",
+			want: `analytics event 2 of the 2 for path "/p" contains "secret-value"`},
+		{name: "no events to find the text in", documents: nil, wantPresent: true, text: "visible-value",
+			want: `no analytics events for path "/p" to search for "visible-value"`},
+		{name: "no events to search", documents: nil, wantPresent: false, text: "secret-value",
+			want: `no analytics events for path "/p" to search for "secret-value"`},
+		{name: "empty text", documents: documents, wantPresent: false, text: "",
+			want: "is empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorContains(t, judgeAnalyticsEventsText(tt.documents, "/p", tt.wantPresent, tt.text), tt.want)
+		})
+	}
+}
+
+// The steps reach the block's partition of the collector, read only the path's own events after
+// the ones set aside, and search the documents the collector served.
+// fakeAnalyticsCollectorGateway returns a Gateway whose block's analytics collector serves the
+// events JSON held in served, and a scenario context for it.
+func fakeAnalyticsCollectorGateway(t *testing.T, served *atomic.Value) (*Gateway, context.Context) {
+	t.Helper()
+	block := &topology.ResolvedBlock{Name: "analytics-header-filter/sqlite"}
+	key := block.PartitionKey()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/"+key+"/test/events" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, served.Load().(string))
+	}))
+	t.Cleanup(server.Close)
+
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	instance, err := components.NewInstance(testbenchcatalog.Testbench(), 0, 1, "127.0.0.1",
+		map[int]int{analyticsservice.Port: port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	gateway := &Gateway{
+		topo:   &frameworkruntime.Topology{Instances: instances, Block: block},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, time.Millisecond),
+		base:   stubBase{},
+	}
+	ctx := tcontext.WithLocal(tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"))
+	return gateway, ctx
+}
+
+// A duplicate event can arrive after the n the scenario expects. The step counts only once the
+// path's events have stopped arriving, so the duplicate fails it.
+func TestAnalyticsPerRequestHeadersCountsALateDuplicate(t *testing.T) {
+	event := func(i int) string {
+		return fmt.Sprintf(`{"request":{"uri":"/a/v1/p","headers":{"X-Correlation-Id":["run-%d"],"X-Data":["data-%d"]}},`+
+			`"response":{"status":200}}`, i, i)
+	}
+	var served atomic.Value
+	served.Store("[" + event(1) + "," + event(2) + "]")
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
+	table := analyticsTable(t, []string{"request", "x-data", "contain", "data"})
+
+	require.NoError(t, gateway.analyticsPerRequestHeaders(ctx, "/a/v1/p", 2, "X-Correlation-Id", "run", table))
+
+	go func() {
+		time.Sleep(time.Second)
+		served.Store("[" + event(1) + "," + event(2) + "," + event(2) + "]")
+	}()
+	require.ErrorContains(t, gateway.analyticsPerRequestHeaders(ctx, "/a/v1/p", 2, "X-Correlation-Id", "run", table),
+		"expected 2 analytics events, got 3")
+}
+
+func TestSetAsideAnalyticsEventsHidesTheEarlierEventsOfThePath(t *testing.T) {
+	event := func(uri, marker string) string {
+		return fmt.Sprintf(`{"request":{"uri":%q,"headers":{"X-Marker":[%q]}},"response":{"status":200}}`, uri, marker)
+	}
+	var served atomic.Value
+	served.Store("[" + event("/a/v1/p", "before-1") + "," + event("/other", "other") + "," +
+		event("/a/v1/p", "before-2") + "]")
+
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
+
+	require.NoError(t, gateway.setAsideAnalyticsEvents(ctx, "/a/v1/p"))
+	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+
+	// No event of the path has arrived since, so the step keeps waiting instead of reading one
+	// set aside. The deadline only ends the wait.
+	waiting, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	_, err := gateway.latestAnalyticsEvent(waiting, "/a/v1/p")
+	require.ErrorContains(t, err, `reading analytics event for path "/a/v1/p"`)
+
+	served.Store("[" + event("/a/v1/p", "before-1") + "," + event("/other", "other") + "," +
+		event("/a/v1/p", "before-2") + "," + event("/a/v1/p", "after") + "," + event("/other", "other-later") + "]")
+
+	latest, err := gateway.latestAnalyticsEvent(ctx, "/a/v1/p")
+	require.NoError(t, err)
+	require.Equal(t, []string{"after"}, latest.Request.Headers["X-Marker"])
+
+	require.NoError(t, gateway.analyticsEventsText(ctx, "/a/v1/p", "contain", "after"))
+	require.ErrorContains(t, gateway.analyticsEventsText(ctx, "/a/v1/p", "contain", "before-1"),
+		`none of the 1 analytics events for path "/a/v1/p" contains "before-1"`)
+	require.NoError(t, gateway.analyticsEventsText(ctx, "/a/v1/p", "not contain", "other-later"))
+}
+
+// The warm-up requests of a scenario have answered before their events arrive. Setting aside on a
+// quiet window alone would then set aside nothing, and the late warm-up event would be read as the
+// scenario's own. The status-gated step waits for the warm-up's event first.
+func TestSetAsideAnalyticsEventsAfterStatusWaitsForTheLateEvent(t *testing.T) {
+	event := func(uri, marker string, status int) string {
+		return fmt.Sprintf(`{"request":{"uri":%q,"headers":{"X-Marker":[%q]}},"response":{"status":%d}}`,
+			uri, marker, status)
+	}
+	var served atomic.Value
+	served.Store("[" + event("/other", "other", 200) + "]")
+
+	gateway, ctx := fakeAnalyticsCollectorGateway(t, &served)
+
+	// The warm-up's events arrive more than a quiet window apart: a 404 while the API deploys, then
+	// the 200.
+	go func() {
+		time.Sleep(analyticsQuietWindow + time.Second)
+		served.Store("[" + event("/other", "other", 200) + "," + event("/a/v1/p", "probe", 404) + "]")
+		time.Sleep(analyticsQuietWindow + time.Second)
+		served.Store("[" + event("/other", "other", 200) + "," + event("/a/v1/p", "probe", 404) + "," +
+			event("/a/v1/p", "warm-up", 200) + "]")
+	}()
+	require.NoError(t, gateway.setAsideAnalyticsEventsAfterStatus(ctx, "/a/v1/p", 200))
+	require.Equal(t, 2, setAsideAnalyticsCount(ctx, "/a/v1/p"))
+
+	// A second phase waits for an event after the ones set aside: the warm-up's 200 does not count.
+	waiting, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	require.ErrorContains(t, gateway.setAsideAnalyticsEventsAfterStatus(waiting, "/a/v1/p", 200),
+		`waiting for an analytics event for path "/a/v1/p" with response status 200`)
+}
+
 // Overriding a mirrored header is how the negative MCP scenarios make a header disagree with its
 // body, so the scenario's value has to win outright. Without canonicalising, two spellings of one
 // header survive the merge as two map entries and collapse later inside Header.Set, leaving map
@@ -1012,6 +1337,40 @@ func TestAnalyticsMetadataResolvesNestedPaths(t *testing.T) {
 	require.False(t, ok)
 	_, ok = traverseJSON(metadata, "apiName.jsonRpcMethod")
 	require.False(t, ok)
+}
+
+// The numeric metadata step absorbs floating-point rounding, but no real difference, and reads
+// numbers published either as JSON numbers or as numeric strings.
+func TestNumericMatches(t *testing.T) {
+	const eq, atLeast = "equal to", "at least"
+	// Variables, not constants: Go adds constants exactly, so 0.1+0.2 would be 0.3 with no rounding.
+	a, b := 0.1, 0.2
+	require.NoError(t, numericMatches("cost", a+b, eq, "0.3"))
+	require.NoError(t, numericMatches("cost", 4.2e-05, eq, "0.000042"))
+	require.NoError(t, numericMatches("cost", "0.0000420000", eq, "4.2e-5"))
+	require.NoError(t, numericMatches("cost", float64(0), eq, "0"))
+	require.NoError(t, numericMatches("tokens", float64(272001), eq, " 272001 "))
+	require.NoError(t, numericMatches("cost", float64(0), atLeast, "0"))
+	require.NoError(t, numericMatches("cost", 9.2e12, atLeast, "0"))
+
+	require.Error(t, numericMatches("cost", 0.000042, eq, "0.000043"))
+	require.Error(t, numericMatches("cost", 0.3000000006, eq, "0.3"))
+	for _, want := range []string{"Inf", "-Inf", "NaN"} {
+		require.Error(t, numericMatches("cost", float64(0), eq, want))
+		require.Error(t, numericMatches("cost", float64(0), atLeast, want))
+	}
+	require.Error(t, numericMatches("cost", 1e-12, eq, "0"))
+	require.Error(t, numericMatches("cost", -0.5, eq, "0.5"))
+	require.Error(t, numericMatches("cost", -0.143, atLeast, "0"))
+	require.Error(t, numericMatches("cost", math.Inf(1), atLeast, "0"))
+	require.Error(t, numericMatches("cost", math.NaN(), eq, "1"))
+	require.Error(t, numericMatches("cost", math.NaN(), atLeast, "0"))
+	require.Error(t, numericMatches("cost", "abc", eq, "1"))
+	require.Error(t, numericMatches("cost", nil, eq, "1"))
+	require.Error(t, numericMatches("cost", map[string]any{}, eq, "1"))
+	require.Error(t, numericMatches("cost", 1.0, eq, "one"))
+	require.Error(t, numericMatches("cost", 1.0, eq, ""))
+	require.Error(t, numericMatches("cost", 1.0, "at most", "2"))
 }
 
 func TestGatewayTemplatePathAndLiteralHelpers(t *testing.T) {
@@ -3860,4 +4219,866 @@ func TestManagementEndpointDeleteRetriesConflictsOnlyForCertificates(t *testing.
 		require.Equal(t, wantCalls, calls.Load(), "collection %s", collection)
 		require.Equal(t, collection != certificatesCollection, err != nil, "collection %s: %v", collection, err)
 	}
+}
+
+func TestRawHeaderLines(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, tcontext.Set(ctx, "cred", "YQ=="))
+	lines, err := rawHeaderLines(ctx, analyticsTable(t,
+		[]string{"authorization", "Basic ${CTX:cred}"},
+		[]string{"X-Ctl", `a\rb\nc\td\\e\x00f\xC3\xA9`},
+		[]string{"X-Empty", ""}))
+	require.NoError(t, err)
+	require.Equal(t, []string{"authorization: Basic YQ==", "X-Ctl: a\rb\nc\td\\e\x00f\u00e9", "X-Empty: "}, lines)
+
+	_, err = rawHeaderLines(ctx, nil)
+	require.ErrorContains(t, err, "is required")
+	_, err = rawHeaderLines(ctx, analyticsTable(t, []string{"A"}))
+	require.ErrorContains(t, err, "exactly two cells")
+	_, err = rawHeaderLines(ctx, analyticsTable(t, []string{" ", "v"}))
+	require.ErrorContains(t, err, "empty header name")
+	for value, want := range map[string]string{
+		`\`:    "lone backslash",
+		`\q`:   `unknown escape \q`,
+		`\x4`:  "two hex digits",
+		`\xZZ`: "two hex digits",
+	} {
+		_, err := rawHeaderLines(ctx, analyticsTable(t, []string{"A", value}))
+		require.ErrorContains(t, err, want, value)
+	}
+}
+
+func TestRawHTTPRequestWritesLinesVerbatim(t *testing.T) {
+	request := rawHTTPRequest("GET", "/ctx/v1/p", "gw.local",
+		[]string{"authorization: Basic YQ==", "Authorization: Basic Yg=="})
+	require.Equal(t,
+		"GET /ctx/v1/p HTTP/1.1\r\nHost: gw.local\r\nauthorization: Basic YQ==\r\nAuthorization: Basic Yg==\r\n"+
+			"Connection: close\r\n\r\n",
+		string(request))
+}
+
+func TestRawHTTPExchangeSendsTheBytesAndParsesTheResponse(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+	received := make(chan string, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		reader := bufio.NewReader(conn)
+		var head strings.Builder
+		for {
+			line, err := reader.ReadString('\n')
+			head.WriteString(line)
+			if err != nil || line == "\r\n" {
+				break
+			}
+		}
+		received <- head.String()
+		_, _ = conn.Write([]byte("HTTP/1.1 401 Unauthorized\r\nWww-Authenticate: Basic realm=\"R\"\r\n" +
+			"Content-Length: 5\r\n\r\nnope!"))
+	}()
+
+	request := rawHTTPRequest("GET", "/p", "gw", []string{"AUTHORIZATION: Basic YQ==", "Authorization: x"})
+	response, err := rawHTTPExchange(context.Background(), listener.Addr().String(), "GET", request)
+	require.NoError(t, err)
+	require.Equal(t, string(request), <-received)
+	require.Equal(t, 401, response.StatusCode)
+	require.Equal(t, `Basic realm="R"`, response.Headers.Get("WWW-Authenticate"))
+	require.Equal(t, "nope!", string(response.Body))
+	require.Equal(t, "GET", response.Method)
+}
+
+func TestRawHTTPExchangeReportsAConnectionClosedWithoutAResponse(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			_, _ = bufio.NewReader(conn).ReadString('\n')
+			_ = conn.Close()
+		}
+	}()
+	_, err = rawHTTPExchange(context.Background(), listener.Addr().String(), "GET", []byte("GET / HTTP/1.1\r\n\r\n"))
+	require.ErrorIs(t, err, errClosedWithoutResponse)
+
+	// A connection that cannot be made is not a refusal: the gateway is not there.
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	_, err = rawHTTPExchange(context.Background(), address, "GET", []byte("GET / HTTP/1.1\r\n\r\n"))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errClosedWithoutResponse)
+}
+
+func TestRawHTTPExchangeTreatsAPartialResponseAsAnError(t *testing.T) {
+	for _, partial := range []string{"HTTP/1.1 401 Unauthorized\r\n", "HTTP/1.1 401 Unauthorized\r\nWww-Authenticate: Basic"} {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = bufio.NewReader(conn).ReadString('\n')
+			_, _ = conn.Write([]byte(partial))
+			_ = conn.Close()
+		}()
+		_, err = rawHTTPExchange(context.Background(), listener.Addr().String(), "GET", []byte("GET / HTTP/1.1\r\n\r\n"))
+		require.Error(t, err, partial)
+		require.NotErrorIs(t, err, errClosedWithoutResponse, "a response cut off part way is not a refusal: %q", partial)
+		_ = listener.Close()
+	}
+}
+
+func TestRawHTTPExchangeStopsWhenTheContextIsCancelled(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = listener.Close() }()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		time.Sleep(5 * time.Second) // accept the request, then never answer within the test
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, err = rawHTTPExchange(ctx, listener.Addr().String(), "GET", []byte("GET / HTTP/1.1\r\n\r\n"))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, errClosedWithoutResponse)
+	require.Less(t, time.Since(started), 3*time.Second, "cancelling ctx must not wait for the 30 s socket deadline")
+}
+
+func TestRawRequestRefused(t *testing.T) {
+	ctx := agentTestContext()
+	funnel := httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: time.Second}), 0, 0)
+	const closing = "by closing the connection"
+	withStatus := func(n string) (string, string) { return "with status " + n, n }
+
+	require.ErrorContains(t, rawRequestRefused(ctx, closing, ""), "no raw request was sent")
+	how, n := withStatus("401")
+	require.ErrorContains(t, rawRequestRefused(ctx, how, n), "no raw request was sent")
+
+	// The gateway closed the connection.
+	require.NoError(t, tcontext.Set(ctx, keyRawClosedWithoutResponse, true))
+	require.NoError(t, rawRequestRefused(ctx, closing, ""))
+	require.ErrorContains(t, rawRequestRefused(ctx, how, n), "closed the connection without a response")
+
+	// The gateway answered 401.
+	require.NoError(t, tcontext.Set(ctx, keyRawClosedWithoutResponse, false))
+	require.NoError(t, funnel.Publish(ctx, &httpx.Response{StatusCode: 401, Method: "GET", URL: "http://gw/p"}))
+	require.NoError(t, rawRequestRefused(ctx, how, n))
+	require.ErrorContains(t, rawRequestRefused(ctx, closing, ""), "expected the gateway to close the connection")
+	how400, n400 := withStatus("400")
+	require.ErrorContains(t, rawRequestRefused(ctx, how400, n400), "expected the gateway to refuse the request with status 400")
+
+	// A routing 404 is not the refusal a scenario names.
+	require.NoError(t, funnel.Publish(ctx, &httpx.Response{StatusCode: 404, Method: "GET", URL: "http://gw/p"}))
+	require.Error(t, rawRequestRefused(ctx, how, n))
+
+	for _, bad := range []string{"200", "302", "500", "x"} {
+		how, n := withStatus(bad)
+		require.ErrorContains(t, rawRequestRefused(ctx, how, n), "must be a 4xx status", bad)
+	}
+}
+
+func TestClosedByPeer(t *testing.T) {
+	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE,
+		fmt.Errorf("read: %w", syscall.ECONNRESET)} {
+		require.True(t, closedByPeer(err), err.Error())
+	}
+	require.False(t, closedByPeer(errors.New("timeout")))
+}
+
+// logReads returns a log reader that serves each log in turn and then keeps serving the last.
+func logReads(logs ...string) func(context.Context) string {
+	var reads atomic.Int32
+	return func(context.Context) string {
+		i := min(int(reads.Add(1))-1, len(logs)-1)
+		return logs[i]
+	}
+}
+
+func TestExpandLogTextResolvesScenarioValuesAndRejectsBlankText(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	require.NoError(t, tcontext.Set(ctx, "apiName", "orders-1234"))
+
+	text, err := expandLogText(ctx, "request-${CTX:apiName}")
+	require.NoError(t, err)
+	require.Equal(t, "request-orders-1234", text)
+
+	_, err = expandLogText(ctx, "${CTX:missing}")
+	require.Error(t, err, "an unknown context value must fail, not match its literal placeholder")
+	_, err = expandLogText(ctx, "  ")
+	require.Error(t, err)
+}
+
+func TestAwaitLogsWaitsForTextWrittenLater(t *testing.T) {
+	read := logReads("starting\n", "starting\nready\n")
+	err := awaitLogs(context.Background(), read, func(logs string) bool { return strings.Contains(logs, "ready") },
+		`the log to contain "ready"`)
+	require.NoError(t, err)
+}
+
+func TestAwaitLogsFailsWhenTextNeverAppears(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	err := awaitLogs(ctx, logReads("starting\n"), func(logs string) bool { return strings.Contains(logs, "ready") },
+		`the log to contain "ready"`)
+	require.ErrorContains(t, err, `waiting for the log to contain "ready"`)
+}
+
+func TestAwaitLogEventFindsTextOnAnyLineWithTheMarker(t *testing.T) {
+	logs := "level=INFO apiName=orders msg=started\n" +
+		"level=ERROR apiName=orders msg=failed status=502\n" +
+		"level=ERROR apiName=payments msg=failed status=503\n"
+	require.NoError(t, awaitLogEvent(context.Background(), logReads(logs), "apiName=orders", "status=502", true, "runtime logs"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	err := awaitLogEvent(ctx, logReads(logs), "apiName=orders", "status=503", true, "runtime logs")
+	require.ErrorContains(t, err, `containing "apiName=orders" and "status=503"`,
+		"a status on another API's line must not count")
+}
+
+func TestAwaitLogEventWithoutTextChecksTheFirstLineWithTheMarker(t *testing.T) {
+	leaked := "level=INFO request=included-request header=excluded-request\n"
+	err := awaitLogEvent(context.Background(), logReads(leaked), "included-request", "excluded-request", false, "runtime logs")
+	require.ErrorContains(t, err, `also contains "excluded-request"`)
+
+	// A line another logger writes later with the same marker, such as a traffic log of the whole
+	// request, is not the event the marker identifies.
+	logs := "level=INFO request=included-request\n" +
+		"component=traffic request=included-request header=excluded-request\n"
+	require.NoError(t, awaitLogEvent(context.Background(), logReads(logs), "included-request", "excluded-request", false, "runtime logs"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	err = awaitLogEvent(ctx, logReads("level=INFO other\n"), "included-request", "secret", false, "runtime logs")
+	require.ErrorContains(t, err, `to hold an event containing "included-request"`,
+		"a missing event must fail, not pass for want of anything to check")
+}
+
+// routeDumpJSON builds a dynamic_route_configs dump with the given routes in one virtual host.
+func routeDumpJSON(routes ...string) string {
+	routes = append(routes, `{"name":"no-api-found","match":{"prefix":"/"},"direct_response":{"status":404}}`)
+	return `{"configs":[{"route_config":{"name":"shared_route_config","virtual_hosts":[{"name":"*","routes":[` +
+		strings.Join(routes, ",") + `]}]}}]}`
+}
+
+func parseRouteDump(t *testing.T, raw string) envoyRouteDump {
+	t.Helper()
+	var dump envoyRouteDump
+	require.NoError(t, json.Unmarshal([]byte(raw), &dump))
+	return dump
+}
+
+// routeClusters must read each path match Envoy uses, collect the clusters of every matching
+// route once, and fail for a matching route that has no named cluster to wait for.
+func TestRouteClustersMatchesEnvoyPathShapes(t *testing.T) {
+	dump := parseRouteDump(t, routeDumpJSON(
+		`{"match":{"safe_regex":{"regex":"^/ctx-1/mcp/?$"},"headers":[{"name":":method"}]},"route":{"cluster":"upstream_main_testbench_3021"}}`,
+		`{"match":{"safe_regex":{"regex":"^/ctx-1/mcp/?$"}},"route":{"cluster":"upstream_main_testbench_3021"}}`,
+		`{"match":{"path":"/exact"},"route":{"cluster":"exact_cluster"}}`,
+		`{"match":{"prefix":"/pre/"},"route":{"weighted_clusters":{"clusters":[{"name":"a"},{"name":"b"}]}}}`,
+		`{"match":{"path_separated_prefix":"/sep"},"route":{"cluster":"sep_cluster"}}`,
+		`{"match":{"path":"/fixed"},"direct_response":{"status":200}}`,
+		`{"match":{"path":"/per-request"},"route":{"cluster_header":"x-cluster"}}`,
+		`{"name":"no-api-found","match":{"prefix":"/"},"direct_response":{"status":404}}`,
+	))
+	for path, want := range map[string][]string{
+		"/ctx-1/mcp":  {"upstream_main_testbench_3021"},
+		"/ctx-1/mcp/": {"upstream_main_testbench_3021"},
+		"/exact":      {"exact_cluster"},
+		"/pre/x":      {"a", "b"},
+		"/sep":        {"sep_cluster"},
+		"/sep/x":      {"sep_cluster"},
+	} {
+		clusters, matched, err := routeClusters(dump, path)
+		require.NoError(t, err, path)
+		require.True(t, matched, path)
+		require.Equal(t, want, clusters, path)
+	}
+	// The catch-all no-api-found route and other routes Envoy answers itself never count.
+	for _, path := range []string{"/ctx-1/mcpx", "/ctx-10/mcp", "/separate", "/exact/x", "/fixed"} {
+		_, matched, err := routeClusters(dump, path)
+		require.NoError(t, err, path)
+		require.False(t, matched, "a regex or exact path must match the whole path: %s", path)
+	}
+	_, _, err := routeClusters(dump, "/per-request")
+	require.ErrorContains(t, err, "picks its cluster per request")
+}
+
+// upstreamReadiness tolerates every state that propagation ends, and passes only when each of
+// the route's clusters is active and none is warming.
+func TestUpstreamReadiness(t *testing.T) {
+	c := []string{"upstream_main_testbench_3021"}
+	for name, err := range map[string]error{
+		"no route":   upstreamReadiness("/p", nil, false, nil, nil),
+		"warming":    upstreamReadiness("/p", c, true, c, c),
+		"not active": upstreamReadiness("/p", c, true, nil, []string{"other"}),
+	} {
+		require.Error(t, err, name)
+		require.True(t, retry.IsTransient(err), "%s must be polled through, not fail the wait", name)
+	}
+	require.NoError(t, upstreamReadiness("/p", c, true, nil, c))
+}
+
+// awaitUpstreamForwarding must poll Envoy's admin endpoint through no route, a warming cluster and
+// a cluster not yet active, pass once the cluster is active, and send nothing to the data plane.
+func TestAwaitUpstreamForwardingWaitsForAWarmCluster(t *testing.T) {
+	const route = `{"match":{"safe_regex":{"regex":"^/ctx-1/mcp/?$"}},"route":{"cluster":"upstream_main_testbench_3021"}}`
+	const cluster = `{"configs":[{"cluster":{"name":"upstream_main_testbench_3021"}}]}`
+	var routeReads atomic.Int32
+	var other atomic.Int32
+	fake := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/config_dump" {
+			other.Add(1)
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		stage := routeReads.Load()
+		switch r.URL.Query().Get("resource") {
+		case "dynamic_route_configs":
+			stage = routeReads.Add(1)
+			if stage == 1 {
+				_, _ = w.Write([]byte(routeDumpJSON()))
+				return
+			}
+			_, _ = w.Write([]byte(routeDumpJSON(route)))
+		case "dynamic_warming_clusters":
+			if stage == 2 {
+				_, _ = w.Write([]byte(cluster))
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		case "dynamic_active_clusters":
+			if stage <= 3 {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			_, _ = w.Write([]byte(cluster))
+		default:
+			other.Add(1)
+			w.WriteHeader(http.StatusTeapot)
+		}
+	})
+	g, ctx := mtlsGatewayUnderTest(t, fake, nil)
+	require.NoError(t, tcontext.Set(ctx, "mcpContext", "/ctx-1"))
+
+	require.NoError(t, g.awaitUpstreamForwarding(ctx, "${CTX:mcpContext}/mcp?x=1"))
+	require.Equal(t, int32(4), routeReads.Load(), "no route, warming, not active, then ready")
+	require.Zero(t, other.Load(), "the wait reads only Envoy's config dump")
+	_, err := httpx.Published(ctx)
+	require.Error(t, err, "the wait publishes no response, so the scenario's next check is unaffected")
+}
+
+// A forwarding route whose cluster cannot be known in advance fails the wait at once instead of
+// timing out.
+func TestAwaitUpstreamForwardingFailsFastForARouteWithoutAKnownCluster(t *testing.T) {
+	fake := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(routeDumpJSON(`{"match":{"path":"/per-request"},"route":{"cluster_header":"x-cluster"}}`)))
+	})
+	g, ctx := mtlsGatewayUnderTest(t, fake, nil)
+	start := time.Now()
+	require.ErrorContains(t, g.awaitUpstreamForwarding(ctx, "/per-request"), "picks its cluster per request")
+	require.Less(t, time.Since(start), 5*time.Second)
+	require.Error(t, g.awaitUpstreamForwarding(ctx, "${CTX:missing}"))
+}
+
+func TestMetadataFieldResolvesTopLevelKeysAndNestedPaths(t *testing.T) {
+	metadata := map[string]any{
+		"aiMetadata": map[string]any{"model": "gpt-4o-mini", "llmCost": 0.003},
+		"flat.key":   "literal",
+		"plain":      "value",
+	}
+	for name, tc := range map[string]struct {
+		field string
+		want  any
+		found bool
+	}{
+		"top-level key":                       {"plain", "value", true},
+		"top-level object":                    {"aiMetadata", metadata["aiMetadata"], true},
+		"nested field":                        {"aiMetadata.llmCost", 0.003, true},
+		"top-level key that contains a dot":   {"flat.key", "literal", true},
+		"nested field that is not there":      {"aiMetadata.promptTokens", nil, false},
+		"path through a field that is no map": {"plain.value", nil, false},
+		"missing top-level key":               {"missing", nil, false},
+		"missing nested object":               {"missing.llmCost", nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, found := metadataField(metadata, tc.field)
+			if found != tc.found {
+				t.Fatalf("metadataField(%q) found = %v, want %v", tc.field, found, tc.found)
+			}
+			if found && !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("metadataField(%q) = %v, want %v", tc.field, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUntilEventSatisfiesWaitsForTheEventThatCarriesTheField(t *testing.T) {
+	check := func(event *analyticsEvent) error {
+		if _, ok := traverseJSON(event.Metadata, "isGuardrailHit"); !ok {
+			return fmt.Errorf("latest analytics event metadata has no field %q", "isGuardrailHit")
+		}
+		return nil
+	}
+	var reads int
+	// The first read finds a late event of an earlier request on the same path; the next finds the
+	// event the scenario caused as well.
+	forPath := func(context.Context) ([]analyticsEvent, error) {
+		reads++
+		stale := analyticsEvent{Metadata: map[string]any{"other": "x"}}
+		if reads == 1 {
+			return []analyticsEvent{stale}, nil
+		}
+		return []analyticsEvent{stale, {Metadata: map[string]any{"isGuardrailHit": "true"}}}, nil
+	}
+	require.NoError(t, untilEventSatisfies(context.Background(), "/mcp", forPath, check))
+	require.Equal(t, 2, reads)
+}
+
+func TestUntilEventSatisfiesFindsTheRightEventBehindALateOne(t *testing.T) {
+	check := func(event *analyticsEvent) error {
+		if _, ok := traverseJSON(event.Metadata, "isGuardrailHit"); !ok {
+			return fmt.Errorf("latest analytics event metadata has no field %q", "isGuardrailHit")
+		}
+		return nil
+	}
+	var reads int
+	// Both events are already buffered, and the late event of the earlier request was stored last:
+	// the newest event of the path is the wrong one, and the step must still find the right one.
+	forPath := func(context.Context) ([]analyticsEvent, error) {
+		reads++
+		return []analyticsEvent{
+			{Metadata: map[string]any{"isGuardrailHit": "true"}},
+			{Metadata: map[string]any{"other": "x"}},
+		}, nil
+	}
+	require.NoError(t, untilEventSatisfies(context.Background(), "/mcp", forPath, check))
+	require.Equal(t, 1, reads)
+}
+
+// TestOIDCTokenStepIsBound runs the mint step through godog to show it is bound: with no testbench
+// in the topology it fails. An unbound step would fail with the same status, so the output must
+// not report it as undefined.
+func TestOIDCTokenStepIsBound(t *testing.T) {
+	dir := t.TempDir()
+	feature := "Feature: the OIDC token step\n  Scenario: the mint step is bound\n" +
+		"    When I mint a JWT token from the testbench OIDC provider expiring in 60 seconds and store it as \"token\" with claims:\n" +
+		"      \"\"\"\n      {}\n      \"\"\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "steps.feature"), []byte(feature), 0o600))
+	var out strings.Builder
+	gateway := &Gateway{topo: &frameworkruntime.Topology{}}
+	suite := godog.TestSuite{
+		ScenarioInitializer: gateway.registerOIDCTokenSteps,
+		Options:             &godog.Options{Format: "pretty", Paths: []string{dir}, Strict: true, NoColors: true, Output: &out},
+	}
+	require.Equal(t, 1, suite.Run(), "expected the bound step to fail without a testbench")
+	require.NotContains(t, out.String(), "undefined", "the mint step is not bound")
+}
+
+// TestMintOIDCTokenSendsClaimsWithExpiry checks the request the step sends and the token it returns.
+func TestMintOIDCTokenSendsClaimsWithExpiry(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/mint" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.UseNumber()
+		if err := dec.Decode(&got); err != nil {
+			t.Errorf("decoding the claims: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"token":"a.b.c"}`))
+	}))
+	defer srv.Close()
+
+	exp := time.Unix(1_800_000_000, 0)
+	token, err := mintOIDCTokenAt(context.Background(), oidcTestClient(t, srv), srv.URL+"/",
+		`{"iss":"https://nobody.example.com","groups":["a","b"],"level":5}`, exp)
+	require.NoError(t, err)
+	require.Equal(t, "a.b.c", token)
+	require.Equal(t, "https://nobody.example.com", got["iss"])
+	require.Equal(t, []any{"a", "b"}, got["groups"], "a list claim must reach the provider as a list")
+	require.Equal(t, "5", got["level"].(json.Number).String(), "a number claim must reach the provider as a number")
+	require.Equal(t, "1800000000", got["exp"].(json.Number).String())
+	require.Equal(t, "1799996400", got["iat"].(json.Number).String(), "iat must be one hour before exp")
+}
+
+// TestMintOIDCTokenAllowsEmptyClaims shows an empty DocString mints a token with only exp and iat.
+func TestMintOIDCTokenAllowsEmptyClaims(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"token":"x.y.z"}`))
+	}))
+	defer srv.Close()
+	_, err := mintOIDCTokenAt(context.Background(), oidcTestClient(t, srv), srv.URL, "", time.Now())
+	require.NoError(t, err)
+	require.Len(t, got, 2, "only exp and iat are expected, got %v", got)
+}
+
+// TestMintOIDCTokenRejectsBadInput covers claims the step refuses and answers it cannot use.
+func TestMintOIDCTokenRejectsBadInput(t *testing.T) {
+	ok := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"token":"a.b.c"}`))
+	}))
+	defer ok.Close()
+	failing := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer failing.Close()
+	empty := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer empty.Close()
+
+	cases := []struct {
+		name, claims, want string
+		srv                *httptest.Server
+	}{
+		{"exp set", `{"exp":1}`, `must not set "exp"`, ok},
+		{"iat set", `{"iat":1}`, `must not set "iat"`, ok},
+		{"not JSON", `{`, "parsing the claims", ok},
+		{"server error", `{}`, "failed: 500", failing},
+		{"no token", `{}`, "has no token", empty},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := mintOIDCTokenAt(context.Background(), oidcTestClient(t, c.srv), c.srv.URL, c.claims, time.Now())
+			require.ErrorContains(t, err, c.want)
+		})
+	}
+}
+
+// TestIdentityProviderTLSConfig shows the framework certificate loads and anything else is refused.
+func TestIdentityProviderTLSConfig(t *testing.T) {
+	_, err := identityProviderClient()
+	require.NoError(t, err)
+	_, err = identityProviderTLSConfig([]byte("not a certificate"))
+	require.Error(t, err)
+}
+
+// oidcTestClient returns an httpx client that trusts only the test server's certificate, the way
+// the step trusts only the identity provider's.
+func oidcTestClient(t *testing.T, srv *httptest.Server) *httpx.Client {
+	t.Helper()
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	tlsConfig, err := identityProviderTLSConfig(certPEM)
+	require.NoError(t, err)
+	return httpx.NewClient(httpx.Options{TLSClientConfig: tlsConfig})
+}
+
+// mcpTestBase points the steps at a test server and supplies fixed scenario headers and Host. The
+// steps use nothing else of Base.
+type mcpTestBase struct {
+	Base
+	url     string
+	headers map[string]string
+	host    string
+}
+
+func (f mcpTestBase) GatewayURL(path string) (string, error)            { return f.url + path, nil }
+func (f mcpTestBase) ScenarioHeaders(context.Context) map[string]string { return f.headers }
+func (f mcpTestBase) RequestHost(context.Context) string                { return f.host }
+
+type mcpAddInput struct {
+	A float64 `json:"a"`
+	B float64 `json:"b"`
+}
+
+// newMCPToolServer is an SDK server with the testbench's add tool and its answer.
+func newMCPToolServer() *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: "steps-test", Version: "1.0.0"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "add", Description: "Adds two numbers"},
+		func(_ context.Context, _ *mcp.CallToolRequest, in mcpAddInput) (*mcp.CallToolResult, any, error) {
+			text := fmt.Sprintf("The sum of %v and %v is %v.", in.A, in.B, in.A+in.B)
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+		})
+	return server
+}
+
+// mcpDiscoverServer answers server/discover and keeps no session, like the testbench mcp service.
+func mcpDiscoverServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := newMCPToolServer()
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Stateless: true})
+	return startMCPServer(t, handler)
+}
+
+// mcpLegacyServer refuses server/discover and issues session ids, like the testbench mcp-legacy
+// service, so a client has to fall back to initialize.
+func mcpLegacyServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return startMCPServer(t, mcpLegacyHandler())
+}
+
+// mcpLegacyHandler is the handler behind mcpLegacyServer.
+func mcpLegacyHandler() http.Handler {
+	server := newMCPToolServer()
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var envelope struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(body, &envelope) == nil && envelope.Method == "server/discover" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":` + string(envelope.ID) +
+				`,"error":{"code":-32601,"message":"Method not found"}}`))
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
+func startMCPServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return server
+}
+
+func newMCPScenarioContext() context.Context {
+	return tcontext.WithLocal(context.Background(), tcontext.NewLocal("test-runner"))
+}
+
+func mcpConnected(t *testing.T, server *httptest.Server) (*Gateway, context.Context) {
+	t.Helper()
+	gateway := &Gateway{base: mcpTestBase{url: server.URL}}
+	ctx := newMCPScenarioContext()
+	if err := gateway.mcpSDKConnect(ctx, "/mcp"); err != nil {
+		t.Fatalf("mcpSDKConnect: %v", err)
+	}
+	t.Cleanup(func() { closeMCPSDKSession(ctx) })
+	return gateway, ctx
+}
+
+func mcpAddArguments() *godog.DocString { return &godog.DocString{Content: `{"a":1,"b":2}`} }
+
+// A server without server/discover makes the client open the session with initialize.
+func TestMCPSDKClientFallsBackToInitialize(t *testing.T) {
+	gateway, ctx := mcpConnected(t, mcpLegacyServer(t))
+
+	require.NoError(t, gateway.mcpSDKHandshakeShouldBe(ctx, "initialize"))
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "server/discover"), "server/discover alone")
+	require.NoError(t, gateway.mcpSDKProtocolVersionShouldBe(ctx, "2025-11-25"))
+	require.ErrorContains(t, gateway.mcpSDKProtocolVersionShouldBe(ctx, "2026-07-28"), `got "2025-11-25"`)
+	require.NoError(t, gateway.mcpSDKSessionIDShouldBe(ctx, "a"))
+	require.ErrorContains(t, gateway.mcpSDKSessionIDShouldBe(ctx, "no"), "to have no session id")
+
+	require.NoError(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()))
+	require.NoError(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "The sum of 1 and 2 is 3."))
+	require.ErrorContains(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "something else"), `got "The sum of 1 and 2 is 3."`)
+}
+
+// A server that answers server/discover lets the client skip initialize altogether.
+func TestMCPSDKClientUsesServerDiscover(t *testing.T) {
+	gateway, ctx := mcpConnected(t, mcpDiscoverServer(t))
+
+	require.NoError(t, gateway.mcpSDKHandshakeShouldBe(ctx, "server/discover"))
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "initialize"), "with initialize")
+	require.NoError(t, gateway.mcpSDKProtocolVersionShouldBe(ctx, "2026-07-28"))
+	require.NoError(t, gateway.mcpSDKSessionIDShouldBe(ctx, "no"))
+	require.ErrorContains(t, gateway.mcpSDKSessionIDShouldBe(ctx, "a"), "has none")
+
+	require.NoError(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()))
+	require.NoError(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "The sum of 1 and 2 is 3."))
+}
+
+// Every step but connect needs an open session, and an unknown handshake name is refused.
+func TestMCPSDKStepsNeedAnOpenSession(t *testing.T) {
+	gateway := &Gateway{base: mcpTestBase{}}
+	ctx := newMCPScenarioContext()
+
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "initialize"), "no MCP SDK session is open")
+	require.ErrorContains(t, gateway.mcpSDKProtocolVersionShouldBe(ctx, "2025-11-25"), "no MCP SDK session is open")
+	require.ErrorContains(t, gateway.mcpSDKSessionIDShouldBe(ctx, "a"), "no MCP SDK session is open")
+	require.ErrorContains(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()), "no MCP SDK session is open")
+	require.ErrorContains(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "x"), "no MCP SDK session is open")
+	require.ErrorContains(t, gateway.mcpSDKClose(ctx), "no MCP SDK session is open")
+
+	gateway, ctx = mcpConnected(t, mcpDiscoverServer(t))
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "hello"), "unknown handshake")
+	require.ErrorContains(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "x"), "no tool has been called")
+	require.ErrorContains(t, gateway.mcpSDKCallTool(ctx, "add", &godog.DocString{Content: `[1,2]`}), "must be a JSON object")
+}
+
+// Closing forgets the session, so the next scenario on the runner starts without one.
+func TestCloseMCPSDKSessionForgetsTheSession(t *testing.T) {
+	gateway, ctx := mcpConnected(t, mcpDiscoverServer(t))
+	closeMCPSDKSession(ctx)
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "server/discover"), "no MCP SDK session is open")
+}
+
+// The scenario's headers and Host override reach every request the client sends, the handshake
+// included, so a token set with the header steps authenticates the whole session. The headers the
+// SDK chooses stay the SDK's even when the scenario has set them for a hand-written request.
+func TestMCPSDKClientCarriesTheScenarioHeadersOnEveryRequest(t *testing.T) {
+	type seen struct{ method, authorization, contentType, host string }
+	var requests []seen
+	inner := newMCPToolServer()
+	// The SDK server refuses a non-localhost Host on a localhost listener (DNS rebinding
+	// protection); this server exists only to record what the client sends.
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return inner },
+		&mcp.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
+	server := startMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var envelope struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(body, &envelope)
+		requests = append(requests, seen{envelope.Method, r.Header.Get("Authorization"),
+			r.Header.Get("Content-Type"), r.Host})
+		handler.ServeHTTP(w, r)
+	}))
+
+	gateway := &Gateway{base: mcpTestBase{url: server.URL, host: "mcp.example.test", headers: map[string]string{
+		"Authorization":  "Bearer test-token",
+		"content-type":   "text/plain",
+		"Accept":         "text/plain",
+		"Last-Event-ID":  "1",
+		"Mcp-Session-Id": "stale-session",
+	}}}
+	ctx := newMCPScenarioContext()
+	require.NoError(t, gateway.mcpSDKConnect(ctx, "/mcp"))
+	t.Cleanup(func() { closeMCPSDKSession(ctx) })
+	require.NoError(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()))
+	require.NoError(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "The sum of 1 and 2 is 3."))
+	require.NoError(t, gateway.mcpSDKSessionIDShouldBe(ctx, "no"))
+
+	methods := make([]string, 0, len(requests))
+	for _, request := range requests {
+		methods = append(methods, request.method)
+		require.Equal(t, "Bearer test-token", request.authorization, "request %q", request.method)
+		require.Equal(t, "mcp.example.test", request.host, "request %q", request.method)
+		require.Equal(t, "application/json", request.contentType, "request %q", request.method)
+	}
+	require.Contains(t, methods, "server/discover")
+	require.Contains(t, methods, "tools/call")
+}
+
+// A tool call that fails leaves no answer behind, so the result step cannot pass against the
+// answer of an earlier call.
+func TestMCPSDKFailedCallForgetsTheEarlierResult(t *testing.T) {
+	gateway, ctx := mcpConnected(t, mcpDiscoverServer(t))
+	require.NoError(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()))
+	require.NoError(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "The sum of 1 and 2 is 3."))
+
+	require.Error(t, gateway.mcpSDKCallTool(ctx, "no-such-tool", mcpAddArguments()))
+	require.ErrorContains(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "The sum of 1 and 2 is 3."),
+		"no tool has been called")
+}
+
+// Connecting and calling a tool clear the response an earlier request published, so a generic
+// response assertion placed after an SDK step fails instead of passing against that response.
+func TestMCPSDKStepsClearThePublishedResponse(t *testing.T) {
+	gateway := &Gateway{base: mcpTestBase{url: mcpDiscoverServer(t).URL}}
+	ctx := newMCPScenarioContext()
+	t.Cleanup(func() { closeMCPSDKSession(ctx) })
+
+	require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{StatusCode: http.StatusOK}))
+	require.NoError(t, gateway.mcpSDKConnect(ctx, "/mcp"))
+	_, err := httpx.Published(ctx)
+	require.ErrorContains(t, err, "no response has been published", "connecting must clear it")
+
+	require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{StatusCode: http.StatusOK}))
+	require.NoError(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()))
+	_, err = httpx.Published(ctx)
+	require.ErrorContains(t, err, "no response has been published", "calling a tool must clear it")
+}
+
+// Connecting again ends the scenario's earlier session first, so a scenario that reconnects does
+// not leave a session open on the server.
+func TestMCPSDKReconnectEndsTheEarlierSession(t *testing.T) {
+	var deletes atomic.Int32
+	legacy := mcpLegacyHandler()
+	server := startMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+		}
+		legacy.ServeHTTP(w, r)
+	}))
+
+	gateway, ctx := mcpConnected(t, server)
+	first, err := currentMCPSDKSession(ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, first.session.ID())
+	require.Zero(t, deletes.Load())
+
+	require.NoError(t, gateway.mcpSDKConnect(ctx, "/mcp"))
+	require.Equal(t, int32(1), deletes.Load(), "the earlier session must be ended when the scenario connects again")
+	second, err := currentMCPSDKSession(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, first.session.ID(), second.session.ID())
+
+	closeMCPSDKSession(ctx)
+	require.Equal(t, int32(2), deletes.Load())
+}
+
+// A tool that ran but failed answers with isError set and no JSON-RPC error. The result step fails
+// on it even when the text is the one expected.
+func TestMCPSDKToolResultStepRejectsAToolError(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "steps-test", Version: "1.0.0"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "add", Description: "Fails with the usual answer"},
+		func(context.Context, *mcp.CallToolRequest, mcpAddInput) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: "The sum of 1 and 2 is 3."}}}, nil, nil
+		})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Stateless: true})
+
+	gateway, ctx := mcpConnected(t, startMCPServer(t, handler))
+	require.NoError(t, gateway.mcpSDKCallTool(ctx, "add", mcpAddArguments()))
+	require.ErrorContains(t, gateway.mcpSDKToolResultTextShouldBe(ctx, "The sum of 1 and 2 is 3."),
+		"it reported an error")
+}
+
+// Closing the client sends the DELETE that ends the session and forgets the session, so a later
+// SDK step reports that no session is open. A DELETE the server refuses fails the step, and the
+// session is forgotten all the same.
+func TestMCPSDKCloseStepEndsTheSession(t *testing.T) {
+	var deletes atomic.Int32
+	var refuse atomic.Bool
+	legacy := mcpLegacyHandler()
+	server := startMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+			if refuse.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+		}
+		legacy.ServeHTTP(w, r)
+	}))
+
+	gateway, ctx := mcpConnected(t, server)
+	require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{StatusCode: http.StatusOK}))
+	require.NoError(t, gateway.mcpSDKClose(ctx))
+	require.Equal(t, int32(1), deletes.Load(), "closing must end the session on the server")
+	_, err := httpx.Published(ctx)
+	require.ErrorContains(t, err, "no response has been published", "closing must clear it")
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "initialize"), "no MCP SDK session is open")
+
+	refuse.Store(true)
+	require.NoError(t, gateway.mcpSDKConnect(ctx, "/mcp"))
+	require.ErrorContains(t, gateway.mcpSDKClose(ctx), "closing the MCP SDK client")
+	require.Equal(t, int32(2), deletes.Load())
+	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "initialize"), "no MCP SDK session is open")
 }

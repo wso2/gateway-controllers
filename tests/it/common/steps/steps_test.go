@@ -21,7 +21,9 @@ package steps
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +31,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -502,6 +505,120 @@ func TestSendConcurrentRejectsInvalidCount(t *testing.T) {
 // sendConcurrent is a funnel exception: it clears the previously published response and
 // publishes none of its own, whether its requests succeed or fail, so a later response
 // assertion can neither pass against a stale response nor read an arbitrary concurrent one.
+func TestSendUntilStatusAndBodyContainsWaitsForTheBodyNotJustTheStatus(t *testing.T) {
+	var calls atomic.Int32
+	var sentBody atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The body-less step sends neither a body nor the Content-Type the with-body step adds.
+		if got, _ := io.ReadAll(r.Body); len(got) > 0 || r.Header.Get("Content-Type") != "" {
+			sentBody.Store(true)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		// The first answers are the router's 503 with no body; only later does it carry the cause.
+		if calls.Add(1) > 2 {
+			_, _ = w.Write([]byte("upstream connect error or disconnect/reset before headers"))
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	const gatewayPort = 8080
+	definition := &components.Definition{
+		Name:      "platform-gateway",
+		Alias:     "platform-gateway",
+		Endpoints: []components.Endpoint{{Name: "http", Port: gatewayPort, Scheme: "http"}},
+	}
+	instance, err := components.NewInstance(definition, 0, 1, "127.0.0.1",
+		map[int]int{gatewayPort: server.Listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	base := &Base{
+		topo:   &frameworkruntime.Topology{Instances: instances},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, 0),
+	}
+
+	ctx := publishedContext(t, &httpx.Response{StatusCode: http.StatusTeapot})
+	require.NoError(t, base.sendUntilStatusAndBodyContains(ctx, "get", "/api/v1/resource", http.StatusServiceUnavailable,
+		"upstream connect error"))
+	require.GreaterOrEqual(t, int(calls.Load()), 3, "a 503 with an empty body must not satisfy the wait")
+	require.False(t, sentBody.Load(), "the body-less step must send no body and no Content-Type")
+	resp, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	require.Contains(t, string(resp.Body), "upstream connect error")
+}
+
+// The policy engine answers 500 {"error":"Internal Server Error"} while it does not yet hold a new
+// route's policy chain. A scenario that expects a 500 of its own must not stop at that one.
+func TestSendUntilStatusAndBodyContainsWithBodySkipsTheWarmUp500(t *testing.T) {
+	var calls atomic.Int32
+	var bodies sync.Map
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		got, _ := io.ReadAll(r.Body)
+		bodies.Store(n, string(got)+"|"+r.Header.Get("Content-Type"))
+		w.WriteHeader(http.StatusInternalServerError)
+		if n <= 2 {
+			_, _ = w.Write([]byte(`{"error":"Internal Server Error"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`data: {"error":{"code":500,"message":"anthropic stream error"}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	const gatewayPort = 8080
+	definition := &components.Definition{
+		Name:      "platform-gateway",
+		Alias:     "platform-gateway",
+		Endpoints: []components.Endpoint{{Name: "http", Port: gatewayPort, Scheme: "http"}},
+	}
+	instance, err := components.NewInstance(definition, 0, 1, "127.0.0.1",
+		map[int]int{gatewayPort: server.Listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	base := &Base{
+		topo:   &frameworkruntime.Topology{Instances: instances},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, 0),
+	}
+
+	ctx := publishedContext(t, &httpx.Response{StatusCode: http.StatusTeapot})
+	require.NoError(t, base.sendUntilStatusAndBodyContainsWithBody(ctx, "post", "/proxy/chat/completions",
+		http.StatusInternalServerError, "anthropic stream error", &godog.DocString{Content: `{"stream":true}`}))
+	require.Equal(t, int32(3), calls.Load(), "the warm-up 500s must not satisfy the wait")
+	for i := int32(1); i <= calls.Load(); i++ {
+		got, ok := bodies.Load(i)
+		require.True(t, ok)
+		require.Equal(t, `{"stream":true}|application/json`, got, "request %d must carry the body", i)
+	}
+	resp, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.Contains(t, string(resp.Body), "anthropic stream error")
+
+	// The text alone is not enough either: an answer carrying it with another status must not
+	// end the wait. Scenarios that use this step may assert nothing but the body afterwards.
+	var wrongStatus atomic.Int32
+	statusServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if wrongStatus.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+		} else {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		_, _ = w.Write([]byte("anthropic stream error"))
+	}))
+	t.Cleanup(statusServer.Close)
+	statusInstance, err := components.NewInstance(definition, 0, 1, "127.0.0.1",
+		map[int]int{gatewayPort: statusServer.Listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	statusInstances := components.NewSet()
+	require.NoError(t, statusInstances.Add(statusInstance))
+	base.topo = &frameworkruntime.Topology{Instances: statusInstances}
+	require.NoError(t, base.sendUntilStatusAndBodyContainsWithBody(ctx, "post", "/proxy/chat/completions",
+		http.StatusInternalServerError, "anthropic stream error", &godog.DocString{Content: `{"stream":true}`}))
+	require.Equal(t, int32(2), wrongStatus.Load(), "a 502 that carries the text must not satisfy the wait")
+}
+
 func TestSendConcurrentLeavesNoPublishedResponse(t *testing.T) {
 	var mu sync.Mutex
 	seen := map[string]string{}
@@ -551,6 +668,126 @@ func TestSendConcurrentLeavesNoPublishedResponse(t *testing.T) {
 	require.ErrorContains(t, err, "no response has been published")
 }
 
+func TestNumberedRequests(t *testing.T) {
+	gatewayURL := func(path string) (string, error) { return "http://gw" + path, nil }
+	shared := map[string]string{"Content-Type": "application/json"}
+	build, err := numberedRequests(3, "POST", "/items/{i}", []byte(`{"order":{i},"note":"n-{i}"}`),
+		"host.local", shared, gatewayURL)
+	require.NoError(t, err)
+	requests := []httpx.Request{build(0), build(1), build(2)}
+	for i, request := range requests {
+		n := strconv.Itoa(i + 1)
+		require.Equal(t, "POST", request.Method)
+		require.Equal(t, "http://gw/items/"+n, request.URL)
+		require.Equal(t, `{"order":`+n+`,"note":"n-`+n+`"}`, string(request.Body))
+		require.Equal(t, "host.local", request.Host)
+		require.Equal(t, shared, request.Headers)
+	}
+	requests[0].Headers["X-Changed"] = "1"
+	require.NotContains(t, requests[1].Headers, "X-Changed")
+	require.NotContains(t, build(0).Headers, "X-Changed", "every build returns fresh headers")
+	require.NotContains(t, shared, "X-Changed")
+
+	pathOnly, err := numberedRequests(2, "GET", "/items/{i}", nil, "", nil, gatewayURL)
+	require.NoError(t, err)
+	require.Equal(t, "http://gw/items/2", pathOnly(1).URL)
+	require.Empty(t, pathOnly(1).Body)
+	require.NotNil(t, pathOnly(1).Headers)
+
+	bodyOnly, err := numberedRequests(2, "POST", "/items", []byte(`{"order":{i}}`), "", nil, gatewayURL)
+	require.NoError(t, err)
+	require.Equal(t, "http://gw/items", bodyOnly(1).URL)
+	require.Equal(t, `{"order":2}`, string(bodyOnly(1).Body))
+
+	_, err = numberedRequests(2, "POST", "/items", []byte(`{"order":1}`), "", nil, gatewayURL)
+	require.ErrorContains(t, err, "must contain {i}")
+	_, err = numberedRequests(1, "GET", "/items/{i}", nil, "", nil,
+		func(string) (string, error) { return "", errors.New("no gateway") })
+	require.ErrorContains(t, err, "no gateway")
+}
+
+func TestSendEachConcurrentlyBuildsRequestsOnlyWithinTheInFlightLimit(t *testing.T) {
+	var outstanding, peak atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		outstanding.Add(-1)
+	}))
+	defer server.Close()
+	client := httpx.NewClient(httpx.Options{})
+
+	build := func(i int) httpx.Request {
+		current := outstanding.Add(1)
+		for {
+			old := peak.Load()
+			if current <= old || peak.CompareAndSwap(old, current) {
+				break
+			}
+		}
+		return httpx.Request{Method: "GET", URL: server.URL}
+	}
+	require.NoError(t, sendEachConcurrently(context.Background(), client, 12, build, nil, 3))
+	require.LessOrEqual(t, peak.Load(), int32(3), "a request is built only once it holds a slot")
+	require.Greater(t, peak.Load(), int32(1))
+}
+
+func TestSendConcurrentWithBodyRejectsInvalidInput(t *testing.T) {
+	ctx := publishedContext(t, &httpx.Response{StatusCode: http.StatusTeapot})
+	body := &godog.DocString{Content: `{"order":{i}}`}
+	for _, n := range []int{0, -1, maxConcurrentSendRequests + 1} {
+		require.ErrorContains(t, (&Base{}).sendConcurrentWithBody(ctx, n, "POST", "/items", body), "must be between")
+	}
+	require.ErrorContains(t, (&Base{}).sendConcurrentWithBody(ctx, 1, "POST", "/items", nil), "per-request body is required")
+}
+
+func TestSendConcurrentWithBodySendsEachNumberedRequest(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		seen[r.URL.Path] = r.Method + " " + r.Header.Get("Content-Type") + " " + string(body)
+		mu.Unlock()
+		if r.URL.Path == "/items/fail-2" {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	const gatewayPort = 8080
+	definition := &components.Definition{
+		Name:      "platform-gateway",
+		Alias:     "platform-gateway",
+		Endpoints: []components.Endpoint{{Name: "http", Port: gatewayPort, Scheme: "http"}},
+	}
+	instance, err := components.NewInstance(definition, 0, 1, "127.0.0.1",
+		map[int]int{gatewayPort: server.Listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	base := &Base{
+		topo:   &frameworkruntime.Topology{Instances: instances},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, 0),
+	}
+	stale := &httpx.Response{StatusCode: http.StatusTeapot}
+
+	ctx := publishedContext(t, stale)
+	require.NoError(t, base.sendConcurrentWithBody(ctx, 3, "post", "/items/{i}",
+		&godog.DocString{Content: `{"order":{i}}`}))
+	require.Equal(t, map[string]string{
+		"/items/1": `POST application/json {"order":1}`,
+		"/items/2": `POST application/json {"order":2}`,
+		"/items/3": `POST application/json {"order":3}`,
+	}, seen)
+	_, err = httpx.Published(ctx)
+	require.ErrorContains(t, err, "no response has been published")
+
+	ctx = publishedContext(t, stale)
+	require.ErrorContains(t, base.sendConcurrentWithBody(ctx, 2, "POST", "/items/fail-{i}",
+		&godog.DocString{Content: `{}`}), "request 2 of 2 returned")
+	_, err = httpx.Published(ctx)
+	require.ErrorContains(t, err, "no response has been published")
+}
+
 func publishedContext(t *testing.T, resp *httpx.Response) context.Context {
 	t.Helper()
 	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
@@ -590,6 +827,36 @@ func TestStoreResponseHeaderRequiresTheHeader(t *testing.T) {
 	require.ErrorContains(t, base.storeResponseHeader(ctx, "ETag", ""), "empty key")
 }
 
+// A generated identity replaces a scenario header of the same name in any case, so the request
+// always carries the generated value; other scenario headers are kept.
+func TestSetRequestHeaderReplacesNamesDifferingOnlyInCase(t *testing.T) {
+	headers := withRequestHeaders(map[string]string{
+		"x-request-id": "from-scenario",
+		"X-REQUEST-ID": "also-from-scenario",
+		"Accept":       "application/json",
+	})
+	setRequestHeader(headers, "X-Request-Id", "request-1")
+	require.Equal(t, map[string]string{"X-Request-Id": "request-1", "Accept": "application/json"}, headers)
+}
+
+// A header passes only when it is sent once with the wanted value; a second value, before or after
+// it, fails, as does an absent header.
+func TestResponseHeaderOnlyValue(t *testing.T) {
+	base := &Base{}
+	withValues := func(values ...string) context.Context {
+		return publishedContext(t, &httpx.Response{StatusCode: 200, Headers: http.Header{"X-Set": values}})
+	}
+
+	require.NoError(t, base.responseHeaderOnlyValue(withValues("gateway-value"), "x-set", "gateway-value"))
+	require.ErrorContains(t, base.responseHeaderOnlyValue(withValues("gateway-value", "backend"), "X-Set", "gateway-value"),
+		"only the value")
+	require.ErrorContains(t, base.responseHeaderOnlyValue(withValues("backend", "gateway-value"), "X-Set", "gateway-value"),
+		"only the value")
+	require.ErrorContains(t, base.responseHeaderOnlyValue(withValues("backend"), "X-Set", "gateway-value"),
+		"only the value")
+	require.ErrorContains(t, base.responseHeaderOnlyValue(withValues(), "X-Set", "gateway-value"), "only the value")
+}
+
 func TestResponseHeaderNotEquals(t *testing.T) {
 	base := &Base{}
 	ctx := publishedContext(t, &httpx.Response{StatusCode: 200, Headers: map[string][]string{"Etag": {`"new"`}}})
@@ -600,6 +867,26 @@ func TestResponseHeaderNotEquals(t *testing.T) {
 	require.ErrorContains(t, base.responseHeaderNotEquals(ctx, "etag", "${CTX:same}"), "not to be")
 	require.NoError(t, base.responseHeaderNotEquals(ctx, "X-Absent", "anything"), "an absent header is not the value")
 	require.Error(t, base.responseHeaderNotEquals(ctx, "ETag", "${CTX:unknown}"))
+}
+
+func TestHeaderCondition(t *testing.T) {
+	response := &httpx.Response{StatusCode: 200, Headers: map[string][]string{"X-Aws-Access-Key-Id": {"ASIA1"}}}
+	absent := &httpx.Response{StatusCode: 403}
+
+	is := headerCondition("x-aws-access-key-id", "ASIA1", false)
+	require.True(t, is(response), "header names match case-insensitively")
+	require.False(t, is(absent))
+	require.False(t, is(nil))
+	require.False(t, headerCondition("X-Aws-Access-Key-Id", "ASIA2", false)(response))
+
+	isNot := headerCondition("X-Aws-Access-Key-Id", "ASIA1", true)
+	require.False(t, isNot(response))
+	require.True(t, headerCondition("X-Aws-Access-Key-Id", "ASIA2", true)(response))
+	require.False(t, isNot(absent), "an absent header keeps a negated wait polling")
+	require.False(t, isNot(nil), "no response satisfies either condition")
+
+	require.True(t, headerCondition("X-Absent", "", false)(response), "an absent header equals the empty value")
+	require.False(t, headerCondition("X-Absent", "", true)(response))
 }
 
 func TestExpectedErrorPathRejectsUnsafeSegments(t *testing.T) {
@@ -803,4 +1090,548 @@ func TestNormalizeErrorResponsePinsRateLimitHeaders(t *testing.T) {
 	without, err := normalizeErrorResponse(429, missing, nil, "")
 	require.NoError(t, err)
 	require.NotEqual(t, got, without, "a dropped Retry-After must change the expected error response")
+}
+
+func TestAlternatingValuesAndRequests(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	values, err := alternatingValues(ctx, headerTable(t, []string{"Basic good", "200"}, []string{"Basic bad", "401"}))
+	require.NoError(t, err)
+	require.Equal(t, []alternatingValue{{"Basic good", 200}, {"Basic bad", 401}}, values)
+
+	shared := map[string]string{"Authorization": "Basic admin", "X-Keep": "k"}
+	requests, wants := alternatingRequests(5, "GET", "http://gw/p", "host.local", shared, "Authorization", values)
+	require.Equal(t, []int{200, 401, 200, 401, 200}, wants)
+	for i, req := range requests {
+		require.Equal(t, values[i%2].value, req.Headers["Authorization"], "request %d", i+1)
+		require.Equal(t, "k", req.Headers["X-Keep"])
+		require.Equal(t, "host.local", req.Host)
+	}
+	require.Equal(t, "Basic admin", shared["Authorization"], "shared headers must not be modified")
+
+	_, err = alternatingValues(ctx, nil)
+	require.ErrorContains(t, err, "is required")
+	_, err = alternatingValues(ctx, headerTable(t, []string{"v"}))
+	require.ErrorContains(t, err, "exactly two cells")
+	for _, status := range []string{"ok", "99", "600"} {
+		_, err = alternatingValues(ctx, headerTable(t, []string{"v", status}))
+		require.ErrorContains(t, err, "invalid status", status)
+	}
+}
+
+func TestSendAllConcurrentlyExpectingChecksEachStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "good" {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer server.Close()
+	client := httpx.NewClient(httpx.Options{})
+	values := []alternatingValue{{"good", 200}, {"bad", 401}}
+	requests, wants := alternatingRequests(10, "GET", server.URL, "", nil, "Authorization", values)
+	require.NoError(t, sendAllConcurrentlyExpecting(context.Background(), client, requests, wants, 4))
+
+	// A value whose status does not match fails, naming the request.
+	wrong := []alternatingValue{{"good", 200}, {"bad", 200}}
+	requests, wants = alternatingRequests(4, "GET", server.URL, "", nil, "Authorization", wrong)
+	err := sendAllConcurrentlyExpecting(context.Background(), client, requests, wants, 4)
+	require.ErrorContains(t, err, "request 2 of 4")
+	require.ErrorContains(t, err, "want status 200")
+	require.NotContains(t, err.Error(), "request 1 of 4")
+
+	require.ErrorContains(t,
+		sendAllConcurrentlyExpecting(context.Background(), client, requests, []int{200}, 4), "expected statuses")
+}
+
+func TestConcurrentExpectationCheck(t *testing.T) {
+	ok := &httpx.Response{StatusCode: http.StatusOK, Body: []byte(`{"body":"item 7"}`)}
+	blocked := &httpx.Response{StatusCode: http.StatusUnprocessableEntity, Body: []byte(`{"reason":"blocked"}`)}
+
+	require.NoError(t, concurrentExpectation{}.check(ok))
+	require.ErrorContains(t, concurrentExpectation{}.check(blocked), "returned")
+	require.ErrorContains(t, concurrentExpectation{}.check(nil), "returned no response")
+	require.NoError(t, concurrentExpectation{status: 422, contains: "blocked"}.check(blocked))
+	require.ErrorContains(t, concurrentExpectation{status: 200}.check(blocked), "want status 200")
+	require.NoError(t, concurrentExpectation{status: 200, contains: "item 7"}.check(ok))
+	require.ErrorContains(t, concurrentExpectation{status: 200, contains: "item 8"}.check(ok), `without "item 8"`)
+}
+
+func TestCycledRequests(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, tcontext.Set(ctx, "word", "contraband"))
+
+	rows, err := cycledRequests(ctx, headerTable(t,
+		[]string{"body", "status", "contains"},
+		[]string{`{"q":"{i}"}`, "200", "{i}"},
+		[]string{` {"q":"${CTX:word} {i}"} `, "422", ""},
+	))
+	require.NoError(t, err)
+	require.Equal(t, []cycledRequest{
+		{body: `{"q":"{i}"}`, status: 200, contains: "{i}"},
+		{body: `{"q":"contraband {i}"}`, status: 422},
+	}, rows)
+
+	rows, err = cycledRequests(ctx, headerTable(t, []string{"status", "body"}, []string{"204", ""}))
+	require.NoError(t, err)
+	require.Equal(t, []cycledRequest{{status: 204}}, rows)
+
+	for name, tc := range map[string]struct {
+		table *godog.Table
+		want  string
+	}{
+		"nil table":       {nil, "header row and at least one request row"},
+		"header only":     {headerTable(t, []string{"body", "status"}), "header row and at least one request row"},
+		"unknown column":  {headerTable(t, []string{"body", "code"}, []string{"", "200"}), `unknown column "code"`},
+		"duplicate":       {headerTable(t, []string{"body", "body"}, []string{"", ""}), `duplicate column "body"`},
+		"no status":       {headerTable(t, []string{"body"}, []string{""}), "status column is required"},
+		"no body":         {headerTable(t, []string{"status"}, []string{"200"}), "body column is required"},
+		"short row":       {headerTable(t, []string{"body", "status"}, []string{"200"}), "row 1 must contain 2 cells"},
+		"bad status":      {headerTable(t, []string{"body", "status"}, []string{"", "ok"}), `invalid status "ok"`},
+		"status too low":  {headerTable(t, []string{"body", "status"}, []string{"", "99"}), `invalid status "99"`},
+		"status too high": {headerTable(t, []string{"body", "status"}, []string{"", "600"}), `invalid status "600"`},
+		"missing context": {headerTable(t, []string{"body", "status"}, []string{"${CTX:absent}", "200"}), "absent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := cycledRequests(ctx, tc.table)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestSendConcurrentCyclingChecksEachResponse(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		seen[r.URL.Path] = r.Method + " " + r.Header.Get("Content-Type") + " " + string(body)
+		mu.Unlock()
+		if strings.Contains(string(body), "blocked") {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+
+	const gatewayPort = 8080
+	definition := &components.Definition{
+		Name:      "platform-gateway",
+		Alias:     "platform-gateway",
+		Endpoints: []components.Endpoint{{Name: "http", Port: gatewayPort, Scheme: "http"}},
+	}
+	instance, err := components.NewInstance(definition, 0, 1, "127.0.0.1",
+		map[int]int{gatewayPort: server.Listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	base := &Base{
+		topo:   &frameworkruntime.Topology{Instances: instances},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, 0),
+	}
+	stale := &httpx.Response{StatusCode: http.StatusTeapot}
+
+	ctx := publishedContext(t, stale)
+	require.NoError(t, base.sendConcurrentCycling(ctx, 4, "post", "/items/{i}", headerTable(t,
+		[]string{"body", "status", "contains"},
+		[]string{`{"allowed":{i}}`, "200", `{"allowed":{i}}`},
+		[]string{`{"blocked":{i}}`, "422", `{"blocked":{i}}`},
+	)))
+	require.Equal(t, map[string]string{
+		"/items/1": `POST application/json {"allowed":1}`,
+		"/items/2": `POST application/json {"blocked":2}`,
+		"/items/3": `POST application/json {"allowed":3}`,
+		"/items/4": `POST application/json {"blocked":4}`,
+	}, seen)
+	_, err = httpx.Published(ctx)
+	require.ErrorContains(t, err, "no response has been published")
+
+	// Each response is checked against its own row: a wrong status and a body without its own
+	// number both fail, naming the request.
+	ctx = publishedContext(t, stale)
+	err = base.sendConcurrentCycling(ctx, 2, "POST", "/items/{i}", headerTable(t,
+		[]string{"body", "status", "contains"},
+		[]string{`{"blocked":{i}}`, "200", ""},
+		[]string{`{"allowed":{i}}`, "200", `{"allowed":1}`},
+	))
+	require.ErrorContains(t, err, "request 1 of 2 returned")
+	require.ErrorContains(t, err, `request 2 of 2 returned a body without "{\"allowed\":1}"`)
+	_, err = httpx.Published(ctx)
+	require.ErrorContains(t, err, "no response has been published")
+
+	for _, n := range []int{0, -1, maxConcurrentSendRequests + 1} {
+		require.ErrorContains(t, base.sendConcurrentCycling(ctx, n, "POST", "/items",
+			headerTable(t, []string{"body", "status"}, []string{"", "200"})), "must be between")
+	}
+	require.ErrorContains(t, base.sendConcurrentCycling(ctx, 1, "POST", "/items", nil), "header row")
+	require.ErrorContains(t, base.sendConcurrentCycling(ctx, 1, "POST", "/items/${CTX:absent}",
+		headerTable(t, []string{"body", "status"}, []string{"", "200"})), "absent")
+	require.ErrorContains(t, sendEachConcurrentlyChecking(context.Background(), httpx.NewClient(httpx.Options{}),
+		1, func(int) httpx.Request { return httpx.Request{} }, []concurrentExpectation{{}, {}}, 1),
+		"2 expectations for 1 requests")
+}
+
+func TestSendConcurrentAlternatingRejectsInvalidInput(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	table := headerTable(t, []string{"v", "200"})
+	for _, n := range []int{0, maxConcurrentSendRequests + 1} {
+		require.ErrorContains(t, (&Base{}).sendConcurrentAlternating(ctx, n, "GET", "/p", "Authorization", table),
+			"must be between")
+	}
+	require.ErrorContains(t, (&Base{}).sendConcurrentAlternating(ctx, 2, "GET", "/p", " ", table),
+		"header name is required")
+}
+
+func TestSendOverHTTP2ReturnsTheHTTP2Response(t *testing.T) {
+	var protocols http.Protocols
+	protocols.SetUnencryptedHTTP2(true)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Seen-Key", r.Header.Get("API-Key"))
+		w.Header().Set("X-Seen-Authority", r.Host)
+		w.Header().Set("X-Seen-Proto", r.Proto)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"ok":false}`))
+	}))
+	server.Config.Protocols = &protocols
+	server.Start()
+	t.Cleanup(server.Close)
+
+	resp, err := sendOverHTTP2(context.Background(), "GET", server.URL+"/probe", "spoofed.example",
+		map[string]string{"API-Key": "k1"})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	require.Equal(t, "k1", resp.Headers.Get("X-Seen-Key"))
+	require.Equal(t, "spoofed.example", resp.Headers.Get("X-Seen-Authority"))
+	require.Equal(t, "HTTP/2.0", resp.Headers.Get("X-Seen-Proto"))
+	require.Equal(t, `{"ok":false}`, string(resp.Body))
+	require.Equal(t, "GET", resp.Method)
+}
+
+func TestSendOverHTTP2FailsAgainstAServerThatDoesNotSpeakHTTP2(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+
+	// The h2c client cannot talk to an HTTP/1-only server, so the request itself fails.
+	_, err := sendOverHTTP2(context.Background(), "GET", server.URL+"/probe", "", nil)
+	require.ErrorContains(t, err, "over HTTP/2")
+}
+
+func TestRequireHTTP2RejectsAnHTTP1Response(t *testing.T) {
+	require.NoError(t, requireHTTP2(&http.Response{ProtoMajor: 2, Proto: "HTTP/2.0"}, "GET", "http://gw/p"))
+	err := requireHTTP2(&http.Response{ProtoMajor: 1, Proto: "HTTP/1.1"}, "GET", "http://gw/p")
+	require.ErrorContains(t, err, `expected an HTTP/2 response from GET http://gw/p, got protocol "HTTP/1.1"`)
+}
+
+func TestReadLimitedBodyRejectsAnOversizedBody(t *testing.T) {
+	body, err := readLimitedBody(strings.NewReader("small"))
+	require.NoError(t, err)
+	require.Equal(t, "small", string(body))
+
+	_, err = readLimitedBody(strings.NewReader(strings.Repeat("x", maxHTTP2ResponseBodyBytes+1)))
+	require.ErrorContains(t, err, "byte limit")
+}
+
+// fakeIdentifiedBase stands in for the shared base: it resolves paths against a test server and
+// returns fixed scenario headers and host.
+type fakeIdentifiedBase struct {
+	url     string
+	headers map[string]string
+	host    string
+}
+
+func (f fakeIdentifiedBase) GatewayURL(path string) (string, error) { return f.url + path, nil }
+
+func (f fakeIdentifiedBase) ScenarioHeaders(context.Context) map[string]string { return f.headers }
+
+func (f fakeIdentifiedBase) RequestHost(context.Context) string { return f.host }
+
+func identifiedContext() context.Context {
+	return tcontext.WithLocal(context.Background(), tcontext.NewLocal("test-runner"))
+}
+
+func identifiedSteps(base fakeIdentifiedBase) *concurrentIdentifiedSteps {
+	return newConcurrentIdentifiedSteps(base, httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}))
+}
+
+// echoingGateway returns the request headers as {"headers":{...}} after letting modify change
+// them, standing in for the gateway in front of the echo backend.
+func echoingGateway(t *testing.T, modify func(request, response http.Header)) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers := r.Header.Clone()
+		if modify != nil {
+			modify(headers, w.Header())
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"headers": headers})
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestConcurrentIdentifiedPassesWhenTheHeaderIsRemoved(t *testing.T) {
+	var withExtra, withHost atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Internal-Token") != "" {
+			withExtra.Add(1)
+		}
+		if r.Host == "api.example" && r.Header.Get("X-Scenario") == "kept" {
+			withHost.Add(1)
+		}
+		headers := r.Header.Clone()
+		headers.Del("X-Internal-Token")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"headers": headers})
+	}))
+	t.Cleanup(server.Close)
+
+	ctx := identifiedContext()
+	require.NoError(t, tcontext.Set(ctx, "apiPath", "/api/v1/get"))
+	steps := identifiedSteps(fakeIdentifiedBase{
+		url: server.URL, headers: map[string]string{"X-Scenario": "kept"}, host: "api.example",
+	})
+
+	require.NoError(t, steps.sendConcurrentIdentified(ctx, 10, "get", "${CTX:apiPath}", "X-Request-Id", "X-Internal-Token"))
+	require.Equal(t, int32(5), withExtra.Load(), "every other request carries the extra header")
+	require.Equal(t, int32(10), withHost.Load(), "every request carries the scenario's headers and host")
+	require.NoError(t, everyRequestEchoedOwnIdentityWithout(ctx, "X-Request-Id", "X-Internal-Token"))
+	require.NoError(t, noConcurrentResponseCarriesHeader(ctx, "X-Removed-Response"))
+}
+
+func TestConcurrentIdentifiedFailsWhenTheHeaderReachesTheBackend(t *testing.T) {
+	server := echoingGateway(t, nil)
+	ctx := identifiedContext()
+
+	require.NoError(t, identifiedSteps(fakeIdentifiedBase{url: server.URL}).sendConcurrentIdentified(
+		ctx, 4, "GET", "/get", "X-Request-Id", "X-Internal-Token"))
+	err := everyRequestEchoedOwnIdentityWithout(ctx, "X-Request-Id", "X-Internal-Token")
+	require.ErrorContains(t, err, "2 of 4 concurrent requests failed the check")
+	require.ErrorContains(t, err, "the backend received X-Internal-Token")
+}
+
+func TestConcurrentIdentifiedFailsWhenAnIdentityLeaks(t *testing.T) {
+	// The fake gateway removes X-Internal-Token correctly but gives every request the first
+	// request's X-Request-Id, as a leak between requests would.
+	server := echoingGateway(t, func(request, _ http.Header) {
+		request.Del("X-Internal-Token")
+		request.Set("X-Request-Id", "request-1")
+	})
+	ctx := identifiedContext()
+
+	require.NoError(t, identifiedSteps(fakeIdentifiedBase{url: server.URL}).sendConcurrentIdentified(
+		ctx, 3, "GET", "/get", "X-Request-Id", "X-Internal-Token"))
+	err := everyRequestEchoedOwnIdentityWithout(ctx, "X-Request-Id", "X-Internal-Token")
+	require.ErrorContains(t, err, "2 of 3 concurrent requests failed the check")
+	require.ErrorContains(t, err, "request-2: the backend received X-Request-Id [request-1]")
+}
+
+func TestConcurrentIdentifiedFailsWhenTheIdentityHeaderIsMissing(t *testing.T) {
+	server := echoingGateway(t, func(request, _ http.Header) { request.Del("X-Internal-Token") })
+	ctx := identifiedContext()
+
+	require.NoError(t, identifiedSteps(fakeIdentifiedBase{url: server.URL}).sendConcurrentIdentified(
+		ctx, 2, "GET", "/get", "X-Request-Id", "X-Internal-Token"))
+	err := everyRequestEchoedOwnIdentityWithout(ctx, "X-Correlation-Id", "X-Internal-Token")
+	require.ErrorContains(t, err, "the backend received no X-Correlation-Id header")
+}
+
+func TestConcurrentIdentifiedPassesWhenTheHeaderIsSetToTheConfiguredValue(t *testing.T) {
+	// The fake gateway overwrites the client's X-Tenant with the configured value and adds the
+	// configured response header, as set-headers does.
+	server := echoingGateway(t, func(request, response http.Header) {
+		request.Set("X-Tenant", "configured")
+		response.Set("X-Gateway-Response", "configured")
+	})
+	ctx := identifiedContext()
+
+	require.NoError(t, identifiedSteps(fakeIdentifiedBase{url: server.URL}).sendConcurrentIdentified(
+		ctx, 6, "GET", "/get", "X-Request-Id", "X-Tenant"))
+	require.NoError(t, everyRequestEchoedOwnIdentityWith(ctx, "X-Request-Id", "X-Tenant", "configured"))
+	require.NoError(t, everyConcurrentResponseCarriesHeader(ctx, "X-Gateway-Response", "configured"))
+}
+
+func TestConcurrentIdentifiedFailsWhenTheClientValueSurvives(t *testing.T) {
+	server := echoingGateway(t, nil)
+	ctx := identifiedContext()
+
+	require.NoError(t, identifiedSteps(fakeIdentifiedBase{url: server.URL}).sendConcurrentIdentified(
+		ctx, 4, "GET", "/get", "X-Request-Id", "X-Tenant"))
+	err := everyRequestEchoedOwnIdentityWith(ctx, "X-Request-Id", "X-Tenant", "configured")
+	require.ErrorContains(t, err, "4 of 4 concurrent requests failed the check")
+	require.ErrorContains(t, err, `request-1: the backend received X-Tenant [secret-1], want "configured"`)
+	require.ErrorContains(t, err, "request-2: the backend received no X-Tenant header")
+}
+
+func TestConcurrentResponseHeaderAssertionsReportTheHeader(t *testing.T) {
+	server := echoingGateway(t, func(_, response http.Header) { response.Set("X-Removed-Response", "removed") })
+	ctx := identifiedContext()
+
+	require.NoError(t, identifiedSteps(fakeIdentifiedBase{url: server.URL}).sendConcurrentIdentified(
+		ctx, 2, "GET", "/get", "X-Request-Id", "X-Internal-Token"))
+	err := noConcurrentResponseCarriesHeader(ctx, "X-Removed-Response")
+	require.ErrorContains(t, err, "2 of 2 concurrent requests failed the check")
+	require.ErrorContains(t, err, `response header X-Removed-Response is ["removed"]`)
+
+	err = everyConcurrentResponseCarriesHeader(ctx, "X-Removed-Response", "configured")
+	require.ErrorContains(t, err, `response header X-Removed-Response is ["removed"], want "configured"`)
+}
+
+func TestSendConcurrentIdentifiedRejectsInvalidInput(t *testing.T) {
+	steps := identifiedSteps(fakeIdentifiedBase{url: "http://127.0.0.1:1"})
+	ctx := identifiedContext()
+
+	require.ErrorContains(t, steps.sendConcurrentIdentified(ctx, 0, "GET", "/get", "X-Request-Id", "X-Internal-Token"),
+		"between 1 and 1000")
+	require.ErrorContains(t, steps.sendConcurrentIdentified(ctx, 1001, "GET", "/get", "X-Request-Id", "X-Internal-Token"),
+		"between 1 and 1000")
+	require.ErrorContains(t, steps.sendConcurrentIdentified(ctx, 2, "GET", "/get", " ", "X-Internal-Token"),
+		"need a name")
+	require.ErrorContains(t, steps.sendConcurrentIdentified(ctx, 2, "GET", "/get", "X-Request-Id", "x-request-id"),
+		"must differ")
+}
+
+func TestSendConcurrentIdentifiedStopsWhenTheScenarioIsCancelled(t *testing.T) {
+	server := echoingGateway(t, nil)
+	ctx, cancel := context.WithCancel(identifiedContext())
+	cancel()
+
+	err := identifiedSteps(fakeIdentifiedBase{url: server.URL}).sendConcurrentIdentified(
+		ctx, 2*maxConcurrentSendInFlight, "GET", "/get", "X-Request-Id", "X-Internal-Token")
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestConcurrentAssertionsRequireAConcurrentSend(t *testing.T) {
+	ctx := identifiedContext()
+	require.ErrorContains(t, everyRequestEchoedOwnIdentityWithout(ctx, "X-Request-Id", "X-Internal-Token"),
+		"no concurrent requests have been sent")
+	require.ErrorContains(t, everyRequestEchoedOwnIdentityWith(ctx, "X-Request-Id", "X-Tenant", "configured"),
+		"no concurrent requests have been sent")
+	require.ErrorContains(t, noConcurrentResponseCarriesHeader(ctx, "X-Removed-Response"),
+		"no concurrent requests have been sent")
+	require.ErrorContains(t, everyConcurrentResponseCarriesHeader(ctx, "X-Gateway-Response", "configured"),
+		"no concurrent requests have been sent")
+}
+
+func TestCheckEchoedIdentity(t *testing.T) {
+	noCheck := func(map[string]any) string { return "" }
+	ok := identifiedResult{identity: "request-1", response: &httpx.Response{
+		StatusCode: 200, Body: []byte(`{"headers":{"X-Request-Id":["request-1"]}}`),
+	}}
+	require.Empty(t, checkEchoedIdentity(ok, "x-request-id", noCheck))
+
+	failed := identifiedResult{identity: "request-2", err: errors.New("connection reset")}
+	require.Contains(t, checkEchoedIdentity(failed, "X-Request-Id", noCheck), "request failed")
+
+	require.Contains(t, checkEchoedIdentity(identifiedResult{identity: "request-3"}, "X-Request-Id", noCheck),
+		"no response")
+
+	rejected := identifiedResult{identity: "request-4", response: &httpx.Response{StatusCode: 503}}
+	require.Contains(t, checkEchoedIdentity(rejected, "X-Request-Id", noCheck), "status 503")
+
+	notEcho := identifiedResult{identity: "request-5", response: &httpx.Response{StatusCode: 200, Body: []byte("plain")}}
+	require.Contains(t, checkEchoedIdentity(notEcho, "X-Request-Id", noCheck), "parsing the echoed response")
+
+	duplicated := identifiedResult{identity: "request-7", response: &httpx.Response{
+		StatusCode: 200, Body: []byte(`{"headers":{"X-Request-Id":["request-7","request-8"]}}`),
+	}}
+	require.Contains(t, checkEchoedIdentity(duplicated, "X-Request-Id", noCheck), "[request-7 request-8]")
+
+	rejectedByCheck := checkEchoedIdentity(ok, "X-Request-Id", func(map[string]any) string { return "custom reason" })
+	require.Equal(t, "request-1: custom reason", rejectedByCheck)
+}
+
+func TestEchoedStrings(t *testing.T) {
+	values, ok := echoedStrings("one")
+	require.True(t, ok)
+	require.Equal(t, []string{"one"}, values)
+
+	values, ok = echoedStrings([]any{"a", 2})
+	require.True(t, ok)
+	require.Equal(t, []string{"a", "2"}, values)
+
+	_, ok = echoedStrings(map[string]any{})
+	require.False(t, ok)
+}
+
+func TestBase64BodyDecodesTheBytesAndDefaultsTheContentType(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	headers := map[string]string{}
+	payload, err := base64Body(ctx, "AAH//kGA", headers)
+	require.NoError(t, err)
+	require.Equal(t, []byte{0x00, 0x01, 0xff, 0xfe, 'A', 0x80}, payload)
+	require.Equal(t, "application/octet-stream", headers["Content-Type"])
+
+	set := map[string]string{"Content-Type": "image/png"}
+	_, err = base64Body(ctx, "AAE=", set)
+	require.NoError(t, err)
+	require.Equal(t, "image/png", set["Content-Type"], "a Content-Type the scenario set must be kept")
+
+	lower := map[string]string{"content-type": "image/png"}
+	_, err = base64Body(ctx, "AAE=", lower)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"Content-Type": "image/png"}, lower,
+		"a content-type the scenario set in another case must be kept, as one entry")
+
+	empty := map[string]string{"content-type": ""}
+	_, err = base64Body(ctx, "AAE=", empty)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"Content-Type": "application/octet-stream"}, empty,
+		"an empty content-type gets the default, as one entry")
+
+	aliases := map[string]string{"Content-Type": "", "content-type": "image/png", "X-Other": "kept"}
+	_, err = base64Body(ctx, "AAE=", aliases)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"Content-Type": "image/png", "X-Other": "kept"}, aliases,
+		"the non-empty value wins over an empty alias, whatever the map order")
+
+	conflict := map[string]string{"Content-Type": "image/png", "content-type": "text/plain"}
+	_, err = base64Body(ctx, "AAE=", conflict)
+	require.ErrorContains(t, err, "two Content-Type values")
+
+	_, err = base64Body(ctx, "not base64!", map[string]string{})
+	require.ErrorContains(t, err, "is not standard base64")
+}
+
+func TestSendRequestWithBase64BodySendsTheExactBytes(t *testing.T) {
+	type received struct {
+		method, contentType string
+		body                []byte
+	}
+	got := make(chan received, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		select {
+		case got <- received{method: r.Method, contentType: r.Header.Get("Content-Type"), body: body}:
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(server.Close)
+
+	const gatewayPort = 8080
+	definition := &components.Definition{
+		Name:      "platform-gateway",
+		Alias:     "platform-gateway",
+		Endpoints: []components.Endpoint{{Name: "http", Port: gatewayPort, Scheme: "http"}},
+	}
+	instance, err := components.NewInstance(definition, 0, 1, "127.0.0.1",
+		map[int]int{gatewayPort: server.Listener.Addr().(*net.TCPAddr).Port})
+	require.NoError(t, err)
+	instances := components.NewSet()
+	require.NoError(t, instances.Add(instance))
+	base := &Base{
+		topo:   &frameworkruntime.Topology{Instances: instances},
+		funnel: httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second}), 0, 0),
+	}
+
+	ctx := publishedContext(t, &httpx.Response{StatusCode: http.StatusTeapot})
+	require.NoError(t, base.sendRequestWithBase64Body(ctx, "post", "/api/v1/orders", "AAH//kGA"))
+	r := <-got
+	require.Equal(t, http.MethodPost, r.method)
+	require.Equal(t, "application/octet-stream", r.contentType)
+	require.Equal(t, []byte{0x00, 0x01, 0xff, 0xfe, 'A', 0x80}, r.body)
+	resp, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, "the step must publish its own response")
 }

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -76,6 +76,24 @@ func TestGenerateAPIVersionAndStore(t *testing.T) {
 	value, err := StoredValue(ctx, "apiVersion")
 	require.NoError(t, err)
 	require.Regexp(t, `^v1\.0\.[1-9][0-9]{0,5}$`, value)
+}
+
+func TestGenerateUUIDAndStore(t *testing.T) {
+	ctx := commonContext()
+	require.NoError(t, GenerateUUIDAndStore(ctx, "first"))
+	require.NoError(t, GenerateUUIDAndStore(ctx, "second"))
+
+	first, err := StoredValue(ctx, "first")
+	require.NoError(t, err)
+	second, err := StoredValue(ctx, "second")
+	require.NoError(t, err)
+	uuidV4 := `^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`
+	require.Regexp(t, uuidV4, first)
+	require.Regexp(t, uuidV4, second)
+	require.NotEqual(t, first, second)
+
+	require.ErrorContains(t, GenerateUUIDAndStore(context.Background(), "id"), "runner context")
+	require.ErrorContains(t, GenerateUUIDAndStore(ctx, " "), "empty key")
 }
 
 func TestGenerateAndStoreRejectsInvalidContext(t *testing.T) {
@@ -510,4 +528,37 @@ func TestResourceTemplatePathFallsBackToTheSharedTemplate(t *testing.T) {
 		require.NoError(t, err, name)
 		require.Equal(t, filepath.Join(root, filepath.FromSlash(name)), path, "only a shared template falls back")
 	}
+}
+
+func TestRepeated(t *testing.T) {
+	value, err := Repeated(2, "AB")
+	require.NoError(t, err)
+	require.Len(t, value, 2048)
+	require.True(t, strings.HasPrefix(value, "ABAB"))
+
+	value, err = Repeated(1, "xyz")
+	require.NoError(t, err)
+	require.Len(t, value, 1024, "the value is cut to exactly the size asked for")
+
+	for _, kib := range []int{0, -1, MaxRepeatedKiB + 1} {
+		_, err := Repeated(kib, "A")
+		require.ErrorContains(t, err, "must be between")
+	}
+	_, err = Repeated(1, "")
+	require.ErrorContains(t, err, "must not be empty")
+}
+
+func TestGenerateRepeatedAndStore(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, GenerateRepeatedAndStore(ctx, 1, "A", "big"))
+	value, err := StoredValue(ctx, "big")
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("A", 1024), value)
+
+	expanded, err := Expand(ctx, "Basic ${CTX:big}")
+	require.NoError(t, err)
+	require.Len(t, expanded, len("Basic ")+1024)
+
+	require.Error(t, GenerateRepeatedAndStore(ctx, 0, "A", "bad"))
+	require.Error(t, GenerateRepeatedAndStore(context.Background(), 1, "A", "nolocal"))
 }
