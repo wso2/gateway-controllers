@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@
 package platformgateway
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -267,6 +268,10 @@ const (
 	// What this scenario expects the config dump to show: handle -> should-be-present.
 	// A deploy sets true, a delete sets false. Both are waits — see awaitDumpConsistent.
 	keyDumpExpectations = "dumpExpectations"
+	// The analytics events of each request path this scenario has set aside, oldest first, as the
+	// collector serves them: path key -> compact JSON documents. The path-scoped analytics reads
+	// skip them.
+	keyAnalyticsSetAside = "analyticsSetAside"
 )
 
 // headerRateLimitRemaining is how every rate-limit policy reports what is left of a quota.
@@ -1275,7 +1280,9 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 	g.registerMTLSRelaySteps(sc)
 	g.registerMTLSObservabilitySteps(sc)
 	g.registerA2AClientSteps(sc)
+	g.registerMCPClientSteps(sc)
 	g.registerAgentSteps(sc)
+	g.registerOIDCTokenSteps(sc)
 	// Request state is runner-scoped, so clear it before each scenario.
 	sc.Before(func(ctx context.Context, _ *godog.Scenario) (context.Context, error) {
 		if err := tcontext.Set(ctx, keyGatewaySpecVersion, gatewaySpecVersionForVersion(gatewayVersion(g.topo))); err != nil {
@@ -1292,6 +1299,8 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		if err := g.resetRequest(ctx); err != nil {
 			return ctx, err
 		}
+		// Events set aside belong to one scenario.
+		tcontext.Remove(ctx, keyAnalyticsSetAside)
 		// Dump expectations belong to one scenario. Keeping them in the runner-local
 		// context would make a later scenario wait for resources created by an earlier one.
 		return ctx, tcontext.Set(ctx, keyDumpExpectations, map[string]bool{})
@@ -1323,8 +1332,9 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 	sc.Step(`^I register the "([^"]*)" "([^"]*)" for cleanup$`, g.registerAdminResourceForCleanup)
 	sc.Step(`^the "([^"]*)" service logs should contain "([^"]*)"$`, g.serviceLogsContain)
 	sc.Step(`^the "([^"]*)" service logs should not contain "([^"]*)"$`, g.serviceLogsNotContain)
-	sc.Step(`^the "([^"]*)" service log event containing "([^"]*)" should not contain "([^"]*)"$`,
-		g.serviceLogEventExcludes)
+	sc.Step(`^the "([^"]*)" service logs should have exactly (\d+) lines? containing:$`, g.serviceLogLinesCount)
+	sc.Step(`^the "([^"]*)" service log event containing "([^"]*)" should( not)? contain "([^"]*)"$`,
+		g.serviceLogEvent)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until lazy resource "([^"]*)" has display name "([^"]*)"$`,
 		g.serviceRequestUntilLazyDisplayName)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until provider template mapping "([^"]*)" maps to template "([^"]*)"$`,
@@ -1339,6 +1349,12 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.analyticsPerRequestHeaders)
 	sc.Step(`^I reset the analytics collector$`, g.resetAnalyticsCollector)
 	sc.Step(`^I wait for the analytics collector to settle$`, g.waitForAnalyticsToSettle)
+	sc.Step(`^I wait for the analytics events for path "([^"]*)" to settle and set them aside$`,
+		g.setAsideAnalyticsEvents)
+	sc.Step(`^I wait for an analytics event for path "([^"]*)" with response status (\d+) and set aside the path's events$`,
+		g.setAsideAnalyticsEventsAfterStatus)
+	sc.Step(`^the analytics events for path "([^"]*)" should (contain|not contain) "([^"]*)"$`,
+		g.analyticsEventsText)
 	sc.Step(`^the analytics collector should have received at least (\d+) events?$`, g.analyticsEventCountAtLeast)
 	sc.Step(`^the analytics collector should have received (\d+) events?$`, g.analyticsEventCountExactly)
 	sc.Step(`^the latest analytics event for path "([^"]*)" should have request method "([^"]*)"$`,
@@ -1347,6 +1363,8 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.analyticsResponseStatus)
 	sc.Step(`^the latest analytics event for path "([^"]*)" should have metadata field "([^"]*)" with value "([^"]*)"$`,
 		g.analyticsMetadataField)
+	sc.Step(`^the latest analytics event for path "([^"]*)" should have numeric metadata field "([^"]*)" (equal to|at least) "([^"]*)"$`,
+		g.analyticsNumericMetadataField)
 	sc.Step(`^the response should be an oob-template list$`, g.oobTemplateList)
 	sc.Step(`^the lazy resources should contain template "([^"]*)" of type "([^"]*)"$`, g.lazyTemplatePresent)
 	sc.Step(`^the lazy resources should not contain template "([^"]*)"$`, g.lazyTemplateAbsent)
@@ -1806,12 +1824,21 @@ var serviceEndpoints = map[string]struct {
 	"analytics":                    {component: "testbench", endpoint: "analytics", partitioned: true},
 	"capture":                      {component: "testbench", endpoint: "capture", partitioned: true},
 	"oauth2":                       {component: "testbench", endpoint: "oauth2", partitioned: true},
+	// fault-injection answers the faults a scenario scripts, then forwards to another testbench
+	// service; its scripts are block-partitioned and named by the scenario.
+	"fault-injection": {component: "testbench", endpoint: "fault-injection", partitioned: true},
 	// The TypeSafe Jev API. Not block-partitioned here: a scenario addresses its own partition
 	// as the first path segment, so request counts are scoped to the scenario.
 	"jev":     {component: "testbench", endpoint: "jev"},
 	"jev-tls": {component: "testbench", endpoint: "jev-tls"},
 	// The scripted MCP server, addressed like jev: a scenario names its own partition.
 	"mcp-scripted": {component: "testbench", endpoint: "mcp-scripted"},
+	// The stateless MCP server (port 3009), addressed directly so a scenario can compare what
+	// the gateway serves with what the server itself serves.
+	"mcp": {component: "testbench", endpoint: "mcp"},
+	// The Microsoft Entra ID mock, addressed like jev: the tenant a scenario names is its
+	// partition, so token request counts are scoped to the scenario.
+	"entra": {component: "testbench", endpoint: "entra"},
 	// Metrics live on a DIFFERENT compose service from the one tests normally address —
 	// controller metrics on the controller, policy-engine metrics on the runtime — which the
 	// component contract resolves via Endpoint.Service. No base path: a scrape is not an API.
@@ -2163,81 +2190,221 @@ func (g *Gateway) serviceRequestUntilBodyNotContains(
 	return err
 }
 
-// serviceLogsContain waits until a service log contains the supplied marker.
-func (g *Gateway) serviceLogsContain(ctx context.Context, service, marker string) error {
-	return g.assertServiceLogs(ctx, service, marker, true)
-}
-
-// serviceLogsNotContain waits until a service log no longer contains the supplied marker.
-func (g *Gateway) serviceLogsNotContain(ctx context.Context, service, marker string) error {
-	stack, _, err := g.topo.ServiceControl(service)
+// serviceLogsContain waits until the service log contains text, and fails if it never does.
+func (g *Gateway) serviceLogsContain(ctx context.Context, service, text string) error {
+	text, err := expandLogText(ctx, text)
 	if err != nil {
 		return err
-	}
-	logs := stack.Logs(ctx)
-	if strings.Contains(logs, marker) {
-		return fmt.Errorf("service %q logs unexpectedly contain %q", service, marker)
-	}
-	return nil
-}
-
-// serviceLogEventExcludes waits for the event identified by marker and checks the
-// exclusion against that event rather than the complete historical log.
-func (g *Gateway) serviceLogEventExcludes(ctx context.Context, service, marker, excluded string) error {
-	if strings.TrimSpace(marker) == "" || strings.TrimSpace(excluded) == "" {
-		return fmt.Errorf("service log event marker and excluded text must not be empty")
-	}
-	stack, _, err := g.topo.ServiceControl(service)
-	if err != nil {
-		return err
-	}
-	last := ""
-	_, err = retry.Until(ctx, retry.Options{Interval: 200 * time.Millisecond}, func(ctx context.Context) (string, error) {
-		last = stack.Logs(ctx)
-		return last, nil
-	}, func(logs string) bool {
-		for _, line := range strings.Split(logs, "\n") {
-			if strings.Contains(line, marker) {
-				return !strings.Contains(line, excluded)
-			}
-		}
-		return false
-	})
-	if err != nil {
-		return fmt.Errorf("waiting for log event containing %q without %q: %w; last logs: %s",
-			marker, excluded, err, truncateLog(last))
-	}
-	return nil
-}
-
-func (g *Gateway) assertServiceLogs(ctx context.Context, service, marker string, wantPresent bool) error {
-	if strings.TrimSpace(marker) == "" {
-		return fmt.Errorf("service log marker must not be empty")
 	}
 	stack, resolved, err := g.topo.ServiceControl(service)
 	if err != nil {
 		return err
 	}
-	last := ""
-	_, err = retry.Until(ctx, retry.Options{Interval: 200 * time.Millisecond}, func(ctx context.Context) (string, error) {
-		last = stack.Logs(ctx)
-		return last, nil
-	}, func(logs string) bool {
-		present := strings.Contains(logs, marker)
-		if wantPresent {
-			return present
-		}
-		return !present
-	})
+	return awaitLogs(ctx, stack.Logs, func(logs string) bool { return strings.Contains(logs, text) },
+		fmt.Sprintf("%s logs for service %q to contain %q", resolved, service, text))
+}
+
+// serviceLogsNotContain checks the service log as it stands. A log only grows, so absence is
+// checked once rather than waited for.
+func (g *Gateway) serviceLogsNotContain(ctx context.Context, service, text string) error {
+	text, err := expandLogText(ctx, text)
 	if err != nil {
-		state := "present"
-		if !wantPresent {
-			state = "absent"
+		return err
+	}
+	stack, _, err := g.topo.ServiceControl(service)
+	if err != nil {
+		return err
+	}
+	return checkLogsNotContain(stack.Logs(ctx), service, text)
+}
+
+// unreadLogNotes are the notes the framework's stack Logs writes in place of a log it could not
+// read. A log holding one was not read in full, so it cannot show that a text is absent.
+var unreadLogNotes = []string{
+	"(no stack to read logs from)",
+	"(could not locate service: ",
+	"(could not read logs: ",
+	"(log read failed: ",
+}
+
+// checkLogsNotContain fails when logs contain text, or when logs hold a note that a log could not
+// be read: such a log would pass for any text.
+func checkLogsNotContain(logs, service, text string) error {
+	for _, line := range strings.Split(logs, "\n") {
+		for _, note := range unreadLogNotes {
+			if strings.HasPrefix(line, note) {
+				return fmt.Errorf("cannot check that service %q logs do not contain %q: %s", service, text, line)
+			}
 		}
-		return fmt.Errorf("waiting for %s logs for service %q to become %s: %w; last logs: %s",
-			resolved, service, state, err, truncateLog(last))
+	}
+	if strings.Contains(logs, text) {
+		return fmt.Errorf("service %q logs unexpectedly contain %q", service, text)
 	}
 	return nil
+}
+
+// serviceLogEvent waits for a log line containing marker. "should contain" passes once any such
+// line also contains text; "should not contain" checks the first such line, the event the marker
+// identifies, so a line another logger writes later with the same marker does not count.
+func (g *Gateway) serviceLogEvent(ctx context.Context, service, marker, negation, text string) error {
+	marker, err := expandLogText(ctx, marker)
+	if err != nil {
+		return err
+	}
+	text, err = expandLogText(ctx, text)
+	if err != nil {
+		return err
+	}
+	stack, resolved, err := g.topo.ServiceControl(service)
+	if err != nil {
+		return err
+	}
+	return awaitLogEvent(ctx, stack.Logs, marker, text, negation == "",
+		fmt.Sprintf("%s logs for service %q", resolved, service))
+}
+
+// awaitLogEvent waits for a line of read's log containing marker. With want, it waits until one
+// such line also contains text; without, it fails if the first such line contains text.
+func awaitLogEvent(
+	ctx context.Context, read func(context.Context) string, marker, text string, want bool, where string,
+) error {
+	var events []string
+	accept := func(logs string) bool {
+		events = linesContainingAll(logs, []string{marker})
+		if !want {
+			return len(events) > 0
+		}
+		return slices.ContainsFunc(events, func(line string) bool { return strings.Contains(line, text) })
+	}
+	what := fmt.Sprintf("%s to hold an event containing %q", where, marker)
+	if want {
+		what = fmt.Sprintf("%s to hold an event containing %q and %q", where, marker, text)
+	}
+	if err := awaitLogs(ctx, read, accept, what); err != nil {
+		return err
+	}
+	if !want && strings.Contains(events[0], text) {
+		return fmt.Errorf("%s: the event containing %q also contains %q: %s",
+			where, marker, text, truncateLog(events[0]))
+	}
+	return nil
+}
+
+// awaitLogs polls read until accept holds. It fails when accept never held, which a bare
+// retry.Until does not report; the failure shows the end of the last log read.
+func awaitLogs(ctx context.Context, read func(context.Context) string, accept func(string) bool, what string) error {
+	return retry.Await(ctx, retry.Options{Interval: 200 * time.Millisecond, Fast: true},
+		func(ctx context.Context) (logSnapshot, error) { return logSnapshot(read(ctx)), nil },
+		func(logs logSnapshot) bool { return accept(string(logs)) },
+		"waiting for "+what)
+}
+
+// logSnapshot is one read of a service log. Describe keeps a failure message to the log's end,
+// where a missing line would have been written.
+type logSnapshot string
+
+// Describe returns the end of the log.
+func (l logSnapshot) Describe() string { return truncateLog(string(l)) }
+
+// expandLogText resolves ${CTX:...} and ${UNIQUE:...} placeholders in a log step's text, which
+// must not be blank once resolved.
+func expandLogText(ctx context.Context, text string) (string, error) {
+	resolved, err := stepscommon.Expand(ctx, text)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(resolved) == "" {
+		return "", fmt.Errorf("service log text %q must not be blank", text)
+	}
+	return resolved, nil
+}
+
+// logCountSettle is how long serviceLogLinesCount keeps reading after the count is reached, so a
+// duplicate logged a moment after the first line is still counted.
+const logCountSettle = 300 * time.Millisecond
+
+// serviceLogLinesCount asserts how many log lines of a service contain every fragment in the
+// table, one fragment per row. It waits until at least that many lines exist, reads the log again
+// after logCountSettle, then requires exactly that many, so a line logged once per key can be told
+// apart from one logged on every request. The log is shared by every scenario on the gateway, so
+// the fragments should include a value only this scenario produces. The count must be at least one:
+// a log that could not be read is returned as a note that matches no fragment, so a zero count
+// would pass without the log being read.
+func (g *Gateway) serviceLogLinesCount(ctx context.Context, service string, want int, table *godog.Table) error {
+	if want < 1 {
+		return fmt.Errorf("the log line count must be at least 1, got %d; use \"the %q service logs should not contain\" to check that a line is absent", want, service)
+	}
+	fragments, err := logFragments(ctx, table)
+	if err != nil {
+		return err
+	}
+	stack, resolved, err := g.topo.ServiceControl(service)
+	if err != nil {
+		return err
+	}
+	var matched []string
+	_, err = retry.Until(ctx, retry.Options{Interval: 200 * time.Millisecond}, func(ctx context.Context) ([]string, error) {
+		matched = linesContainingAll(stack.Logs(ctx), fragments)
+		return matched, nil
+	}, func(lines []string) bool { return len(lines) >= want })
+	if err != nil {
+		return fmt.Errorf("waiting for %d %s log line(s) of service %q containing %q: found %d: %w",
+			want, resolved, service, fragments, len(matched), err)
+	}
+	if len(matched) <= want {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(logCountSettle):
+		}
+		matched = linesContainingAll(stack.Logs(ctx), fragments)
+	}
+	if len(matched) != want {
+		return fmt.Errorf("service %q has %d log line(s) containing %q, want %d: %s",
+			service, len(matched), fragments, want, truncateLog(strings.Join(matched, "\n")))
+	}
+	return nil
+}
+
+// logFragments reads one non-empty fragment from each row of a single-column table, expanding any
+// ${CTX:...} reference.
+func logFragments(ctx context.Context, table *godog.Table) ([]string, error) {
+	if table == nil || len(table.Rows) == 0 {
+		return nil, fmt.Errorf("the log line step needs a table of fragments, one per row")
+	}
+	fragments := make([]string, 0, len(table.Rows))
+	for i, row := range table.Rows {
+		if len(row.Cells) != 1 {
+			return nil, fmt.Errorf("log fragment row %d must have one cell, has %d", i+1, len(row.Cells))
+		}
+		fragment, err := stepscommon.Expand(ctx, row.Cells[0].Value)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(fragment) == "" {
+			return nil, fmt.Errorf("log fragment row %d is empty", i+1)
+		}
+		fragments = append(fragments, fragment)
+	}
+	return fragments, nil
+}
+
+// linesContainingAll returns the lines of logs that contain every fragment.
+func linesContainingAll(logs string, fragments []string) []string {
+	var matched []string
+	for _, line := range strings.Split(logs, "\n") {
+		all := true
+		for _, fragment := range fragments {
+			if !strings.Contains(line, fragment) {
+				all = false
+				break
+			}
+		}
+		if all && len(fragments) > 0 {
+			matched = append(matched, line)
+		}
+	}
+	return matched
 }
 
 func truncateLog(logs string) string {
@@ -2434,6 +2601,16 @@ func analyticsHeaderValuesMatch(headers map[string][]string, header, want string
 
 // fetchAnalyticsEvents reads every event the collector has buffered for this block.
 func (g *Gateway) fetchAnalyticsEvents(ctx context.Context) ([]analyticsEvent, error) {
+	raw, err := g.fetchRawAnalyticsEvents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return decodeAnalyticsEvents(raw)
+}
+
+// fetchRawAnalyticsEvents returns every event the block's collector holds, oldest first, each as
+// the JSON document the collector serves.
+func (g *Gateway) fetchRawAnalyticsEvents(ctx context.Context) ([]json.RawMessage, error) {
 	url, err := g.serviceURL(ctx, "analytics", "/test/events")
 	if err != nil {
 		return nil, err
@@ -2447,11 +2624,61 @@ func (g *Gateway) fetchAnalyticsEvents(ctx context.Context) ([]analyticsEvent, e
 	if !response.Succeeded() {
 		return nil, retry.Transient(fmt.Errorf("analytics events returned %s", response.Describe()))
 	}
-	var events []analyticsEvent
-	if err := json.Unmarshal(response.Body, &events); err != nil {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(response.Body, &raw); err != nil {
 		return nil, err
 	}
+	return raw, nil
+}
+
+func decodeAnalyticsEvents(raw []json.RawMessage) ([]analyticsEvent, error) {
+	events := make([]analyticsEvent, len(raw))
+	for i, document := range raw {
+		if err := json.Unmarshal(document, &events[i]); err != nil {
+			return nil, fmt.Errorf("decoding analytics event %d: %w", i, err)
+		}
+	}
 	return events, nil
+}
+
+// pathAnalyticsEvents returns the events of path, oldest first, without the ones the scenario has
+// set aside, together with the URI of every event the collector holds, newest first, for failure
+// messages.
+func (g *Gateway) pathAnalyticsEvents(ctx context.Context, path string) ([]analyticsEvent, []string, error) {
+	raw, err := g.fetchRawAnalyticsEvents(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	events, err := decodeAnalyticsEvents(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	var observed []string
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Request.URI != "" {
+			observed = append(observed, events[i].Request.URI)
+		}
+	}
+	documents, matched := pathDocuments(raw, events, path)
+	skip, err := setAsideSkip(documents, setAsideAnalyticsDocuments(ctx, path), path)
+	if err != nil {
+		return nil, observed, err
+	}
+	return matched[skip:], observed, nil
+}
+
+// pathDocuments returns the events of path, oldest first, both as the documents the collector
+// serves and decoded.
+func pathDocuments(raw []json.RawMessage, events []analyticsEvent, path string) ([]json.RawMessage, []analyticsEvent) {
+	var documents []json.RawMessage
+	var matched []analyticsEvent
+	for i := range events {
+		if analyticsEventMatchesPath(events[i].Request.URI, path) {
+			documents = append(documents, raw[i])
+			matched = append(matched, events[i])
+		}
+	}
+	return documents, matched
 }
 
 func (g *Gateway) latestAnalyticsEvent(ctx context.Context, path string) (*analyticsEvent, error) {
@@ -2463,28 +2690,261 @@ func (g *Gateway) latestAnalyticsEvent(ctx context.Context, path string) (*analy
 	defer cancel()
 	last, err := retry.Until(pollCtx, retry.Options{Interval: time.Second},
 		func(ctx context.Context) (*analyticsEvent, error) {
-			events, err := g.fetchAnalyticsEvents(ctx)
+			events, seen, err := g.pathAnalyticsEvents(ctx, path)
 			if err != nil {
 				return nil, err
 			}
-			for i := len(events) - 1; i >= 0; i-- {
-				if events[i].Request.URI != "" {
-					observed = append(observed, events[i].Request.URI)
-				}
-				if accept(&events[i]) {
-					return &events[i], nil
-				}
+			observed = seen
+			if len(events) == 0 {
+				return nil, nil
 			}
-			return nil, nil
+			return &events[len(events)-1], nil
 		}, accept)
 	if err != nil {
 		return nil, fmt.Errorf("reading analytics event for path %q (observed URIs: %v): %w",
 			path, observed, err)
 	}
 	if last == nil {
+		if setAside := setAsideAnalyticsCount(ctx, path); setAside > 0 {
+			return nil, fmt.Errorf("no analytics event found for request path %q after the %d set aside (observed URIs: %v)",
+				path, setAside, observed)
+		}
 		return nil, fmt.Errorf("no analytics event found for request path %q (observed URIs: %v)", path, observed)
 	}
 	return last, nil
+}
+
+// analyticsPathKey is the form of a request path that the events set aside are recorded under.
+// It ignores what analyticsEventMatchesPath ignores: the query string and a trailing slash.
+func analyticsPathKey(path string) string {
+	path, _, _ = strings.Cut(strings.TrimSpace(path), "?")
+	return strings.TrimRight(path, "/")
+}
+
+// setAsideAnalyticsDocuments returns the events of path this scenario has set aside, oldest first.
+func setAsideAnalyticsDocuments(ctx context.Context, path string) []string {
+	value, ok := tcontext.Get(ctx, keyAnalyticsSetAside)
+	if !ok {
+		return nil
+	}
+	documents, _ := value.(map[string][]string)
+	return documents[analyticsPathKey(path)]
+}
+
+// setAsideAnalyticsCount returns how many events of path this scenario has set aside.
+func setAsideAnalyticsCount(ctx context.Context, path string) int {
+	return len(setAsideAnalyticsDocuments(ctx, path))
+}
+
+// compactDocument is the form an event is set aside in, so a document compares equal however the
+// collector spaced it.
+func compactDocument(document json.RawMessage) string {
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, document); err != nil {
+		return string(document)
+	}
+	return compacted.String()
+}
+
+// setAsideSkip returns how many of the path's events, oldest first, the scenario has set aside.
+// documents are the path's events as the collector now holds them. The collector keeps a bounded
+// number of events and drops the oldest first. Every event set aside must still lead the path's
+// events, or the events after the set-aside point can no longer be told apart. This fails then,
+// instead of skipping the wrong events, also when newer events of the path have taken their place.
+func setAsideSkip(documents []json.RawMessage, setAside []string, path string) (int, error) {
+	if len(setAside) == 0 {
+		return 0, nil
+	}
+	if len(documents) < len(setAside) {
+		return 0, fmt.Errorf("the analytics collector holds %d events for path %q, fewer than the %d set aside: "+
+			"it has dropped older events, so the events after the set-aside point cannot be told apart",
+			len(documents), path, len(setAside))
+	}
+	for i, want := range setAside {
+		if compactDocument(documents[i]) != want {
+			return 0, fmt.Errorf("event %d of the %d set aside for path %q is no longer the collector's event %d "+
+				"of the path: it has dropped older events, so the events after the set-aside point cannot be "+
+				"told apart", i+1, len(setAside), path, i+1)
+		}
+	}
+	return len(setAside), nil
+}
+
+// settleAnalyticsPathCount waits until the number of events the collector holds for path stops
+// changing for the quiet window, and returns that number. Only the path's own events count, so
+// other runners' traffic in the same block cannot keep it from settling.
+func (g *Gateway) settleAnalyticsPathCount(ctx context.Context, path string) (int, error) {
+	quiet := analyticsQuietWindow
+	if isMTLSScenario(ctx) {
+		quiet = mtlsAnalyticsQuietWindow
+	}
+	settled, err := retry.SettledCount(ctx, retry.Options{Timeout: 12 * time.Second}, quiet,
+		func(ctx context.Context) (int, error) {
+			events, err := g.fetchAnalyticsEvents(ctx)
+			if err != nil {
+				return 0, err
+			}
+			return len(analyticsEventsForPath(events, path)), nil
+		})
+	if err != nil {
+		return 0, fmt.Errorf("waiting for the analytics events for path %q to settle: %w", path, err)
+	}
+	if !settled.Quiet {
+		return 0, fmt.Errorf("the analytics events for path %q did not settle: last observed %d after %d sample(s)",
+			path, settled.Value, settled.Samples)
+	}
+	return settled.Value, nil
+}
+
+// setAsideAnalyticsEvents waits for the events of path to stop arriving, then sets every one of
+// them aside: the path-scoped analytics reads of the rest of the scenario see only later events.
+// It takes the place of resetting the collector between two phases of traffic on one path, which
+// would also delete the events of every other runner in the block. Use it after the scenario has
+// read an event of the latest request: a quiet window alone can pass before a slow event arrives.
+func (g *Gateway) setAsideAnalyticsEvents(ctx context.Context, path string) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	return g.settleAndSetAside(ctx, resolved)
+}
+
+// setAsideAnalyticsEventsAfterStatus is setAsideAnalyticsEvents for traffic whose events may not
+// have arrived yet, such as the requests that waited for an API to deploy. It first waits for an
+// event of path with the given response status, among the events not already set aside. The
+// requests before that one were answered earlier, so their events are normally published earlier.
+// The quiet window that follows covers the rest.
+func (g *Gateway) setAsideAnalyticsEventsAfterStatus(ctx context.Context, path string, status int) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	if err := g.awaitAnalyticsEventWithStatus(ctx, resolved, status); err != nil {
+		return err
+	}
+	return g.settleAndSetAside(ctx, resolved)
+}
+
+// awaitAnalyticsEventWithStatus waits until the events of path not set aside include one with the
+// given response status.
+func (g *Gateway) awaitAnalyticsEventWithStatus(ctx context.Context, path string, status int) error {
+	hasStatus := func(events []analyticsEvent) bool {
+		for i := range events {
+			if events[i].Response.Status == status {
+				return true
+			}
+		}
+		return false
+	}
+	var observed []string
+	last, err := retry.Until(ctx, retry.Options{Timeout: 30 * time.Second, Interval: 500 * time.Millisecond},
+		func(ctx context.Context) ([]analyticsEvent, error) {
+			events, seen, err := g.pathAnalyticsEvents(ctx, path)
+			observed = seen
+			return events, err
+		}, hasStatus)
+	if err != nil {
+		return fmt.Errorf("waiting for an analytics event for path %q with response status %d: %w", path, status, err)
+	}
+	if !hasStatus(last) {
+		statuses := make([]int, len(last))
+		for i := range last {
+			statuses[i] = last[i].Response.Status
+		}
+		return fmt.Errorf("no analytics event for path %q has response status %d: the path's events have %v "+
+			"(observed URIs: %v)", path, status, statuses, observed)
+	}
+	return nil
+}
+
+// settleAndSetAside waits for the events of path to settle and sets every one of them aside.
+func (g *Gateway) settleAndSetAside(ctx context.Context, resolved string) error {
+	if _, err := g.settleAnalyticsPathCount(ctx, resolved); err != nil {
+		return err
+	}
+	raw, err := g.fetchRawAnalyticsEvents(ctx)
+	if err != nil {
+		return err
+	}
+	events, err := decodeAnalyticsEvents(raw)
+	if err != nil {
+		return err
+	}
+	documents, _ := pathDocuments(raw, events, resolved)
+	// The events set aside before must still lead the path's events.
+	if _, err := setAsideSkip(documents, setAsideAnalyticsDocuments(ctx, resolved), resolved); err != nil {
+		return err
+	}
+	setAside := make([]string, len(documents))
+	for i, document := range documents {
+		setAside[i] = compactDocument(document)
+	}
+	records := map[string][]string{}
+	if value, ok := tcontext.Get(ctx, keyAnalyticsSetAside); ok {
+		if existing, ok := value.(map[string][]string); ok {
+			for key, recorded := range existing {
+				records[key] = recorded
+			}
+		}
+	}
+	records[analyticsPathKey(resolved)] = setAside
+	return tcontext.Set(ctx, keyAnalyticsSetAside, records)
+}
+
+// analyticsEventsText searches the published events of path, as the collector serves them, for
+// text. It waits for the path's events to settle first, so a late event cannot arrive after the
+// search, and skips the events the scenario has set aside.
+func (g *Gateway) analyticsEventsText(ctx context.Context, path, mode, text string) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	text, err = stepscommon.Expand(ctx, text)
+	if err != nil {
+		return err
+	}
+	if _, err := g.settleAnalyticsPathCount(ctx, resolved); err != nil {
+		return err
+	}
+	raw, err := g.fetchRawAnalyticsEvents(ctx)
+	if err != nil {
+		return err
+	}
+	events, err := decodeAnalyticsEvents(raw)
+	if err != nil {
+		return err
+	}
+	documents, _ := pathDocuments(raw, events, resolved)
+	skip, err := setAsideSkip(documents, setAsideAnalyticsDocuments(ctx, resolved), resolved)
+	if err != nil {
+		return err
+	}
+	return judgeAnalyticsEventsText(documents[skip:], resolved, mode == "contain", text)
+}
+
+// judgeAnalyticsEventsText checks the events of path for text. Both modes need at least one event:
+// a search of no events would pass "not contain" without having looked at anything.
+func judgeAnalyticsEventsText(documents []json.RawMessage, path string, wantPresent bool, text string) error {
+	if text == "" {
+		return fmt.Errorf("the text to search the analytics events for path %q for is empty", path)
+	}
+	if len(documents) == 0 {
+		return fmt.Errorf("no analytics events for path %q to search for %q", path, text)
+	}
+	found := -1
+	for i, document := range documents {
+		if strings.Contains(string(document), text) {
+			found = i
+			break
+		}
+	}
+	switch {
+	case wantPresent && found < 0:
+		return fmt.Errorf("none of the %d analytics events for path %q contains %q", len(documents), path, text)
+	case !wantPresent && found >= 0:
+		return fmt.Errorf("analytics event %d of the %d for path %q contains %q", found+1, len(documents), path, text)
+	}
+	return nil
 }
 
 type perRequestAnalyticsHeader struct {
@@ -2512,13 +2972,25 @@ func (g *Gateway) analyticsPerRequestHeaders(
 	if err != nil {
 		return err
 	}
-	accept := func(events []analyticsEvent) bool { return len(analyticsEventsForPath(events, path)) >= n }
-	events, err := retry.Until(ctx, retry.Options{Timeout: 30 * time.Second, Interval: time.Second},
-		g.fetchAnalyticsEvents, accept)
+	accept := func(events []analyticsEvent) bool { return len(events) >= n }
+	_, err = retry.Until(ctx, retry.Options{Timeout: 30 * time.Second, Interval: time.Second},
+		func(ctx context.Context) ([]analyticsEvent, error) {
+			events, _, err := g.pathAnalyticsEvents(ctx, path)
+			return events, err
+		}, accept)
 	if err != nil {
 		return fmt.Errorf("reading analytics events for path %q: %w", path, err)
 	}
-	return verifyPerRequestAnalyticsEvents(analyticsEventsForPath(events, path), n, keyHeader, keyPrefix, expectations)
+	// An extra event, such as a duplicate, can arrive after the first n. Count once the path's
+	// events have stopped arriving.
+	if _, err := g.settleAnalyticsPathCount(ctx, path); err != nil {
+		return err
+	}
+	events, _, err := g.pathAnalyticsEvents(ctx, path)
+	if err != nil {
+		return fmt.Errorf("reading analytics events for path %q: %w", path, err)
+	}
+	return verifyPerRequestAnalyticsEvents(events, n, keyHeader, keyPrefix, expectations)
 }
 
 func perRequestAnalyticsHeaders(ctx context.Context, table *godog.Table) ([]perRequestAnalyticsHeader, error) {
@@ -2766,24 +3238,87 @@ func (g *Gateway) analyticsResponseStatus(ctx context.Context, path string, want
 }
 
 func (g *Gateway) analyticsMetadataField(ctx context.Context, path, field, want string) error {
-	event, err := g.analyticsEventForPath(ctx, path)
-	if err != nil {
-		return err
-	}
 	resolved, err := stepscommon.Expand(ctx, want)
 	if err != nil {
 		return err
 	}
-	// MCP analytics nests its fields under mcpAnalytics, so the field is a dotted path rather
-	// than a key. traverseJSON resolves both: a name with no dot is a plain lookup.
-	value, ok := traverseJSON(event.Metadata, field)
-	if !ok {
-		return fmt.Errorf("latest analytics event metadata has no field %q", field)
+	return g.awaitAnalyticsEvent(ctx, path, func(event *analyticsEvent) error {
+		// MCP analytics nests its fields under mcpAnalytics, so the field is a dotted path rather
+		// than a key. traverseJSON resolves both: a name with no dot is a plain lookup.
+		value, ok := traverseJSON(event.Metadata, field)
+		if !ok {
+			return fmt.Errorf("latest analytics event metadata has no field %q", field)
+		}
+		if got := fmt.Sprintf("%v", value); got != resolved {
+			return fmt.Errorf("latest analytics event metadata field %q is %q, want %q", field, got, resolved)
+		}
+		return nil
+	})
+}
+
+// awaitAnalyticsEvent waits until an analytics event for the path satisfies check, and returns the
+// check's error for the newest event of that path when none does.
+//
+// Analytics reach the collector asynchronously and an earlier request on the same path can deliver
+// its event late, even after the event of the request a scenario has just made, so neither the first
+// nor the last event of a path is always the one the scenario is about. The newest event that
+// satisfies the check is, and an event that never carries the wanted content still fails the step
+// with the check's own message.
+func (g *Gateway) awaitAnalyticsEvent(ctx context.Context, path string, check func(*analyticsEvent) error) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
 	}
-	if got := fmt.Sprintf("%v", value); got != resolved {
-		return fmt.Errorf("latest analytics event metadata field %q is %q, want %q", field, got, resolved)
+	return untilEventSatisfies(ctx, resolved,
+		func(ctx context.Context) ([]analyticsEvent, error) {
+			events, _, err := g.pathAnalyticsEvents(ctx, resolved)
+			return events, err
+		}, check)
+}
+
+// untilEventSatisfies polls forPath, which returns the events of one path oldest first, until one of
+// them satisfies check. It looks at every event of the path, newest first, not only the latest.
+func untilEventSatisfies(
+	ctx context.Context, path string,
+	forPath func(context.Context) ([]analyticsEvent, error), check func(*analyticsEvent) error,
+) error {
+	newestSatisfying := func(events []analyticsEvent) *analyticsEvent {
+		for i := len(events) - 1; i >= 0; i-- {
+			if check(&events[i]) == nil {
+				return &events[i]
+			}
+		}
+		return nil
 	}
-	return nil
+	last, err := retry.Until(ctx, retry.Options{Interval: time.Second}, forPath,
+		func(events []analyticsEvent) bool { return newestSatisfying(events) != nil })
+	if err != nil {
+		return err
+	}
+	if len(last) == 0 {
+		return fmt.Errorf("no analytics event found for request path %q", path)
+	}
+	if newestSatisfying(last) != nil {
+		return nil
+	}
+	return check(&last[len(last)-1])
+}
+
+// analyticsNumericMetadataField compares a numeric metadata field with a number: equal within a
+// relative tolerance, since a cost computed in floating point rarely prints as the decimal a
+// scenario states, or at least that number.
+func (g *Gateway) analyticsNumericMetadataField(ctx context.Context, path, field, op, want string) error {
+	resolved, err := stepscommon.Expand(ctx, want)
+	if err != nil {
+		return err
+	}
+	return g.awaitAnalyticsEvent(ctx, path, func(event *analyticsEvent) error {
+		value, ok := traverseJSON(event.Metadata, field)
+		if !ok {
+			return fmt.Errorf("latest analytics event metadata has no field %q", field)
+		}
+		return numericMatches(field, value, op, resolved)
+	})
 }
 
 func analyticsHeaderValue(headers map[string][]string, wanted string) (string, bool) {
@@ -2798,9 +3333,13 @@ func analyticsHeaderValue(headers map[string][]string, wanted string) (string, b
 	return "", false
 }
 
+// analyticsEventMatchesPath reports whether an event's request URI is the requested path. Query
+// strings are ignored on both sides: some gateway versions record the URI with the query string and
+// others without it.
 func analyticsEventMatchesPath(eventURI, requestedPath string) bool {
-	eventURI = strings.TrimSpace(eventURI)
-	requestedPath = strings.TrimRight(strings.TrimSpace(requestedPath), "/")
+	eventURI, _, _ = strings.Cut(strings.TrimSpace(eventURI), "?")
+	requestedPath, _, _ = strings.Cut(strings.TrimSpace(requestedPath), "?")
+	requestedPath = strings.TrimRight(requestedPath, "/")
 	if eventURI == "" || requestedPath == "" {
 		return false
 	}

@@ -1,10 +1,10 @@
 module github.com/wso2/gateway-controllers/policies/llm-cost-based-ratelimit
 
-go 1.26.2
+go 1.26.11
 
 require (
-	github.com/wso2/api-platform/sdk/core v0.3.4
-	github.com/wso2/gateway-controllers/policies/advanced-ratelimit v1.1.2
+	github.com/wso2/api-platform/sdk/core v0.5.4
+	github.com/wso2/gateway-controllers/policies/advanced-ratelimit v1.4.0
 )
 
 require (

@@ -1,0 +1,22 @@
+{
+  "name": "cost-based-model-routing",
+  "displayName": "Cost-Based Model Routing",
+  "version": "0.11",
+  "provider": "Choreo Labs",
+  "categories": [
+    "AI"
+  ],
+  "description": "Budgets exact, pattern-matched, and unlisted requested models, then uses the fallback model's own budget or rejects with HTTP 429 without looping.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    }
+  }
+}

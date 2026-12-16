@@ -1,0 +1,23 @@
+{
+  "name": "mcp-tool-schema-validator",
+  "displayName": "MCP Tool Schema Validator",
+  "version": "0.10",
+  "provider": "Choreo Labs",
+  "categories": [
+    "MCP",
+    "Security"
+  ],
+  "description": "Validates MCP tools/call arguments and structured results against JSON Schemas configured per tool.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    },
+    "response": {
+      "supported": true,
+      "configurable": true,
+      "defaultEnabled": false
+    }
+  }
+}

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -21,6 +21,7 @@ package common
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -86,6 +87,23 @@ func GenerateContextAndStore(ctx context.Context, base, key string) error {
 	})
 }
 
+// GenerateUUIDAndStore stores a random (version 4) UUID in runner-local scope, for a value that
+// must be a GUID, such as a managed identity's client ID.
+func GenerateUUIDAndStore(ctx context.Context, key string) error {
+	return generateAndStore(ctx, key, randomUUID)
+}
+
+// randomUUID returns an RFC 9562 version 4 UUID in its canonical lower-case form.
+func randomUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generating a UUID: %w", err)
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
 func generateAndStore(ctx context.Context, key string, generate func() (string, error)) error {
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -101,6 +119,29 @@ func generateAndStore(ctx context.Context, key string, generate func() (string, 
 	}
 	local.Set(key, value)
 	return nil
+}
+
+// MaxRepeatedKiB is the largest value GenerateRepeatedAndStore builds.
+const MaxRepeatedKiB = 1024
+
+// GenerateRepeatedAndStore stores exactly kib KiB of fill, repeated, under key, so a scenario can
+// use an oversized value without writing it out.
+func GenerateRepeatedAndStore(ctx context.Context, kib int, fill, key string) error {
+	return generateAndStore(ctx, key, func() (string, error) {
+		return Repeated(kib, fill)
+	})
+}
+
+// Repeated returns exactly kib KiB of fill, repeated and cut to size.
+func Repeated(kib int, fill string) (string, error) {
+	if kib <= 0 || kib > MaxRepeatedKiB {
+		return "", fmt.Errorf("the generated value must be between 1 and %d KiB, got %d", MaxRepeatedKiB, kib)
+	}
+	if fill == "" {
+		return "", fmt.Errorf("the generated value's fill must not be empty")
+	}
+	size := kib * 1024
+	return strings.Repeat(fill, size/len(fill)+1)[:size], nil
 }
 
 // StoredValue returns a generated or otherwise runner-scoped string value.

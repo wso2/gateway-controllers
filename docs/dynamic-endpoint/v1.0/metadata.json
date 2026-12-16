@@ -2,9 +2,21 @@
   "name": "dynamic-endpoint",
   "displayName": "Dynamic Endpoint",
   "version": "1.0",
-  "provider": "WSO2",
+  "provider": "Choreo Labs",
   "categories": [
     "Transformation"
   ],
-  "description": "Routes requests to a named upstream definition at request time.\nUses a single required targetUpstream parameter to select the upstream definition.\nUseful for directing specific API routes or operations to alternate backends."
+  "description": "Routes requests to a named upstream definition at request time.\nUses a single required targetUpstream parameter to select the upstream definition.\nUseful for directing specific API routes or operations to alternate backends.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": false,
+      "configurable": false,
+      "defaultEnabled": false
+    }
+  }
 }

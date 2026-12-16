@@ -124,8 +124,8 @@ func mergeConfig(base PolicyConfig, params map[string]interface{}) PolicyConfig 
 
 // windowDuration converts a throttle unit string to a time.Duration.
 func windowDuration(unit string) time.Duration {
-	switch strings.ToLower(unit) {
-	case "min":
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "min", "minute":
 		return time.Minute
 	case "hour":
 		return time.Hour
@@ -148,6 +148,8 @@ func entryThrottleUnitString(window time.Duration) string {
 		return "Hour"
 	case 24 * time.Hour:
 		return "Day"
+	case 30 * 24 * time.Hour:
+		return "Month"
 	default:
 		return window.String()
 	}
@@ -206,18 +208,18 @@ func (p *SubscriptionValidationPolicy) Mode() policy.ProcessingMode {
 // OnRequestHeaders validates the subscription in the request header phase.
 func (p *SubscriptionValidationPolicy) OnRequestHeaders(ctx context.Context, reqCtx *policy.RequestHeaderContext, params map[string]interface{}) policy.RequestHeaderAction {
 	if ctx == nil || reqCtx == nil || reqCtx.SharedContext == nil {
-		return p.forbiddenResponse("request context is missing").(policy.ImmediateResponse)
+		return p.forbiddenResponse("request context is missing", policy.FaultCodeMediationFailed, policy.FaultTypeMediation).(policy.ImmediateResponse)
 	}
 
 	apiID := reqCtx.SharedContext.APIId
 	if strings.TrimSpace(apiID) == "" {
 		slog.Error("subscriptionValidation: APIId is empty in SharedContext; failing validation")
-		return p.forbiddenResponse("API id is missing").(policy.ImmediateResponse)
+		return p.forbiddenResponse("API id is missing", policy.FaultCodeMediationFailed, policy.FaultTypeMediation).(policy.ImmediateResponse)
 	}
 
 	if p.store == nil {
 		slog.Error("subscriptionValidation: subscription store is not initialized")
-		return p.forbiddenResponse("subscription store is not available").(policy.ImmediateResponse)
+		return p.forbiddenResponse("subscription store is not available", policy.FaultCodeMediationFailed, policy.FaultTypeMediation).(policy.ImmediateResponse)
 	}
 
 	// Select the downstream snapshot first so the entitlement decision is made
@@ -281,11 +283,11 @@ func (p *SubscriptionValidationPolicy) OnRequestHeaders(ctx context.Context, req
 		}
 	}
 
-	return p.forbiddenResponse("no subscription token or application identity provided").(policy.ImmediateResponse)
+	return p.forbiddenResponse("no subscription token or application identity provided", policy.FaultCodeAuthMissingCredentials, policy.FaultTypeAuthentication).(policy.ImmediateResponse)
 }
 
 // forbiddenResponse constructs an ImmediateResponse with status 403.
-func (p *SubscriptionValidationPolicy) forbiddenResponse(detail string) policy.RequestAction {
+func (p *SubscriptionValidationPolicy) forbiddenResponse(detail, code, faultType string) policy.RequestAction {
 	message := forbiddenMessage
 	if detail != "" {
 		message = fmt.Sprintf("%s: %s", message, detail)
@@ -305,7 +307,15 @@ func (p *SubscriptionValidationPolicy) forbiddenResponse(detail string) policy.R
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 		},
-		Body: body,
+		Body:    body,
+		IsFault: true,
+		Fault: &policy.FaultDetails{
+			Code:      code,
+			Type:      faultType,
+			Direction: policy.DirectionRequest,
+			// message already goes to the client as the body message.
+			Message: message,
+		},
 	}
 }
 
@@ -317,7 +327,7 @@ func (p *SubscriptionValidationPolicy) validateByToken(apiID, token string) (pol
 	if !active {
 		slog.Info("subscriptionValidation: no active subscription found (token)",
 			"apiId", apiID)
-		return p.forbiddenResponse(""), nil
+		return p.forbiddenResponse("", policy.FaultCodeSubscriptionInactive, policy.FaultTypeAuthentication), nil
 	}
 
 	if entry != nil && entry.ThrottleLimitCount > 0 && entry.ThrottleLimitUnit != "" {
@@ -377,7 +387,7 @@ func (p *SubscriptionValidationPolicy) validateByApplication(apiID, appID string
 		slog.Info("subscriptionValidation: no active subscription found (appId fallback)",
 			"apiId", apiID,
 			"applicationId", appID)
-		return p.forbiddenResponse(""), nil
+		return p.forbiddenResponse("", policy.FaultCodeSubscriptionInactive, policy.FaultTypeAuthentication), nil
 	}
 
 	if entry != nil && entry.ThrottleLimitCount > 0 && entry.ThrottleLimitUnit != "" {
@@ -471,6 +481,13 @@ func (p *SubscriptionValidationPolicy) rateLimitResponse(limit, remaining int, r
 
 	return policy.ImmediateResponse{
 		StatusCode: 429,
+		IsFault:    true,
+		Fault: &policy.FaultDetails{
+			Code:      policy.FaultCodeThrottledSubscription,
+			Type:      policy.FaultTypeThrottling,
+			Direction: policy.DirectionRequest,
+			Message:   "Subscription plan request limit exceeded",
+		},
 		Headers: map[string]string{
 			"Content-Type": "application/json",
 			// X-RateLimit-* (de facto standard)
