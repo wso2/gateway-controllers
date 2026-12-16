@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"slices"
@@ -350,6 +351,10 @@ func TestDockerfileWithCoverageVolumeCopiesAndLeavesTheOriginalAlone(t *testing.
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(string(content), "FROM runtime\nENTRYPOINT"))
 	require.True(t, strings.HasSuffix(string(content), "VOLUME /coverage\n"))
+	require.Contains(t, string(content), "coverage=="+pythonCoverageVersion, "the Python policies are measured too")
+	require.Contains(t, string(content), `ENV PYTHONPATH="/app/python-coverage:${PYTHONPATH}"`)
+	require.Less(t, strings.Index(string(content), "pip3 install"), strings.Index(string(content), "VOLUME /coverage"),
+		"the volume follows the steps that build the image")
 	original, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "FROM runtime\nENTRYPOINT [\"/entry\"]\n", string(original))
@@ -370,4 +375,13 @@ func TestCollectCoverageReadsTheEnvironment(t *testing.T) {
 	require.True(t, CollectCoverage())
 	t.Setenv(EnvCollectCoverage, "true")
 	require.True(t, CollectCoverage())
+}
+
+func TestPythonCoverageLinesWriteTheEmbeddedSiteCustomize(t *testing.T) {
+	lines := pythonCoverageLines()
+	encoded := base64.StdEncoding.EncodeToString(pythonSiteCustomize)
+	require.Contains(t, lines, "echo "+encoded+" | base64 -d > /app/python-coverage/sitecustomize.py")
+	require.Contains(t, string(pythonSiteCustomize), `SOURCE = "/app/python-executor/policies"`)
+	require.Contains(t, string(pythonSiteCustomize), `OUT = "/coverage/python"`)
+	require.True(t, strings.HasSuffix(strings.TrimSpace(lines), "USER wso2"), "the image runs as the gateway user again")
 }
