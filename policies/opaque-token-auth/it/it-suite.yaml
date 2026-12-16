@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,11 +13,11 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # The integration suite of the opaque-token-auth policy. Feature paths are relative to this
-# directory. Give a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a
-# gateway release newer than the oldest one tested.
+# directory. Every runner runs on every gateway. A behaviour that needs its own gateway
+# configuration (overlays/) has its own block; those blocks do not depend on the database, so they
+# run on SQLite only.
 
 suite: opaque-token-auth
 
@@ -34,8 +33,11 @@ defaults:
     propagation: 60s
 
 blocks:
+  # The runners share one gateway (overlays/gateway.toml). Every route names its providers in
+  # issuers, and each runner scripts only its own providers with unique tokens, so they run in
+  # parallel without seeing each other's introspection calls or cached results.
   - name: opaque-token-auth
-    parallel: 1
+    parallel: 7
     components:
       - name: platform-gateway
         db:
@@ -44,6 +46,131 @@ blocks:
       - name: testbench
     runners:
       - name: opaque-token-auth
-        tags: "gateway-version>=1.2.0"
         features:
           - features/opaque_token_auth.feature
+      - name: opaque-token-auth-header
+        features:
+          - features/opaque_token_auth_header.feature
+      - name: opaque-token-auth-rejections
+        features:
+          - features/opaque_token_auth_rejections.feature
+      - name: opaque-token-auth-failures
+        features:
+          - features/opaque_token_auth_failures.feature
+      - name: opaque-token-auth-cache
+        features:
+          - features/opaque_token_auth_cache.feature
+      - name: opaque-token-auth-providers
+        features:
+          - features/opaque_token_auth_providers.feature
+      - name: opaque-token-auth-claims
+        features:
+          - features/opaque_token_auth_claims.feature
+
+  # Exactly two providers and no negative caching. One runner: its scenarios script the same providers.
+  - name: opaque-token-auth-provider-order
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/provider-order.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-provider-order
+        features:
+          - features/opaque_token_auth_provider_order.feature
+
+  # The token header and scheme set for the gateway, and a first provider that cannot be reached.
+  - name: opaque-token-auth-gateway-header
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/gateway-header.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-gateway-header
+        features:
+          - features/opaque_token_auth_gateway_header.feature
+
+  # Failure responses in the json format.
+  - name: opaque-token-auth-error-format-json
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/error-format-json.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-error-format-json
+        features:
+          - features/opaque_token_auth_error_format_json.feature
+
+  # Failure responses in the plain format.
+  - name: opaque-token-auth-error-format-plain
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/error-format-plain.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-error-format-plain
+        features:
+          - features/opaque_token_auth_error_format_plain.feature
+
+  # Failure responses in the minimal format.
+  - name: opaque-token-auth-error-format-minimal
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/error-format-minimal.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-error-format-minimal
+        features:
+          - features/opaque_token_auth_error_format_minimal.feature
+
+  # An invalid provider list (bearer-and-client-id).
+  - name: opaque-token-auth-invalid-bearer-and-client-id
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/invalid-bearer-and-client-id.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-invalid-bearer-and-client-id
+        features:
+          - features/opaque_token_auth_invalid_bearer_and_client_id.feature
+
+  # An invalid provider list (duplicate-name).
+  - name: opaque-token-auth-invalid-duplicate-name
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/invalid-duplicate-name.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-invalid-duplicate-name
+        features:
+          - features/opaque_token_auth_invalid_duplicate_name.feature
+
+  # An invalid provider list (token-pattern).
+  - name: opaque-token-auth-invalid-token-pattern
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/invalid-token-pattern.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-invalid-token-pattern
+        features:
+          - features/opaque_token_auth_invalid_token_pattern.feature
+
+  # An invalid provider list (certificate-path).
+  - name: opaque-token-auth-invalid-certificate-path
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/invalid-certificate-path.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-invalid-certificate-path
+        features:
+          - features/opaque_token_auth_invalid_certificate_path.feature
