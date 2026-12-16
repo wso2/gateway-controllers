@@ -642,6 +642,7 @@ func TestRejectionCarriesResponseHeaders(t *testing.T) {
 	p := newPolicy(t, params)
 
 	resp := p.OnRequestBody(context.Background(), requestContext(chatBody, nil), nil).(policy.ImmediateResponse)
+	assertMediationFault(t, resp)
 	if resp.Headers[headerOutcome] != "rejected" || resp.Headers[headerError] != "unavailable" || resp.Headers["content-type"] != "application/json" {
 		t.Fatalf("headers = %v", resp.Headers)
 	}
@@ -677,5 +678,24 @@ func TestPoliciesShareLongLivedConnections(t *testing.T) {
 	transport, ok := a.client.httpClient.Transport.(*http.Transport)
 	if !ok || transport.IdleConnTimeout != idleConnTimeout {
 		t.Fatalf("transport = %#v", a.client.httpClient.Transport)
+	}
+}
+
+func assertMediationFault(t *testing.T, resp policy.ImmediateResponse) {
+	t.Helper()
+	if !resp.IsFault || resp.Fault == nil {
+		t.Fatalf("rejection is not declared as a fault: %+v", resp)
+	}
+	if resp.Fault.Code != policy.FaultCodeMediationFailed || resp.Fault.Type != policy.FaultTypeMediation ||
+		resp.Fault.Direction != policy.DirectionRequest || resp.Fault.Message == "" {
+		t.Errorf("unexpected fault: %+v", resp.Fault)
+	}
+}
+
+func TestRoutingFailureIsDeclaredAsFault(t *testing.T) {
+	resp := errorResponse(http.StatusInternalServerError, codeRoutingFailed, "The routed request could not be written.")
+	assertMediationFault(t, resp)
+	if resp.StatusCode != http.StatusInternalServerError || !strings.Contains(string(resp.Body), codeRoutingFailed) {
+		t.Errorf("unexpected response: %d %s", resp.StatusCode, resp.Body)
 	}
 }

@@ -459,7 +459,7 @@ func (p *SwitchyardRouterPolicy) fallbackAction(reqCtx *policy.RequestContext, p
 			"switchyard_error":   reason,
 		})
 	}
-	resp := errorResponse(http.StatusServiceUnavailable, codeDecisionFailed, "The routing decision could not be made.").(policy.ImmediateResponse)
+	resp := errorResponse(http.StatusServiceUnavailable, codeDecisionFailed, "The routing decision could not be made.")
 	resp.AnalyticsMetadata = map[string]any{
 		"switchyard_profile": p.profile,
 		"switchyard_outcome": outcomeRejected,
@@ -518,12 +518,21 @@ func decodePayload(content []byte) (map[string]interface{}, error) {
 	return payload, nil
 }
 
-func errorResponse(status int, code, message string) policy.RequestAction {
+// errorResponse rejects a request the policy could not route, and declares the
+// rejection as a fault so analytics and the API's fault policies see why.
+func errorResponse(status int, code, message string) policy.ImmediateResponse {
 	body, _ := json.Marshal(map[string]string{"error": message, "code": code})
 	return policy.ImmediateResponse{
 		StatusCode: status,
 		Headers:    map[string]string{"content-type": "application/json"},
 		Body:       body,
+		IsFault:    true,
+		Fault: &policy.FaultDetails{
+			Code:      policy.FaultCodeMediationFailed,
+			Type:      policy.FaultTypeMediation,
+			Direction: policy.DirectionRequest,
+			Message:   message,
+		},
 	}
 }
 
