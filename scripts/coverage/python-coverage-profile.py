@@ -21,8 +21,9 @@
 The Go policies are measured by the instrumented policy engine. The Python policies run in the
 Python executor, which a coverage build has measure them with coverage.py
 (tests/it/common/gateway/pythoncoverage/sitecustomize.py). When the executor stops it writes a
-coverage.py JSON report into the runtime's /coverage/python, and the counters are collected with the
-Go ones, under <raw>/<policy>/<n>/.
+coverage.py JSON report into the runtime's /coverage/python, beside the baseline.json the coverage
+build put there (every statement of the policies built in, none run), and they are collected with the
+Go counters, under <raw>/<policy>/<n>/.
 
 In the runtime a local Python policy lives in /app/python-executor/policies/<module>/, <module>
 being its name with "-" written "_" and its major version appended (prompt-compressor v0.9.0 is
@@ -38,6 +39,7 @@ A statement run by any of the reports counts as run.
 
 Usage:
   python-coverage-profile.py <dir>   # the reports anywhere beneath <dir>
+  python-coverage-profile.py --names # the names of the repository's Python policies, one per line
 """
 
 import json
@@ -84,9 +86,16 @@ def python_policies(root=ROOT):
     return policies
 
 
+def policy_names(policies):
+    """The policy names (policies/<name>/...) of the Python policies, sorted."""
+    return sorted({source.split("/")[1] for source in policies.values()})
+
+
 def reports(directory):
-    """The coverage.py JSON reports the executors wrote beneath directory, sorted."""
-    return sorted(pathlib.Path(directory).rglob("python/coverage-*.json"))
+    """The coverage.py JSON reports beneath directory, sorted: those the executors wrote, and the
+    baseline the coverage build wrote, which lists every statement of the policies built in, none run."""
+    root = pathlib.Path(directory)
+    return sorted([*root.rglob("python/coverage-*.json"), *root.rglob("python/baseline.json")])
 
 
 def profile_lines(report_paths, policies):
@@ -120,6 +129,10 @@ def main(argv):
     if len(argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
+    if argv[1] == "--names":
+        for name in policy_names(python_policies()):
+            print(name)
+        return 0
     found = reports(argv[1])
     for line in profile_lines(found, python_policies()):
         print(line)

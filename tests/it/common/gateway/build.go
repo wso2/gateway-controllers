@@ -279,7 +279,9 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3-pip && \
     PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install --no-cache-dir --target %[1]s coverage==%[2]s && \
     apt-get purge -y python3-pip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* && \
-    echo %[3]s | base64 -d > %[1]s/sitecustomize.py
+    echo %[3]s | base64 -d > %[1]s/sitecustomize.py && \
+    PYTHONPATH="%[1]s:${PYTHONPATH}" python3 -S %[1]s/sitecustomize.py --baseline && \
+    chown -R wso2 /coverage/python
 ENV PYTHONPATH="%[1]s:${PYTHONPATH}"
 USER wso2
 `, pythonCoverageDir, pythonCoverageVersion, base64.StdEncoding.EncodeToString(pythonSiteCustomize))

@@ -383,5 +383,7 @@ func TestPythonCoverageLinesWriteTheEmbeddedSiteCustomize(t *testing.T) {
 	require.Contains(t, lines, "echo "+encoded+" | base64 -d > /app/python-coverage/sitecustomize.py")
 	require.Contains(t, string(pythonSiteCustomize), `SOURCE = "/app/python-executor/policies"`)
 	require.Contains(t, string(pythonSiteCustomize), `OUT = "/coverage/python"`)
+	require.Contains(t, lines, "python3 -S /app/python-coverage/sitecustomize.py --baseline", "the image carries every Python statement, as the Go counters do")
+	require.Contains(t, lines, "chown -R wso2 /coverage/python", "the executor, running as wso2, writes its reports beside the baseline")
 	require.True(t, strings.HasSuffix(strings.TrimSpace(lines), "USER wso2"), "the image runs as the gateway user again")
 }

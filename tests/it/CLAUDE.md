@@ -124,7 +124,10 @@ is `make it` on the latest gateway with four additions, none of which touch the 
   instrumentation cannot see them. The coverage build's runtime image therefore also installs
   coverage.py and `tests/it/common/gateway/pythoncoverage/sitecustomize.py`, which measures
   `/app/python-executor/policies` and writes a JSON report to `/coverage/python` when the executor
-  stops. `scripts/coverage/python-coverage-profile.py` maps those reports back to the policies' source
+  stops. The build also writes `/coverage/python/baseline.json`, every statement of the Python
+  policies built in, none run, so like the Go counters each run carries every built policy's
+  statements, and a Python policy that never ran is reported at 0% rather than left out.
+  `scripts/coverage/python-coverage-profile.py` maps those reports back to the policies' source
   (`policies/<name>/src/<package>/...`) as lines of the same profile, so a Python policy is reported,
   credited from its own suite, exactly as a Go one.
 - `run-suites -coverage-out` sets `IT_COLLECT_COVERAGE`, which makes each suite give the gateway

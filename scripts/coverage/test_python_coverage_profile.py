@@ -74,6 +74,12 @@ class PythonPoliciesTest(unittest.TestCase):
                 "prompt_compressor_v0": "policies/prompt-compressor/src/prompt_compressor_v0",
             })
 
+    def test_policy_names_are_the_policy_folders(self):
+        self.assertEqual(pcp.policy_names({
+            "prompt_compressor_v0": "policies/prompt-compressor/src/prompt_compressor_v0",
+            "flat_policy_v1": "policies/flat-policy",
+        }), ["flat-policy", "prompt-compressor"])
+
     def test_the_repository_policies_are_found(self):
         policies = pcp.python_policies()
         self.assertEqual(policies.get("prompt_compressor_v0"), POLICIES["prompt_compressor_v0"])
@@ -117,6 +123,20 @@ class ProfileLinesTest(unittest.TestCase):
             (folder / "python" / ".coverage.host.1.2").write_text("", encoding="utf-8")
             (folder / "covmeta.abc").write_text("", encoding="utf-8")
             self.assertEqual(pcp.reports(raw), [report])
+
+    def test_the_baseline_reports_a_policy_whose_code_never_ran_at_zero(self):
+        with tempfile.TemporaryDirectory() as raw:
+            folder = pathlib.Path(raw) / "cors" / "1" / "coverage" / "python"
+            folder.mkdir(parents=True)
+            baseline = folder / "baseline.json"
+            baseline.write_text(json.dumps({"files": {
+                "/app/python-executor/policies/prompt_compressor_v0/policy.py": {"executed_lines": [], "missing_lines": [3, 4]},
+            }}), encoding="utf-8")
+            self.assertEqual(pcp.reports(raw), [baseline])
+            self.assertEqual(pcp.profile_lines(pcp.reports(raw), POLICIES), [
+                f"{MOD}/prompt-compressor/src/prompt_compressor_v0/policy.py:3.1,3.2 1 0",
+                f"{MOD}/prompt-compressor/src/prompt_compressor_v0/policy.py:4.1,4.2 1 0",
+            ])
 
     def test_command_prints_the_lines(self):
         with tempfile.TemporaryDirectory() as raw:
