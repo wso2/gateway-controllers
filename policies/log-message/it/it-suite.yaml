@@ -62,15 +62,16 @@ blocks:
           - features/log_message_fault.feature
 
   # Restarting the gateway runtime would interrupt the other runners, so the restart runner has a
-  # gateway of its own. So does the large payloads runner: Docker can splice another line of the
-  # container log into a record of that size, so no other traffic may reach its gateway. The runners
-  # of this block run one after another.
+  # gateway of its own. So does the large payloads runner. The block's overlay turns off the router's
+  # access log, whose lines can split a record of that size
+  # (https://github.com/wso2/api-platform/issues/4788). The runners of this block run one after another.
   - name: log-message-restart
     parallel: 1
     components:
       - name: platform-gateway
         db:
           matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/no-access-logs.toml
       - name: testbench
     runners:
       - name: log-message-large-payloads

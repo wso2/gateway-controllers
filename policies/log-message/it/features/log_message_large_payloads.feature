@@ -22,12 +22,11 @@ Feature: Log message policy large payloads
   I want very large request and response payloads logged in full
   So that big bodies can be diagnosed from the traffic log
 
-  # These scenarios run on a gateway of their own, with nothing else sending traffic to it. A record
-  # of this size is written to the container log in 16 KiB pieces, and Docker can splice another
-  # line of the same container, such as a concurrent request's traffic log, between the pieces. The
-  # record is then no longer one line, so it cannot be read and the check waits for it until it
-  # times out. Records reach the log late, but in the order they are written. So each check ends
-  # with a fence: a later request whose records come last.
+  # These scenarios run on a gateway of their own, with the router's access log turned off. The
+  # router and the policy engine share the container's stdout, and an access line can be written into
+  # the middle of a record of this size. The record is then split and cannot be read
+  # (https://github.com/wso2/api-platform/issues/4788). Records reach the log late, but in the order
+  # they are written. So each check ends with a fence: a later request whose records come last.
 
   Background:
     Given the gateway services are running
