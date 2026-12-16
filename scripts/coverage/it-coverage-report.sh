@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -26,6 +26,11 @@
 # companion policy or at start-up. Crediting that would report coverage that no test of the policy
 # earns, so the profile takes each policy's counters from its own suite's runs alone
 # (own-suite-profile.py). A policy with no suite, or whose suite left no counters, is reported at 0%.
+#
+# The Python policies run in the Python executor, which writes coverage.py JSON reports beside the
+# counters (<raw>/<policy>/<n>/.../python/coverage-*.json). python-coverage-profile.py turns them into
+# profile lines of the policies' source, which join the Go profiles below, so a Python policy is
+# credited from its own suite in the same way.
 #
 # Output, under <out>:
 #   coverage.txt   the profile of the policies' code, the report Codecov uploads
@@ -81,6 +86,25 @@ profile "$all" "$work/all.txt"
 for list in "$work"/inputs/*; do
   profile "$(paste -sd, "$list")" "$work/suite/$(basename "$list").txt"
 done
+
+# The Python policies: every report lists every Python policy's statements, so the reports of all the
+# runs go into the profile that lists every block, and each suite's own reports into its profile.
+python3 "$here/python-coverage-profile.py" "$raw" >"$work/python-all.txt"
+if [ -s "$work/python-all.txt" ]; then
+  cat "$work/python-all.txt" >>"$work/all.txt"
+  reported=0
+  for dir in "$raw"/*/; do
+    policy="$(basename "$dir")"
+    python3 "$here/python-coverage-profile.py" "$dir" >"$work/python-suite.txt"
+    if [ -s "$work/python-suite.txt" ]; then
+      cat "$work/python-suite.txt" >>"$work/suite/$policy.txt"
+      reported=$((reported + 1))
+    fi
+  done
+  echo "added the Python policies' coverage from the executor reports of $reported suites"
+else
+  echo "no Python executor coverage reports under $raw; the Python policies are reported at 0%"
+fi
 
 python3 "$here/own-suite-profile.py" "$work" "$out/coverage.txt"
 echo "wrote $out/coverage.txt ($(($(wc -l <"$out/coverage.txt") - 1)) blocks)"
