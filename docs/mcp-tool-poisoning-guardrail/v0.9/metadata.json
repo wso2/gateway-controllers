@@ -2,7 +2,7 @@
   "name": "mcp-tool-poisoning-guardrail",
   "displayName": "MCP Tool Poisoning Guardrail",
   "version": "0.9",
-  "provider": "WSO2",
+  "provider": "Choreo Labs",
   "categories": [
     "MCP",
     "Guardrails",
