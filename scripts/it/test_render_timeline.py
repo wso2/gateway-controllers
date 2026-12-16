@@ -66,12 +66,6 @@ class FormatTests(unittest.TestCase):
     def test_a_block_name_without_its_policy_gets_the_policy_in_front(self):
         self.assertEqual("policy: other/sqlite", rt.block_name(block("policy", "other/sqlite", 1, 0, 1)))
 
-    def test_labels_are_escaped_so_a_name_cannot_inject_diagram_syntax(self):
-        text = rt.label('a"b<c>`d')
-        self.assertNotIn('"', text)
-        self.assertNotIn("<c>", text)
-        self.assertNotIn("`", text)
-
 
 class LaneTests(unittest.TestCase):
     def test_every_lane_lists_the_blocks_it_ran_in_order(self):
@@ -103,52 +97,116 @@ class LaneTests(unittest.TestCase):
         self.assertEqual((20_000, 40_000), rt.lane_totals(lane))
 
 
-class DiagramTests(unittest.TestCase):
+def gantt_tasks(graph):
+    """Return the tasks of a Gantt chart as (section, title, tag, start, end) tuples."""
+    section, tasks = None, []
+    for line in graph.splitlines():
+        line = line.strip()
+        if line.startswith("section "):
+            section = line[len("section "):]
+        elif " : " in line and re.search(r", b\d+, ", line):
+            title, rest = line.split(" : ", 1)
+            tag, _, start, end = [part.strip() for part in rest.split(",")]
+            tasks.append((section, title, tag, start, end))
+    return tasks
+
+
+class GanttTests(unittest.TestCase):
     def setUp(self):
         self.graph = mermaid_blocks(rt.render(report()))[0]
+        self.tasks = gantt_tasks(self.graph)
 
-    def test_draws_a_lane_for_every_slot(self):
-        self.assertTrue(self.graph.startswith("flowchart LR\n"))
-        self.assertIn('subgraph lane1["Lane 1"]', self.graph)
-        self.assertIn('subgraph lane2["Lane 2"]', self.graph)
+    def test_draws_a_gantt_chart_with_a_section_for_every_lane(self):
+        self.assertIn("\ngantt\n", self.graph)
+        self.assertIn("section Lane 1", self.graph)
+        self.assertIn("section Lane 2", self.graph)
+        self.assertNotIn("flowchart", self.graph)
 
-    def test_every_block_shows_its_name_time_and_start_and_end(self):
-        self.assertIn("✅ cors/sqlite<br/>1m 30s<br/>0:00 → 1:30", self.graph)
-        self.assertIn("❌ basic-auth/postgres<br/>40s<br/>1:40 → 2:20", self.graph)
+    def test_every_block_is_a_bar_from_its_start_to_its_end_in_its_lane(self):
+        self.assertIn(("Lane 1", "cors/sqlite (1m 30s)", "done", "2024-01-01 00:00:00", "2024-01-01 00:01:30"), self.tasks)
+        self.assertIn(("Lane 1", "basic-auth/sqlite (30s)", "done", "2024-01-01 00:01:30", "2024-01-01 00:02:00"), self.tasks)
+        self.assertIn(("Lane 2", "cors/postgres (1m 40s)", "done", "2024-01-01 00:00:00", "2024-01-01 00:01:40"), self.tasks)
 
-    def test_a_failed_block_is_drawn_red(self):
-        self.assertRegex(self.graph, r'r2b1\("❌ basic-auth/postgres.*"\):::fail')
-        self.assertRegex(self.graph, r'r1b0\("✅ cors/sqlite.*"\):::pass')
+    def test_a_lane_lists_its_blocks_in_the_order_it_ran_them(self):
+        lane_one = [title for section, title, *_ in self.tasks if section == "Lane 1"]
+        self.assertEqual(["cors/sqlite (1m 30s)", "basic-auth/sqlite (30s)"], lane_one)
 
-    def test_each_lane_ends_with_its_completion_time(self):
-        self.assertIn("Lane 1 done<br/>finished at 2m 0s · busy 2m 0s<br/>2 blocks", self.graph)
-        self.assertIn("Lane 2 done<br/>finished at 2m 20s · busy 2m 20s<br/>2 blocks", self.graph)
+    def test_a_failed_block_is_tagged_crit_and_a_passed_one_done(self):
+        tags = {title: tag for _, title, tag, *_ in self.tasks}
+        self.assertEqual("crit", tags["basic-auth/postgres (40s)"])
+        self.assertEqual("done", tags["cors/sqlite (1m 30s)"])
 
-    def test_the_run_start_and_end_cards_carry_the_whole_run(self):
-        self.assertIn("Run start<br/>gateway 1.2.0<br/>gateway built in 3m 10s<br/>2 lanes", self.graph)
-        self.assertIn("All blocks done<br/>4 blocks · 3 passed · 1 failed<br/>total 2m 25s", self.graph)
+    def test_the_bar_ids_are_unique(self):
+        ids = re.findall(r", (b\d+), ", self.graph)
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(4, len(ids))
 
-    def test_arrows_chain_the_start_the_blocks_of_a_lane_and_the_end(self):
-        for edge in ("start --> r1b0", "r1b0 --> r1b1", "r1b1 --> r1end", "r1end --> done",
-                     "start --> r2b0", "r2b0 --> r2b1", "r2b1 --> r2end", "r2end --> done"):
-            self.assertIn(edge, self.graph)
+    def test_a_block_under_a_second_is_drawn_a_second_long(self):
+        blocks = [block("a", "a/x", 1, 2_000, 300)]
+        task = gantt_tasks(mermaid_blocks(rt.render(report(blocks=blocks)))[0])[0]
+        self.assertEqual(("2024-01-01 00:00:02", "2024-01-01 00:00:03"), task[3:])
+        self.assertIn("(0s)", task[1])
 
-    def test_draws_no_bar_chart(self):
+    def test_a_block_is_rounded_out_to_whole_seconds(self):
+        blocks = [block("a", "a/x", 1, 1_900, 1_300)]
+        task = gantt_tasks(mermaid_blocks(rt.render(report(blocks=blocks)))[0])[0]
+        self.assertEqual(("2024-01-01 00:00:01", "2024-01-01 00:00:04"), task[3:])
+
+    def test_characters_the_chart_reads_as_syntax_are_taken_out_of_a_name(self):
+        self.assertEqual("a-b c, d", rt.gantt_text("a:b #c; d"))
+        blocks = [block("p", "p/a:b", 1, 0, 5000)]
+        graph = mermaid_blocks(rt.render(report(blocks=blocks)))[0]
+        self.assertIn("p/a-b (5s) : done", graph)
+
+    def test_the_axis_shows_minutes_and_seconds_until_the_run_passes_an_hour(self):
+        self.assertIn("axisFormat %M:%S", self.graph)
+        long_run = [block("a", "a/x", 1, 0, 4_000_000)]
+        self.assertIn("axisFormat %H:%M", mermaid_blocks(rt.render(report(blocks=long_run)))[0])
+
+    def test_the_colours_mark_a_passed_block_green_and_a_failed_one_red(self):
+        self.assertIn("doneTaskBorderColor': '#1a7f37'", self.graph)
+        self.assertIn("critBorderColor': '#cf222e'", self.graph)
+
+    def test_a_run_section_marks_the_start_and_the_end_of_the_whole_run(self):
+        self.assertIn("section Run\n    Run start : milestone, m0, 2024-01-01 00:00:00, 0s\n"
+                      "    Run end (2m 25s) : milestone, m1, 2024-01-01 00:02:25, 0s\n    section Lane 1", self.graph)
+
+    def test_the_run_ends_at_its_last_block_when_that_is_later_than_the_wall_time(self):
+        blocks = [block("a", "a/x", 1, 0, 200_000)]
+        graph = mermaid_blocks(rt.render(report(blocks=blocks, wallMs=145_000)))[0]
+        self.assertIn("Run end (3m 20s) : milestone, m1, 2024-01-01 00:03:20, 0s", graph)
+
+    def test_the_milestones_are_not_counted_as_blocks(self):
+        self.assertEqual(4, len(self.tasks))
+        self.assertNotIn("Run", [section for section, *_ in self.tasks])
+
+    def test_every_split_chart_carries_the_bounds_of_the_whole_run_and_its_axis(self):
+        blocks = [block(f"policy-{lane:02d}", f"policy-{lane:02d}/block-{i:02d}", lane, i * 1000, 900)
+                  for lane in range(1, 41) for i in range(30)]
+        blocks.append(block("late", "late/x", 41, 0, 3_700_000))
+        text = rt.render(report(blocks=blocks, blockParallel=41, wallMs=30_000))
+        graphs = [g for g in mermaid_blocks(text) if "\ngantt\n" in g]
+        self.assertGreater(len(graphs), 1)
+        for graph in graphs:
+            self.assertIn("Run start : milestone, m0, 2024-01-01 00:00:00, 0s", graph)
+            self.assertIn("Run end (1h 1m 40s) : milestone, m1, 2024-01-01 01:01:40, 0s", graph)
+            self.assertIn("axisFormat %H:%M", graph)
+
+    def test_draws_no_cpu_chart_without_samples(self):
         self.assertNotIn("xychart", rt.render(report()))
 
-    def test_a_run_with_many_lanes_is_split_into_diagrams_the_summary_can_render(self):
+    def test_a_run_with_many_lanes_is_split_into_charts_the_summary_can_render(self):
         blocks = [block(f"policy-{lane:02d}", f"policy-{lane:02d}/block-{i:02d}", lane, i * 1000, 900)
                   for lane in range(1, 41) for i in range(30)]
         text = rt.render(report(blocks=blocks, blockParallel=40, wallMs=30_000))
-        graphs = mermaid_blocks(text)
+        graphs = [g for g in mermaid_blocks(text) if "\ngantt\n" in g]
         self.assertGreater(len(graphs), 1)
         for graph in graphs:
             self.assertLessEqual(len(graph), rt.MAX_DIAGRAM_CHARS)
-            self.assertLessEqual(graph.count(" --> "), rt.MAX_DIAGRAM_EDGES)
-            self.assertIn("Run start", graph)
-            self.assertIn("All blocks done", graph)
-        drawn = sorted(int(n) for graph in graphs for n in re.findall(r"subgraph lane(\d+)\[", graph))
+        self.assertIn("lanes 1 to ", graphs[0])
+        drawn = sorted(int(n) for graph in graphs for n in re.findall(r"section Lane (\d+)", graph))
         self.assertEqual(list(range(1, 41)), drawn)
+        self.assertEqual(1200, sum(len(gantt_tasks(graph)) for graph in graphs))
 
 
 SAMPLES = [
@@ -157,6 +215,43 @@ SAMPLES = [
     {"atMs": 100_000, "cpuPercent": 60, "memUsedMb": 8192, "memTotalMb": 16384},
     {"atMs": 140_000, "cpuPercent": 30, "memUsedMb": 5120, "memTotalMb": 16384},
 ]
+
+
+class GanttThemeTests(unittest.TestCase):
+    """The chart shows on a light or a dark page, so what falls on the page must read on both."""
+
+    def theme(self):
+        return dict(re.findall(r"'(\w+)': '([^']*)'", rt.GANTT_THEME))
+
+    def test_the_text_on_the_page_is_a_mid_tone_that_reads_on_light_and_dark(self):
+        theme = self.theme()
+        for name in ("textColor", "titleColor", "sectionTitleColor", "taskTextOutsideColor", "taskTextDarkColor"):
+            self.assertEqual(rt.PAGE_TEXT, theme[name], name)
+
+    def test_the_vertical_grid_lines_are_set_by_a_rule_and_contrast_with_a_light_and_a_dark_page(self):
+        css = self.theme()["themeCSS"]
+        self.assertIn(f".grid .tick line {{ stroke: {rt.GRID_LINE}; }}", css)
+        self.assertIn(".grid .tick { opacity: 1; }", css)
+
+        def luminance(colour):
+            channels = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            r, g, b = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+        for page in ("#ffffff", "#0d1117"):
+            light, dark = sorted((luminance(rt.GRID_LINE), luminance(page)), reverse=True)
+            self.assertGreaterEqual((light + 0.05) / (dark + 0.05), 3, page)
+
+    def test_the_lane_bands_are_transparent_so_the_page_shows_through(self):
+        theme = self.theme()
+        for name in ("sectionBkgColor", "sectionBkgColor2", "altSectionBkgColor"):
+            self.assertEqual("transparent", theme[name], name)
+
+    def test_the_bars_keep_their_own_fill_and_text(self):
+        theme = self.theme()
+        self.assertEqual("#ffffff", theme["doneTaskBkgColor"])
+        self.assertEqual("#1a7f37", theme["doneTaskBorderColor"])
+        self.assertEqual("#cf222e", theme["critBorderColor"])
 
 
 class LoadTests(unittest.TestCase):
@@ -174,45 +269,82 @@ class LoadTests(unittest.TestCase):
 
     def test_there_is_no_load_without_samples(self):
         self.assertIsNone(rt.load([], 0, 10))
-        self.assertEqual("", rt.load_line(None))
 
     def test_gigabytes_have_one_decimal(self):
         self.assertEqual("9.0 GB", rt.gigabytes(9216))
         self.assertEqual("0.5 GB", rt.gigabytes(512))
 
 
-class DiagramLoadTests(unittest.TestCase):
+class MachineChartTests(unittest.TestCase):
     def setUp(self):
         self.report = report(samples=SAMPLES, cores=4)
         self.text = rt.render(self.report)
-        self.graph = mermaid_blocks(self.text)[0]
+        self.charts = [g for g in mermaid_blocks(self.text) if g.startswith("xychart-beta")]
 
-    def test_every_block_shows_the_machines_cpu_and_ram_while_it_ran(self):
-        self.assertIn("cors/sqlite<br/>1m 30s<br/>0:00 → 1:30<br/>CPU 45% · RAM 9.0 GB", self.graph)
-        self.assertIn("basic-auth/postgres<br/>40s<br/>1:40 → 2:20<br/>CPU 45% · RAM 8.0 GB", self.graph)
+    def test_draws_a_cpu_chart_and_a_ram_chart(self):
+        self.assertEqual(2, len(self.charts))
+        self.assertIn('y-axis "CPU %" 0 --> 100', self.charts[0])
+        self.assertIn('y-axis "RAM GB" 0 --> 16', self.charts[1])
+        self.assertIn("the machine has 16 GB", self.charts[1])
 
-    def test_every_lane_shows_its_cpu_and_ram_over_its_whole_run(self):
-        self.assertIn("Lane 1 done<br/>finished at 2m 0s · busy 2m 0s<br/>2 blocks<br/>CPU 50% · RAM 9.0 GB", self.graph)
+    def test_the_charts_run_along_the_time_of_the_whole_run(self):
+        for chart in self.charts:
+            self.assertIn('x-axis "minutes into the run" 0 --> 2.4', chart)
 
-    def test_the_start_card_names_the_machine(self):
-        self.assertIn("machine: 4 cores · 16.0 GB RAM", self.graph)
+    def test_every_window_keeps_its_peak(self):
+        self.assertIn("line [10, 80, 60, 30]", self.charts[0])
+        self.assertIn("line [4.0, 9.0, 8.0, 5.0]", self.charts[1])
 
-    def test_the_end_card_carries_the_load_of_the_whole_run(self):
-        self.assertIn("CPU avg 45% · peak 80%<br/>RAM avg 6.5 GB · peak 9.0 GB", self.graph)
+    def test_a_long_run_is_reduced_to_a_bounded_number_of_points_keeping_the_spikes(self):
+        samples = [{"atMs": i * 5000, "cpuPercent": 100 if i == 301 else 20, "memUsedMb": 1024, "memTotalMb": 8192}
+                   for i in range(600)]
+        points = rt.chart_points(samples, 3_000_000)
+        self.assertEqual(rt.MAX_CHART_POINTS, len(points))
+        self.assertEqual(100, max(cpu for cpu, _ in points))
+
+    def test_a_window_without_a_sample_repeats_the_one_before_it(self):
+        samples = [{"atMs": 0, "cpuPercent": 50, "memUsedMb": 1024, "memTotalMb": 8192},
+                   {"atMs": 100_000, "cpuPercent": 10, "memUsedMb": 2048, "memTotalMb": 8192}]
+        self.assertEqual([(50, 1024), (10, 2048)], rt.chart_points(samples, 100_000))
+
+    def test_a_leading_window_without_a_sample_takes_the_first_one_that_has_a_sample(self):
+        samples = [{"atMs": 5100, "cpuPercent": 10, "memUsedMb": 1024, "memTotalMb": 8192},
+                   {"atMs": 10100, "cpuPercent": 30, "memUsedMb": 2048, "memTotalMb": 8192}]
+        self.assertEqual([(30, 2048), (30, 2048)], rt.chart_points(samples, 10_200))
+
+    def test_the_chart_axis_ends_where_the_run_ends(self):
+        samples = [{"atMs": 5000, "cpuPercent": 10, "memUsedMb": 1024, "memTotalMb": 8192},
+                   {"atMs": 10000, "cpuPercent": 20, "memUsedMb": 1024, "memTotalMb": 8192}]
+        charts = rt.machine_charts(report(samples=samples, wallMs=14_000))
+        self.assertIn('x-axis "minutes into the run" 0 --> 0.233', charts)
+
+    def test_there_is_no_chart_without_two_samples(self):
+        self.assertEqual("", rt.machine_charts(report(samples=SAMPLES[:1])))
+        self.assertEqual("", rt.machine_charts(report()))
+
+
+class LoadTableTests(unittest.TestCase):
+    def setUp(self):
+        self.text = rt.render(report(samples=SAMPLES, cores=4))
 
     def test_a_table_gives_the_load_of_the_whole_run(self):
         self.assertIn("| 4 | 16.0 GB | 45% | 80% | 6.5 GB | 9.0 GB |", self.text)
 
+    def test_the_block_table_gives_every_blocks_cpu_and_ram_slowest_first(self):
+        self.assertIn("| cors/sqlite | 1 | ✅ | 0:00 | 1:30 | 1m 30s | 45% | 9.0 GB |", self.text)
+        self.assertIn("| basic-auth/postgres | 2 | ❌ | 1:40 | 2:20 | 40s | 45% | 8.0 GB |", self.text)
+        self.assertLess(self.text.index("| cors/postgres |"), self.text.index("| basic-auth/sqlite |"))
+
     def test_a_timeline_without_samples_shows_no_cpu_or_ram(self):
         text = rt.render(report())
-        self.assertNotIn("CPU", mermaid_blocks(text)[0])
         self.assertNotIn("Machine during the run", text)
+        self.assertIn("| cors/sqlite | 1 | ✅ | 0:00 | 1:30 | 1m 30s |  |  |", text)
 
     def test_a_timeline_from_before_samples_existed_still_renders(self):
         old = report()
         old.pop("samples", None)
         old.pop("cores", None)
-        self.assertIn("flowchart LR", rt.render(old))
+        self.assertIn("\ngantt\n", rt.render(old))
 
 
 class SuiteTests(unittest.TestCase):
@@ -235,7 +367,7 @@ class SuiteTests(unittest.TestCase):
 class RenderTests(unittest.TestCase):
     def test_summarises_the_run(self):
         text = rt.render(report())
-        self.assertIn("### Integration suites on gateway 1.2.0: execution map", text)
+        self.assertIn("### Integration suites on gateway 1.2.0: time graph", text)
         self.assertIn("| Gateway build | 3m 10s |", text)
         self.assertIn("| Blocks | 4 (3 passed, 1 failed) |", text)
         self.assertIn("1 with nothing to run on this version", text)
@@ -282,7 +414,7 @@ class MainTests(unittest.TestCase):
             path.write_text(json.dumps(report()), encoding="utf-8")
             code, text = self.run_main(path)
         self.assertEqual(0, code)
-        self.assertIn("### Integration suites on gateway 1.2.0", text)
+        self.assertIn("### Integration suites on gateway 1.2.0: time graph", text)
 
     def test_a_missing_file_prints_a_note_and_still_exits_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
