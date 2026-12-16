@@ -28,7 +28,11 @@ import (
 	"strings"
 )
 
-const xsiNS = "http://www.w3.org/2001/XMLSchema-instance"
+const (
+	xsiNS = "http://www.w3.org/2001/XMLSchema-instance"
+	// xmlNS is the namespace encoding/xml gives the reserved xml: prefix.
+	xmlNS = "http://www.w3.org/XML/1998/namespace"
+)
 
 var doctypeMarker = []byte("<!doctype")
 
@@ -38,6 +42,19 @@ type xmlNode struct {
 	attrs    []xml.Attr
 	children []*xmlNode
 	text     strings.Builder
+	// preserveSpace is the effective xml:space="preserve", inherited from the
+	// nearest ancestor that sets xml:space.
+	preserveSpace bool
+}
+
+// xmlSpace returns the element's own xml:space setting, if it has one.
+func xmlSpace(attrs []xml.Attr) (preserve, set bool) {
+	for _, a := range attrs {
+		if a.Name.Space == xmlNS && a.Name.Local == "space" {
+			return strings.TrimSpace(a.Value) == "preserve", true
+		}
+	}
+	return false, false
 }
 
 func (n *xmlNode) child(space, local string) *xmlNode {
@@ -76,6 +93,12 @@ func parseXML(data []byte) (*xmlNode, error) {
 				return nil, errTooComplex
 			}
 			node := &xmlNode{name: t.Name, attrs: t.Attr}
+			if len(stack) > 0 {
+				node.preserveSpace = stack[len(stack)-1].preserveSpace
+			}
+			if preserve, set := xmlSpace(t.Attr); set {
+				node.preserveSpace = preserve
+			}
 			if len(stack) == 0 {
 				if root != nil {
 					return nil, errors.New("response has more than one root element")
@@ -170,12 +193,13 @@ func isNil(n *xmlNode) bool {
 	return false
 }
 
-// dataAttrs returns the attributes that carry data: namespace declarations and
-// xsi:* typing hints are XML plumbing, not part of the payload.
+// dataAttrs returns the attributes that carry data: namespace declarations,
+// xsi:* typing hints and xml:space are XML plumbing, not part of the payload.
 func dataAttrs(n *xmlNode) []xml.Attr {
 	var out []xml.Attr
 	for _, a := range n.attrs {
-		if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") || a.Name.Space == xsiNS {
+		if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") || a.Name.Space == xsiNS ||
+			(a.Name.Space == xmlNS && a.Name.Local == "space") {
 			continue
 		}
 		out = append(out, a)
@@ -189,7 +213,8 @@ func dataAttrs(n *xmlNode) []xml.Attr {
 //
 // A leaf's text is its value and is kept verbatim, leading and trailing
 // whitespace included. Text beside child elements is usually indentation, so
-// it is trimmed there and dropped when nothing else remains.
+// it is trimmed there and dropped when nothing else remains, unless
+// xml:space="preserve" applies to the element.
 func (w *jsonWriter) writeNode(n *xmlNode) {
 	if isNil(n) {
 		w.buf.WriteString("null")
@@ -198,7 +223,13 @@ func (w *jsonWriter) writeNode(n *xmlNode) {
 	attrs := dataAttrs(n)
 	text := n.text.String()
 	if len(n.children) > 0 {
-		text = strings.TrimSpace(text)
+		if n.preserveSpace {
+			if strings.TrimSpace(text) == "" {
+				text = "" // indentation only, even under preserve
+			}
+		} else {
+			text = strings.TrimSpace(text)
+		}
 	}
 	if len(n.children) == 0 && len(attrs) == 0 {
 		w.writeScalar(text)

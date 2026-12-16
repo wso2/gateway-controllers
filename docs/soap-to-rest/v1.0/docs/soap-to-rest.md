@@ -198,8 +198,8 @@ every placeholder as above, and use only the three placeholder sources.
 * **Response**: a SOAP response (`text/xml`, `application/soap+xml` or `application/xml`) is
   parsed and the first element of `soap:Body` is converted to JSON. Attributes become `@name`
   members, text beside child elements becomes `#text`, and namespace prefixes are dropped. A leaf
-  element's text is kept exactly, including leading and trailing spaces; whitespace between child
-  elements is treated as indentation and dropped. `xsi:nil="true"` (or `"1"`) becomes `null`.
+  element's text is kept exactly, including leading and trailing spaces. Text beside child
+  elements is trimmed as indentation, unless `xml:space="preserve"` applies to the element. `xsi:nil="true"` (or `"1"`) becomes `null`.
   Values are strings unless `inferTypes` is on. An empty body returns `{}`.
 * **Faults**: a `soap:Fault` becomes `{"error":"SOAP Fault","message":"The backend service returned a fault."}`
   with the configured status; with `exposeFaultDetails` the body adds `faultCode`, `faultString`

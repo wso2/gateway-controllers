@@ -166,9 +166,41 @@ func nameHasSentinel(n xml.Name) bool {
 }
 
 // insideCDATA reports whether the template text before a placeholder leaves a
-// CDATA section open.
+// CDATA section open. It follows comments and CDATA sections in order, so a
+// "<![CDATA[" inside a comment, or a "-->" inside CDATA, is plain content.
 func insideCDATA(preceding string) bool {
-	return strings.LastIndex(preceding, "<![CDATA[") > strings.LastIndex(preceding, "]]>")
+	const (
+		commentOpen, commentClose = "<!--", "-->"
+		cdataOpen, cdataClose     = "<![CDATA[", "]]>"
+	)
+	inComment, inCDATA := false, false
+	for i := 0; i < len(preceding); {
+		rest := preceding[i:]
+		switch {
+		case inComment:
+			if strings.HasPrefix(rest, commentClose) {
+				inComment = false
+				i += len(commentClose)
+				continue
+			}
+		case inCDATA:
+			if strings.HasPrefix(rest, cdataClose) {
+				inCDATA = false
+				i += len(cdataClose)
+				continue
+			}
+		case strings.HasPrefix(rest, commentOpen):
+			inComment = true
+			i += len(commentOpen)
+			continue
+		case strings.HasPrefix(rest, cdataOpen):
+			inCDATA = true
+			i += len(cdataOpen)
+			continue
+		}
+		i++
+	}
+	return inCDATA
 }
 
 // templateInput carries the values a template can reference.

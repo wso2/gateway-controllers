@@ -268,6 +268,8 @@ func TestTemplateAllowsTextAndAttributeValues(t *testing.T) {
 		`<Op a="[[query.a]]">[[body.x]]</Op>`,
 		`<Op><![CDATA[literal]]>[[body.x]]</Op>`,
 		`<Op><!-- note --><A>[[path.id]]</A></Op>`,
+		`<Op><!-- <![CDATA[ in a comment --><Value>[[body.x]]</Value></Op>`,
+		`<Op><![CDATA[ a --> b ]]><Value>[[body.x]]</Value></Op>`,
 	} {
 		if _, err := compileTemplate(src); err != nil {
 			t.Errorf("expected %q to compile, got %v", src, err)
@@ -290,6 +292,7 @@ func TestTemplateCompileErrors(t *testing.T) {
 		"attribute name":       `<Op [[body.name]]="v"/>`,
 		"comment":              `<Op><!-- [[body.x]] --></Op>`,
 		"CDATA":                `<Op><![CDATA[ [[body.x]] ]]></Op>`,
+		"CDATA after comment":  `<Op><!-- c --><![CDATA[ [[body.x]] ]]></Op>`,
 	}
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -508,6 +511,16 @@ func TestResponseKeepsLeafWhitespace(t *testing.T) {
 	xmlBody := envelope11("<GetResponse>\n  <Name> A </Name>\n  <Tag kind=\"k\"> B </Tag>\n  <Blank>  </Blank>\n  <Box>\n    <In>1</In>\n  </Box>\n</GetResponse>")
 	mods := runResponse(t, p, responseCtx(200, "text/xml", xmlBody))
 	assertJSON(t, mods.Body, `{"Name":" A ","Tag":{"@kind":"k","#text":" B "},"Blank":"  ","Box":{"In":"1"}}`)
+}
+
+func TestResponsePreservesMixedTextWithXMLSpace(t *testing.T) {
+	p := newPolicy(t, phoneParams())
+	xmlBody := envelope11(`<R><Value xml:space="preserve"> A <Child/> B </Value>` +
+		`<Plain> A <Child/> B </Plain>` +
+		`<Outer xml:space="preserve"><Inner> C <X/></Inner><Reset xml:space="default"> D <X/></Reset></Outer></R>`)
+	mods := runResponse(t, p, responseCtx(200, "text/xml", xmlBody))
+	assertJSON(t, mods.Body, `{"R":{"Value":{"Child":"","#text":" A  B "},"Plain":{"Child":"","#text":"A  B"},`+
+		`"Outer":{"Inner":{"X":"","#text":" C "},"Reset":{"X":"","#text":"D"}}}}`)
 }
 
 func TestResponseOptions(t *testing.T) {
