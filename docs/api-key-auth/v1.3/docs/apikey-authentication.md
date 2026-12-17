@@ -14,7 +14,7 @@ The API Key Authentication policy validates API keys to secure APIs by verifying
 - Optional prefix stripping from API key value before validation (e.g., `Bearer `)
 - Pre-generated key validation against gateway-managed key lists
 - Request context enrichment with authentication metadata
-- Exposes the authenticating key's identity (ID, name, owner) as auth properties, never the key value
+- Exposes the authenticating key's ID as an auth property, never the key value
 - Issuer-based key validation via system configuration
 - Streaming-compatible request processing (header-phase only)
 
@@ -293,8 +293,6 @@ value then becomes the rate-limit key, and appears in debug logs and the request
   | Property | Value |
   |----------|-------|
   | `APIKeyID` | The key's unique ID. It stays the same when the key is regenerated. |
-  | `APIKeyName` | The key's name, unique within the API. |
-  | `APIKeyOwner` | The user who created the key. Empty if not recorded. |
   | `APIKeyOperations` | The operations the key may call (`*`, or a JSON array). |
   | `ApplicationID`, `ApplicationName` | The application the key belongs to, when one is mapped. |
 
