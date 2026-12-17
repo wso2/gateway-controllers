@@ -33,6 +33,7 @@ The report also lists the policies below the 80% minimum, lowest first.
 Usage:
   summarize-coverage.py coverage/coverage.txt >> "$GITHUB_STEP_SUMMARY"
   summarize-coverage.py --collapse coverage/coverage.txt   # full table folded, for a PR comment
+  summarize-coverage.py --unit coverage/unit.txt           # the report of the unit tests
 """
 
 import re
@@ -92,7 +93,7 @@ def percent(covered, total):
     return 100.0 * covered / total if total else 0.0
 
 
-def render(totals, collapse=False):
+def render(totals, collapse=False, kind="integration"):
     """Render the report. `collapse` folds the full table into a <details> block, which keeps a
     70-row table from filling a pull request comment."""
     covered = sum(c for c, _ in totals.values())
@@ -102,7 +103,7 @@ def render(totals, collapse=False):
         key=lambda p: (percent(*totals[p]), p),
     )
     out = [
-        "## Policy integration-test coverage",
+        f"## Policy {kind}-test coverage",
         "",
         f"**Global coverage: {percent(covered, total):.1f}%** "
         f"({covered:,} of {total:,} statements, {len(totals)} policies)",
@@ -128,7 +129,7 @@ def render(totals, collapse=False):
 
 
 def main(argv):
-    args = [a for a in argv[1:] if a != "--collapse"]
+    args = [a for a in argv[1:] if a not in ("--collapse", "--unit")]
     if len(args) != 1:
         print(__doc__, file=sys.stderr)
         return 2
@@ -137,7 +138,7 @@ def main(argv):
     if not totals:
         print(f"no policy coverage found in {args[0]}", file=sys.stderr)
         return 1
-    print(render(totals, collapse="--collapse" in argv))
+    print(render(totals, collapse="--collapse" in argv, kind="unit" if "--unit" in argv else "integration"))
     return 0
 
 

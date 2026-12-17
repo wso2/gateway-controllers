@@ -1,9 +1,10 @@
 name: Policy Code Coverage (main)
 
-# Keeps the coverage of main current in Codecov, so that the coverage of a pull request is compared
-# with it. Pull requests report their own coverage from the latest-gateway leg of it.yml, which
-# builds the gateway with every policy instrumented and uploads the same report; nothing here runs
-# for a pull request. The run is the one of that leg: the latest gateway, whose policy engine can be
+# Keeps the unit and integration coverage of main current, in Codecov and as the coverage-main-*
+# artifacts that the coverage comment of a pull request is compared with (the coverage-report job of
+# it.yml reads them from the last run here that succeeded). Pull requests report their own coverage
+# from it.yml: its unit-test job, and its latest-gateway leg, which builds the gateway with every
+# policy instrumented and uploads the same report; nothing here runs for a pull request. The run is the one of that leg: the latest gateway, whose policy engine can be
 # built with coverage, on SQLite alone, because the database does not change which policy code runs.
 on:
   workflow_dispatch:
@@ -131,6 +132,16 @@ jobs:
           flags: integration
           fail_ci_if_error: false
 
+      # Kept long enough that a pull request always finds the coverage of main, however long main
+      # goes without a change to the policies.
+      - name: Upload the integration coverage of main
+        if: always() && hashFiles('coverage/coverage.txt') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-main-integration
+          path: coverage/coverage.txt
+          retention-days: 90
+
       - name: Upload the test output
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -141,3 +152,49 @@ jobs:
             coverage/coverage.txt
           if-no-files-found: ignore
           retention-days: 7
+
+  # The unit tests of every Go policy module, with coverage. A failing test is reported, not fatal.
+  unit:
+    name: Unit coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout gateway-controllers
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: |
+            policies/*/go.sum
+            policies/*/v*/go.sum
+
+      - name: Run the unit tests with coverage
+        continue-on-error: true
+        run: python3 scripts/coverage/unit-coverage.py coverage --jobs 4
+
+      - name: Summarise policy-wise unit coverage
+        if: always() && hashFiles('coverage/unit.txt') != ''
+        run: python3 scripts/coverage/summarize-coverage.py --unit coverage/unit.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unit coverage to Codecov
+        if: always() && hashFiles('coverage/unit.txt') != ''
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          disable_search: true
+          files: coverage/unit.txt
+          flags: unit
+          fail_ci_if_error: false
+
+      - name: Upload the unit coverage of main
+        if: always() && hashFiles('coverage/unit.txt') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-main-unit
+          path: |
+            coverage/unit.txt
+            coverage/unit-results.json
+          retention-days: 90

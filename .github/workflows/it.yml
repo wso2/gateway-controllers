@@ -57,6 +57,8 @@ jobs:
           python3 scripts/it/test_annotate_failures.py
           python3 scripts/coverage/test_summarize_coverage.py
           python3 scripts/coverage/test_own_suite_profile.py
+          python3 scripts/coverage/test_unit_coverage.py
+          python3 scripts/coverage/test_pr_comment.py
           make validate-codecov-config
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             python3 scripts/it/changed-policies.py --policies all
@@ -90,6 +92,73 @@ jobs:
         env:
           POLICIES: ${{ needs.detect.outputs.policies }}
         run: make it-standards POLICIES="$POLICIES"
+
+  # The unit tests of every Go policy module, with coverage. A failing test is reported, as an
+  # annotation and in the pull request comment, but does not fail the job.
+  unit-test:
+    name: Policy unit tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout gateway-controllers
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: |
+            policies/*/go.sum
+            policies/*/v*/go.sum
+
+      - name: Run the unit tests with coverage
+        id: unit
+        continue-on-error: true
+        run: python3 scripts/coverage/unit-coverage.py coverage --jobs 4
+
+      # Test names come from the code under test, so only their shape reaches the annotation.
+      - name: Annotate the failed unit tests
+        if: always() && steps.unit.outcome == 'failure' && hashFiles('coverage/unit-results.json') != ''
+        run: |
+          python3 - <<'PY'
+          import json, re
+          with open("coverage/unit-results.json", encoding="utf-8") as f:
+              results = json.load(f)
+          for policy, result in sorted(results.items()):
+              if result.get("passed", True):
+                  continue
+              tests = ", ".join(re.sub(r"[^A-Za-z0-9_./-]", "?", t)[:100] for t in result.get("failed", []))
+              policy = re.sub(r"[^A-Za-z0-9_./-]", "?", policy)
+              print(f"::warning title=Unit tests of {policy}::{tests or 'the tests could not be built'}")
+          PY
+
+      - name: Summarise policy-wise unit coverage
+        if: always() && hashFiles('coverage/unit.txt') != ''
+        continue-on-error: true
+        run: python3 scripts/coverage/summarize-coverage.py --unit coverage/unit.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unit coverage to Codecov
+        if: always() && hashFiles('coverage/unit.txt') != ''
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          disable_search: true
+          files: coverage/unit.txt
+          flags: unit
+          fail_ci_if_error: false
+
+      - name: Upload the unit coverage
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-coverage
+          path: |
+            coverage/unit.txt
+            coverage/unit-results.json
+            coverage/unit-logs
+          if-no-files-found: ignore
+          retention-days: 7
 
   integration-test:
     name: Gateway Integration (${{ matrix.gateway_version }})
@@ -161,6 +230,7 @@ jobs:
           docker pull "ghcr.io/wso2/api-platform/testbench:${version#v}"
 
       - name: Run the integration suites of the selected policies
+        id: suites
         working-directory: gateway-controllers
         shell: bash
         env:
@@ -229,31 +299,16 @@ jobs:
         working-directory: gateway-controllers
         run: python3 scripts/coverage/summarize-coverage.py coverage/coverage.txt | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # The text of the pull request comment: the global figure, the policies under the minimum and
-      # the full per-policy table. It is only written here and handed to the comment job below as a
-      # file, so that the job holding the write permission runs no code of the pull request. A pull
-      # request from a fork gets a read-only token and no comment; Codecov's own comment (see
-      # `comment` in codecov.yml, which needs the Codecov app and CODECOV_TOKEN) is its report.
-      - name: Prepare the pull request comment
-        id: comment
-        if: >-
-          always() && matrix.coverage && steps.coverage.outcome == 'success'
-          && github.event_name == 'pull_request'
-          && github.event.pull_request.head.repo.full_name == github.repository
-        continue-on-error: true
-        working-directory: gateway-controllers
-        run: |
-          mkdir -p coverage/comment
-          { echo '<!-- policy-code-coverage -->'; python3 scripts/coverage/summarize-coverage.py --collapse coverage/coverage.txt; } > coverage/comment/comment.md
-
-      - name: Upload the pull request comment
-        if: always() && steps.comment.outcome == 'success'
+      # The coverage-report job below writes the pull request comment from it. The outcome of the
+      # suites goes with it: a failed block left its counters out, so the figures are incomplete.
+      - name: Upload the integration coverage
+        if: always() && matrix.coverage && steps.coverage.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-comment
-          path: gateway-controllers/coverage/comment/comment.md
-          retention-days: 1
+          name: integration-coverage-${{ steps.suites.outcome }}
+          path: gateway-controllers/coverage/coverage.txt
+          retention-days: 7
 
       - name: Warn when the Codecov token is missing
         if: always() && matrix.coverage && steps.coverage.outcome == 'success'
@@ -323,41 +378,79 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Posts the comment prepared by the coverage leg. It checks out nothing and runs no code of the
-  # pull request: it downloads one text file and sends it with the gh CLI, so the
-  # pull-requests: write token it holds is out of reach of the pull request. It runs only for a pull
-  # request from this repository; a fork's token cannot write.
-  coverage-comment:
-    name: Coverage pull request comment
-    needs: integration-test
-    if: >-
-      always() && github.event_name == 'pull_request'
-      && github.event.pull_request.head.repo.full_name == github.repository
+  # Writes the pull request comment: the unit and integration coverage of this run, compared with
+  # main's. It only writes a file; coverage-comment.yml posts it after this workflow ends, from this
+  # repository's main, so a pull request from a fork gets the comment too.
+  coverage-report:
+    name: Coverage report
+    needs: [unit-test, integration-test]
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    # actions: read lets the token download main's coverage from the coverage.yml runs.
     permissions:
-      pull-requests: write
+      contents: read
+      actions: read
     steps:
-      # The comment exists only when the coverage leg got as far as writing it.
-      - name: Download the comment
+      # The merge commit of the pull request; its first parent is main, so the diff is the change.
+      - name: Checkout gateway-controllers
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Download the unit coverage
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: coverage-comment
+          name: unit-coverage
+          path: pr/unit
 
-      # One comment per pull request, updated in place. Only the bot's own comment is ever
-      # updated: a comment by anyone else that starts with the marker is ignored.
-      - name: Post or update the comment
-        if: hashFiles('comment.md') != ''
+      # Named integration-coverage-<outcome of the suites>; only the coverage leg uploads one.
+      - name: Download the integration coverage
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: integration-coverage-*
+          path: pr/integration
+
+      # The coverage of main from the last coverage.yml run that succeeded on it. Without it the
+      # comment shows no changes, and says so.
+      - name: Download the coverage of main
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          marker='<!-- policy-code-coverage -->'
-          id=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
-          else
-            gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" -F body=@comment.md > /dev/null
+          set -euo pipefail
+          mkdir -p main
+          read -r id sha < <(gh run list -R "$REPO" --workflow coverage.yml --branch main --status success \
+            --limit 1 --json databaseId,headSha --jq '.[0] | "\(.databaseId) \(.headSha)"')
+          gh run download "$id" -R "$REPO" -n coverage-main-unit -D main || true
+          gh run download "$id" -R "$REPO" -n coverage-main-integration -D main || true
+          echo "$sha" > main/sha
+
+      - name: Write the pull request comment
+        run: |
+          set -euo pipefail
+          git diff -U0 HEAD^1 HEAD -- policies > pr.diff
+          # The artifact may be extracted into a folder named after it or straight into pr/integration.
+          integration="$(find pr/integration -name coverage.txt 2>/dev/null | head -n 1 || true)"
+          incomplete=""
+          if [ -n "$integration" ] && ! ls -d pr/integration/integration-coverage-success >/dev/null 2>&1; then
+            incomplete="--integration-incomplete"
           fi
+          mkdir -p comment
+          python3 scripts/coverage/pr-comment.py \
+            --unit pr/unit/unit.txt --unit-results pr/unit/unit-results.json \
+            --integration "$integration" --diff pr.diff $incomplete \
+            --base-unit main/unit.txt --base-unit-results main/unit-results.json \
+            --base-integration main/coverage.txt --base-sha "$(cat main/sha 2>/dev/null || true)" \
+            > comment/comment.md
+          cat comment/comment.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the pull request comment
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-comment
+          path: comment/comment.md
+          retention-days: 3
