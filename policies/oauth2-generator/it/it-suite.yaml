@@ -71,13 +71,13 @@ blocks:
 
   # The policy's shared token cache in the Redis component (overlays/redis.toml). Gateway 1.1.0
   # does not interpolate {{ env }} in config.toml, so Redis would reject the password there; the
-  # runner is gated to 1.2.0 and later. The three Redis blocks run on SQLite only: the token
-  # cache does not use the gateway's database.
+  # runner is gated to 1.2.0 and later.
   - name: oauth2-generator-redis
     parallel: 1
     components:
       - name: platform-gateway
-        db: sqlite
+        db:
+          matrix: [sqlite, postgres, sqlserver]
         overlay: overlays/redis.toml
         dependsOn: [redis]
       - name: testbench
@@ -95,7 +95,8 @@ blocks:
     parallel: 1
     components:
       - name: platform-gateway
-        db: sqlite
+        db:
+          matrix: [sqlite, postgres, sqlserver]
         overlay: overlays/redis-down-open.toml
       - name: testbench
     runners:
@@ -107,7 +108,8 @@ blocks:
     parallel: 1
     components:
       - name: platform-gateway
-        db: sqlite
+        db:
+          matrix: [sqlite, postgres, sqlserver]
         overlay: overlays/redis-down-closed.toml
       - name: testbench
     runners:
