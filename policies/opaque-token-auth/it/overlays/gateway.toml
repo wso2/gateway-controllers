@@ -22,7 +22,6 @@
 introspectiontimeout = "2s"
 introspectionretryinterval = "100ms"
 introspectioncachettl = "4s"
-leeway = "5s"
 
 # Sends each analytics event to the collector as soon as the gateway hands it over, so a scenario
 # reads its own event without waiting for a batch to fill.
@@ -56,12 +55,6 @@ name = "ota-failure"
 
 [policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
 uri = "http://testbench:3026/${BLOCK}/ota-failure/${BLOCK}/introspect/ota-failure"
-
-[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
-name = "ota-cache"
-
-[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
-uri = "http://testbench:3026/${BLOCK}/ota-cache/${BLOCK}/introspect/ota-cache"
 
 [[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
 name = "ota-claims"

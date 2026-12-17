@@ -37,7 +37,7 @@ blocks:
   # issuers, and each runner scripts only its own providers with unique tokens, so they run in
   # parallel without seeing each other's introspection calls or cached results.
   - name: opaque-token-auth
-    parallel: 7
+    parallel: 6
     components:
       - name: platform-gateway
         db:
@@ -57,15 +57,25 @@ blocks:
       - name: opaque-token-auth-failures
         features:
           - features/opaque_token_auth_failures.feature
-      - name: opaque-token-auth-cache
-        features:
-          - features/opaque_token_auth_cache.feature
       - name: opaque-token-auth-providers
         features:
           - features/opaque_token_auth_providers.feature
       - name: opaque-token-auth-claims
         features:
           - features/opaque_token_auth_claims.feature
+
+  # Cache expiry and token exp, with a longer cache TTL and leeway than the main block so the
+  # assertions made before either expires have room to spare.
+  - name: opaque-token-auth-cache
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/cache-timing.toml
+      - name: testbench
+    runners:
+      - name: opaque-token-auth-cache
+        features:
+          - features/opaque_token_auth_cache.feature
 
   # Exactly two providers and no negative caching. One runner: its scenarios script the same providers.
   - name: opaque-token-auth-provider-order
