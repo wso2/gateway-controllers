@@ -45,13 +45,15 @@ Feature: Advanced rate limit counters of the in-memory backend across two gatewa
     Then I send a "GET" request to the first gateway "${CTX:apiCtx}/health" until status 200
     And I send a "GET" request to the second gateway "${CTX:apiCtx}/health" until status 200
 
-    When I send 2 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
+    When I send a "GET" request to the first gateway "${CTX:apiCtx}/limited" until header "X-RateLimit-Limit" is "2"
+    And I send 1 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
     Then the response status code should be 200
     When I send 1 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
     Then the response status code should be 429
 
     # The first replica is exhausted, the second one has counted nothing.
-    When I send 2 "GET" requests to the second gateway "${CTX:apiCtx}/limited"
+    When I send a "GET" request to the second gateway "${CTX:apiCtx}/limited" until header "X-RateLimit-Limit" is "2"
+    And I send 1 "GET" requests to the second gateway "${CTX:apiCtx}/limited"
     Then the response status code should be 200
     And the response header "X-RateLimit-Remaining" should be "0"
     When I send 1 "GET" requests to the second gateway "${CTX:apiCtx}/limited"
@@ -68,14 +70,22 @@ Feature: Advanced rate limit counters of the in-memory backend across two gatewa
     And I deploy the "RestApi" "${CTX:apiHandle}" to the second gateway via the control plane
     Then I send a "GET" request to the first gateway "${CTX:apiCtx}/health" until status 200
     And I send a "GET" request to the second gateway "${CTX:apiCtx}/health" until status 200
-    When I send 2 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
-    And I send 2 "GET" requests to the second gateway "${CTX:apiCtx}/limited"
+    When I send a "GET" request to the first gateway "${CTX:apiCtx}/limited" until header "X-RateLimit-Limit" is "2"
+    And I send 1 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
     Then the response status code should be 200
-
-    When I restart the "gateway-runtime-2" service
-    And I send a "GET" request to the second gateway "${CTX:apiCtx}/health" until status 200
+    And the response header "X-RateLimit-Remaining" should be "0"
+    When I send a "GET" request to the second gateway "${CTX:apiCtx}/limited" until header "X-RateLimit-Limit" is "2"
     And I send 1 "GET" requests to the second gateway "${CTX:apiCtx}/limited"
     Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "0"
+
+    # The restarted replica counts from zero: the first request its policy counts leaves one of the
+    # two. The other replica kept its counters, so it refuses.
+    When I restart the "gateway-runtime-2" service
+    And I send a "GET" request to the second gateway "${CTX:apiCtx}/health" until status 200
+    And I send a "GET" request to the second gateway "${CTX:apiCtx}/limited" until header "X-RateLimit-Limit" is "2"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Remaining" should be "1"
     When I send 1 "GET" requests to the first gateway "${CTX:apiCtx}/limited"
     Then the response status code should be 429
 

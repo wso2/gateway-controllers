@@ -85,6 +85,11 @@ class SummarizeTest(unittest.TestCase):
         self.assertLess(report.index("<details>"), report.index("| basic-auth |"))
         self.assertTrue(report.rstrip().endswith("</details>"))
 
+    def test_the_heading_names_the_kind_of_test(self):
+        totals = summarize.parse(PROFILE.splitlines())
+        self.assertIn("## Policy integration-test coverage", summarize.render(totals))
+        self.assertIn("## Policy unit-test coverage", summarize.render(totals, kind="unit"))
+
     def test_policy_names_cannot_inject_markdown_or_html(self):
         profile = [f"{MOD}/evil|<img src=x>[a](http://x)/a.go:1.1,2.1 5 0"]
         report = summarize.render(summarize.parse(profile))

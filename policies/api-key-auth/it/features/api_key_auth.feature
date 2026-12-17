@@ -2442,3 +2442,63 @@ Feature: API key authentication policy
     And I delete the API "${CTX:akaApi}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:akaCtx}/s62/probe" until status 404
+
+  # Group 23 - Key identity for downstream policies
+  @aka-g23 @aka-63
+  Scenario: Rate limiting keyed on the APIKeyID auth property gives each key its own budget, kept across regeneration
+    Given the gateway version satisfies ">=1.2.0"
+    And I generate a unique value from "aka-s63" and store it as "akaApi"
+    And I generate a unique API context from "/aka-s63" and store it as "akaCtx"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:akaApi}             |
+      | spec.displayName       | ${CTX:akaApi}             |
+      | spec.version           | v1.0                      |
+      | spec.context           | ${CTX:akaCtx}             |
+      | spec.upstream.main.url | ${CTX:captureUpstream}    |
+      | spec.operations        | [{"method":"GET","path":"/s63/limited","policies":[{"name":"api-key-auth","version":"v1","params":{"key":"API-Key","in":"header"}},{"name":"advanced-ratelimit","version":"v1","params":{"quotas":[{"name":"requests","keyExtraction":[{"type":"apiname"},{"type":"authproperty","key":"APIKeyID"},{"type":"constant","key":"requests"}],"limits":[{"limit":3,"duration":"1h"}]}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:akaCtx}/s63/limited" until status 401
+    When I send a "POST" request to the "gateway-controller" service at "/rest-apis/${CTX:akaApi}/api-keys" with body:
+      """
+      {"name":"key-a"}
+      """
+    Then the response status should be 201
+    And I store the JSON response field "apiKey.apiKey" as "keyA"
+    When I send a "POST" request to the "gateway-controller" service at "/rest-apis/${CTX:akaApi}/api-keys" with body:
+      """
+      {"name":"key-b"}
+      """
+    Then the response status should be 201
+    And I store the JSON response field "apiKey.apiKey" as "keyB"
+    # The 1h fixed window is aligned to the clock hour. Start well inside it, so a boundary cannot reset key A's budget.
+    And I wait until the current "1h" rate limit window has at least 90 seconds left
+    # Key A uses its whole budget: the first 200 is request 1 of 3.
+    When I set header "API-Key" to "${CTX:keyA}"
+    And I send a "GET" request to "${CTX:akaCtx}/s63/limited" until status 200
+    And I send a "GET" request to "${CTX:akaCtx}/s63/limited"
+    Then the response status code should be 200
+    When I send a "GET" request to "${CTX:akaCtx}/s63/limited"
+    Then the response status code should be 200
+    When I send a "GET" request to "${CTX:akaCtx}/s63/limited"
+    Then the response status code should be 429
+    # Key B has a budget of its own (before the fix both keys shared one placeholder bucket).
+    When I set header "API-Key" to "${CTX:keyB}"
+    And I send a "GET" request to "${CTX:akaCtx}/s63/limited" until status 200
+    # Regenerating key A keeps its ID, so the new value is still out of budget.
+    When I reset the request
+    And I send a "POST" request to the "gateway-controller" service at "/rest-apis/${CTX:akaApi}/api-keys/key-a/regenerate" with body:
+      """
+      {}
+      """
+    Then the response status should be 200
+    And I store the JSON response field "apiKey.apiKey" as "keyA2"
+    When I set header "API-Key" to "${CTX:keyA2}"
+    # Retry only the 401 seen until the new value reaches the gateway; a 200 would mean a fresh budget.
+    And I send a "GET" request to "${CTX:akaCtx}/s63/limited" until status 200 or 429
+    Then the response status code should be 429
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:akaApi}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:akaCtx}/s63/limited" until status 404

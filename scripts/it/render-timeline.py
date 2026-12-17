@@ -1,32 +1,46 @@
 #!/usr/bin/env python3
-"""Print the execution map of one gateway version's integration run, as GitHub job summary markdown.
+"""Print the time graph of one gateway version's integration run, as GitHub job summary markdown.
 
 Input is the timeline JSON `run-suites -timeline` writes (schemaVersion 1). A run keeps `blockParallel`
 lanes busy: each lane runs one block at a time and takes the next waiting block when it ends the
-last. The map draws every lane with the blocks it ran, in order, each with its policy, its
-time, its start and end and the machine's CPU and memory while it ran, then the lane's own completion
-time and the completion time of the whole run. A missing or unreadable timeline prints a note and exits
-zero, so a reporting problem never fails the job.
+last. The graph is a Mermaid Gantt chart with one section per lane and one bar per block, placed at
+the block's real start and as long as the block ran. The machine's CPU and RAM during the run are two
+line charts over the same time. Tables give the time of every lane, every block and every suite. A
+missing or unreadable timeline prints a note and exits zero, so a reporting problem never fails the job.
 
 Usage: python3 scripts/it/render-timeline.py --input it-timeline-1.2.0.json >> "$GITHUB_STEP_SUMMARY"
 """
 
 import argparse
-import html
 import json
-import re
+import math
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCHEMA_VERSION = 1
 MAX_DIAGRAM_CHARS = 40_000
-MAX_DIAGRAM_EDGES = 350
-LABEL_WIDTH = 28
-STYLE = """  classDef pass fill:#ffffff,stroke:#1a7f37,stroke-width:1px,color:#1f2328,rx:8,ry:8;
-  classDef fail fill:#ffebe9,stroke:#cf222e,stroke-width:1px,color:#82071e,rx:8,ry:8;
-  classDef neutral fill:#ffffff,stroke:#d1d9e0,stroke-width:1px,color:#1f2328,rx:8,ry:8;
-  linkStyle default stroke:#8c959f,stroke-width:1px;
-"""
+MAX_CHART_POINTS = 60
+# Mermaid's Gantt chart needs dates, so every offset from the start of the run is added to this one.
+# Only the elapsed time is ever shown, never the date.
+EPOCH = datetime(2024, 1, 1)
+# The summary shows on a light or a dark page, and Mermaid gives a chart no background of its own, so every
+# colour that falls on the page itself (the labels, the title, the axis and the grid) is a mid-tone grey that
+# reads on both, and the lane bands are transparent. Light text or bands would vanish on a light page, dark
+# ones on a dark page. Only the bars carry their own fill: a passed block has a white bar with a green border
+# and dark text, a failed one (`crit`) a red bar.
+PAGE_TEXT = "#768390"
+GRID_LINE = "#8b949e"
+GANTT_THEME = (
+    "%%{init: {'theme': 'base', 'themeVariables': {"
+    f"'textColor': '{PAGE_TEXT}', 'titleColor': '{PAGE_TEXT}', 'sectionTitleColor': '{PAGE_TEXT}', "
+    f"'taskTextOutsideColor': '{PAGE_TEXT}', 'taskTextDarkColor': '{PAGE_TEXT}', 'gridColor': '#8b949e', "
+    "'sectionBkgColor': 'transparent', 'sectionBkgColor2': 'transparent', 'altSectionBkgColor': 'transparent', "
+    "'taskBkgColor': '#ffffff', 'taskBorderColor': '#d1d9e0', 'taskTextColor': '#1f2328', "
+    "'doneTaskBkgColor': '#ffffff', 'doneTaskBorderColor': '#1a7f37', 'doneTaskTextColor': '#1f2328', "
+    "'critBkgColor': '#ffebe9', 'critBorderColor': '#cf222e', 'critTaskTextColor': '#82071e'"
+    f"}}, 'themeCSS': '.grid .tick {{ opacity: 1; }} .grid .tick line {{ stroke: {GRID_LINE}; }}'}}}}%%"
+)
 
 
 def duration(milliseconds):
@@ -76,19 +90,6 @@ def load(samples, start, end):
     }
 
 
-def load_line(stats):
-    """Return the CPU and memory of a window as one line for a card, or "" without a sample."""
-    if not stats:
-        return ""
-    return f"<br/>CPU {stats['cpuAvg']:.0f}% · RAM {gigabytes(stats['memPeak'])}"
-
-
-def label(value, width=LABEL_WIDTH):
-    """Escape a name for a diagram label and wrap a long one, without inserting diagram syntax."""
-    parts = re.findall(r".{1,%d}(?:[- /]|$)|.{1,%d}" % (width, width), str(value))
-    return "<br/>".join(html.escape(p.strip(), quote=True).replace("`", "&#96;") for p in parts if p.strip())
-
-
 def block_name(block):
     """Return the block's name, with its policy in front when the name does not begin with it."""
     name, policy = block["block"], block["policy"]
@@ -129,84 +130,127 @@ def lane_totals(blocks):
     return sum(b["durationMs"] for b in blocks), max(end_of(b) for b in blocks)
 
 
-def card(node, text, status):
-    return f'  {node}("{text}"):::{status}\n'
+def gantt_text(value):
+    """Return a name made safe for a Gantt task title: `:` ends the title, `#` and `;` end the line."""
+    return " ".join(str(value).replace(":", "-").replace("#", "").replace(";", ",").split())
 
 
-def lane_body(number, blocks, samples):
-    """Return the diagram lines of one lane, and the id of its last node."""
-    busy, finished = lane_totals(blocks)
-    failed = sum(1 for b in blocks if not b["passed"])
-    body = f'  subgraph lane{number}["Lane {number}"]\n    direction LR\n'
-    ids = []
-    for index, block in enumerate(blocks):
-        node = f"r{number}b{index}"
-        ids.append(node)
-        icon = "✅" if block["passed"] else "❌"
-        text = (f'{icon} {label(block_name(block))}<br/>{duration(block["durationMs"])}'
-                f'<br/>{clock(block["startMs"])} → {clock(end_of(block))}'
-                f'{load_line(load(samples, block["startMs"], end_of(block)))}')
-        body += card(node, text, "pass" if block["passed"] else "fail")
-    end = f"r{number}end"
-    first = min(b["startMs"] for b in blocks)
-    text = (f"Lane {number} done<br/>finished at {duration(finished)} · busy {duration(busy)}"
-            f"<br/>{len(blocks)} blocks{load_line(load(samples, first, finished))}")
-    body += card(end, text, "fail" if failed else "neutral")
-    body += "  end\n"
-    body += f"  style lane{number} fill:#f6f8fa,stroke:#d1d9e0,color:#1f2328,rx:8,ry:8\n"
-    return body, ids + [end]
+def gantt_date(seconds):
+    """Return an offset from the start of the run, in seconds, as a Gantt date-time."""
+    return (EPOCH + timedelta(seconds=seconds)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def diagram(group, report):
-    """Return one fenced diagram that holds the given lanes."""
-    version = report["gatewayVersion"]
-    blocks = report["blocks"]
-    failed = sum(1 for b in blocks if not b["passed"])
-    start = f"Run start<br/>gateway {label(version)}"
-    if report.get("buildSeconds"):
-        start += f"<br/>gateway built in {duration(report['buildSeconds'] * 1000)}"
-    start += f"<br/>{report['blockParallel']} lanes"
-    samples = report.get("samples", [])
-    whole = load(samples, 0, report["wallMs"])
-    if whole:
-        start += f"<br/>machine: {report.get('cores', 0)} cores · {gigabytes(whole['memTotal'])} RAM"
-    body = card("start", start, "neutral")
-    done = (f"All blocks done<br/>{len(blocks)} blocks · {len(blocks) - failed} passed · {failed} failed"
-            f"<br/>total {duration(report['wallMs'])}")
-    if whole:
-        done += (f"<br/>CPU avg {whole['cpuAvg']:.0f}% · peak {whole['cpuPeak']:.0f}%"
-                 f"<br/>RAM avg {gigabytes(whole['memAvg'])} · peak {gigabytes(whole['memPeak'])}")
-    body += card("done", done, "fail" if failed else "neutral")
-    for number, lane in group:
-        lane_text, ids = lane_body(number, lane, samples)
-        body += lane_text
-        nodes = ["start"] + ids + ["done"]
-        body += "".join(f"  {a} --> {b}\n" for a, b in zip(nodes, nodes[1:]))
-    graph = "flowchart LR\n" + body + STYLE
-    return graph
+def axis_format(wall_ms):
+    """Return the axis labels as hours and minutes from the first hour on, else minutes and seconds."""
+    return "%H:%M" if wall_ms >= 3_600_000 else "%M:%S"
 
 
-def fenced(graph):
-    return "```mermaid\n" + graph + "```\n\n"
+def run_ms(report):
+    """Return how long the whole run lasted: its wall time, or the end of its last block if later."""
+    return max(report["wallMs"], max((end_of(b) for b in report["blocks"]), default=0))
 
 
-def diagrams(report):
-    """Yield the map as one fenced diagram, or as several when the lanes do not fit in one.
+def gantt(group, report, title):
+    """Return one fenced Gantt chart that holds the given lanes.
 
-    A diagram is bounded by the size and the edge count the summary can render, so the lanes are
-    split over as many diagrams as needed, each with the run's start and end.
+    The chart has one section per lane and one task per block, in the order the lane ran them. A
+    block is drawn from its start to its end, rounded out to whole seconds, which is all the chart can
+    show; one shorter than a second is drawn a second long, as the chart draws no bar of zero length.
+
+    A chart sizes its time axis to its own tasks, so every chart opens with a `Run` section whose two
+    milestones mark the start and the end of the whole run. Charts that hold different lanes then share
+    one axis, and it matches the one of the machine charts, which run to the end of the run.
     """
-    group = []
-    for lane in lanes(report):
+    whole = run_ms(report)
+    out = [GANTT_THEME, "gantt", f"    title {gantt_text(title)}",
+           "    dateFormat YYYY-MM-DD HH:mm:ss", f"    axisFormat {axis_format(whole)}", "    todayMarker off",
+           "    section Run",
+           f"    Run start : milestone, m0, {gantt_date(0)}, 0s",
+           f"    Run end ({duration(whole)}) : milestone, m1, {gantt_date(math.ceil(whole / 1000))}, 0s"]
+    task = 0
+    for number, lane in group:
+        out.append(f"    section Lane {number}")
+        for block in lane:
+            start = block["startMs"] // 1000
+            end = max(math.ceil(end_of(block) / 1000), start + 1)
+            tag = "done" if block["passed"] else "crit"
+            out.append(f'    {gantt_text(block_name(block))} ({duration(block["durationMs"])}) : '
+                       f"{tag}, b{task}, {gantt_date(start)}, {gantt_date(end)}")
+            task += 1
+    return "```mermaid\n" + "\n".join(out) + "\n```\n\n"
+
+
+def gantts(report):
+    """Yield the lanes as one Gantt chart, or as several when they do not fit in one.
+
+    A chart is bounded by the size the summary can render, so the lanes are split over as many charts
+    as needed, each named for the lanes it holds.
+    """
+    version = report["gatewayVersion"]
+    everything = lanes(report)
+
+    def title(group, split):
+        if not split:
+            return f"Integration suites on gateway {version}"
+        return f"Integration suites on gateway {version}, lanes {group[0][0]} to {group[-1][0]}"
+
+    groups, group = [], []
+    for lane in everything:
         candidate = group + [lane]
-        graph = diagram(candidate, report)
-        if group and (len(graph) > MAX_DIAGRAM_CHARS or graph.count(" --> ") > MAX_DIAGRAM_EDGES):
-            yield fenced(diagram(group, report))
+        if group and len(gantt(candidate, report, title(candidate, True))) > MAX_DIAGRAM_CHARS:
+            groups.append(group)
             group = [lane]
         else:
             group = candidate
     if group:
-        yield fenced(diagram(group, report))
+        groups.append(group)
+    for group in groups:
+        yield gantt(group, report, title(group, len(groups) > 1))
+
+
+def chart_points(samples, wall_ms):
+    """Reduce the samples to at most MAX_CHART_POINTS evenly spaced windows of the run.
+
+    Each window keeps the peak CPU and the peak memory of its samples, so a spike is not averaged away.
+    A window without a sample takes the one before it, and a leading one takes the first window that has one.
+    """
+    count = min(MAX_CHART_POINTS, len(samples))
+    width = max(wall_ms, 1) / count
+    windows = [[] for _ in range(count)]
+    for sample in samples:
+        windows[min(int(sample["atMs"] // width), count - 1)].append(sample)
+    peaks = [(max(s["cpuPercent"] for s in w), max(s["memUsedMb"] for s in w)) if w else None for w in windows]
+    first = next(peak for peak in peaks if peak)
+    points, previous = [], first
+    for peak in peaks:
+        previous = peak or previous
+        points.append(previous)
+    return points
+
+
+def machine_charts(report):
+    """Return the CPU and RAM of the machine as two line charts, or "" without at least two samples."""
+    samples = report.get("samples", [])
+    if len(samples) < 2:
+        return ""
+    wall_ms = max(report["wallMs"], max(s["atMs"] for s in samples))
+    points = chart_points(samples, wall_ms)
+    minutes = round(wall_ms / 60_000, 3)
+    total_gb = math.ceil(max(s["memTotalMb"] for s in samples) / 1024)
+    cpu = ", ".join(f"{cpu:.0f}" for cpu, _ in points)
+    ram = ", ".join(f"{mem / 1024:.1f}" for _, mem in points)
+    return (
+        "```mermaid\nxychart-beta\n"
+        '    title "CPU of the machine (% of all cores, peak of each window)"\n'
+        f'    x-axis "minutes into the run" 0 --> {minutes}\n'
+        '    y-axis "CPU %" 0 --> 100\n'
+        f"    line [{cpu}]\n```\n\n"
+        "```mermaid\nxychart-beta\n"
+        f'    title "RAM in use (GB, the machine has {total_gb} GB, peak of each window)"\n'
+        f'    x-axis "minutes into the run" 0 --> {minutes}\n'
+        f'    y-axis "RAM GB" 0 --> {total_gb}\n'
+        f"    line [{ram}]\n```\n\n"
+    )
 
 
 def suites(report):
@@ -234,18 +278,23 @@ def suites(report):
     return sorted(rows, key=lambda r: (-r["wallMs"], r["policy"]))
 
 
+def table_cell(value):
+    return str(value).replace("|", "\\|")
+
+
 def render(report):
     """Return the whole summary for one timeline."""
     if report.get("schemaVersion") != SCHEMA_VERSION:
         raise ValueError("unsupported timeline schema")
     version = report["gatewayVersion"]
     blocks = report["blocks"]
-    out = [f"### Integration suites on gateway {version}: execution map\n\n"]
+    out = [f"### Integration suites on gateway {version}: time graph\n\n"]
     if not blocks:
         out.append("No block ran.\n")
         return "".join(out)
 
     lane_list = lanes(report)
+    samples = report.get("samples", [])
     failed = sum(1 for b in blocks if not b["passed"])
     block_ms = sum(b["durationMs"] for b in blocks)
     wall_ms = report["wallMs"]
@@ -260,16 +309,21 @@ def render(report):
     ]
     out.append("| | |\n| --- | --- |\n" + "".join(f"| {k} | {v} |\n" for k, v in facts))
     out.append("\nEach lane runs one block at a time and takes the next waiting block when it "
-               "ends the last one. Arrows show the order a lane ran its blocks, not the time scale; each "
-               "block shows its time and its start and end, counted from the start of the run. A block's "
-               "time includes waiting for its policy's test binary to compile. CPU and RAM are the whole "
-               "machine's while the block, lane or run was going: CPU is the average share of all cores "
-               "that was busy, RAM the most memory in use. The lanes share the machine, so they cannot "
-               "be told apart.\n\n")
-    out.extend(diagrams(report))
-    whole = load(report.get("samples", []), 0, wall_ms)
+               "ends the last one. A bar starts where its block started, counted from the start of the run, "
+               "and is as long as the block ran, including the wait for its policy's test binary to "
+               "compile; its label gives the block and its time. A green border is a passed block, a red "
+               "bar a failed one. Space after the last bar of a lane is time that lane had nothing left "
+               "to run.\n\n")
+    out.extend(gantts(report))
+    charts = machine_charts(report)
+    whole = load(samples, 0, wall_ms)
     if whole:
-        out.append("#### Machine during the run\n\n| Cores | RAM | CPU average | CPU peak | RAM average | RAM peak |\n"
+        out.append("#### Machine during the run\n\n")
+        out.append("CPU is the share of all cores that was busy and RAM the memory in use, of the whole "
+                   "machine, sampled every 5 seconds. The lanes share the machine, so each cannot be "
+                   "measured alone. Both charts run along the same time as the bars above.\n\n")
+        out.append(charts)
+        out.append("| Cores | RAM | CPU average | CPU peak | RAM average | RAM peak |\n"
                    "| ---: | ---: | ---: | ---: | ---: | ---: |\n"
                    f"| {report.get('cores', 0)} | {gigabytes(whole['memTotal'])} | {whole['cpuAvg']:.0f}% | "
                    f"{whole['cpuPeak']:.0f}% | {gigabytes(whole['memAvg'])} | {gigabytes(whole['memPeak'])} |\n\n")
@@ -279,6 +333,18 @@ def render(report):
         busy, finished = lane_totals(lane)
         share = f"{round(100 * busy / finished)}%" if finished else ""
         out.append(f"| {number} | {len(lane)} | {duration(busy)} | {duration(finished)} | {share} |\n")
+
+    out.append("\n<details>\n<summary>Time per block</summary>\n\n"
+               "| Block | Lane | Result | Start | End | Time | CPU average | RAM peak |\n"
+               "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |\n")
+    lane_of = {id(b): number for number, lane in lane_list for b in lane}
+    for b in sorted(blocks, key=lambda b: (-b["durationMs"], b["block"])):
+        stats = load(samples, b["startMs"], end_of(b))
+        cpu = f"{stats['cpuAvg']:.0f}%" if stats else ""
+        ram = gigabytes(stats["memPeak"]) if stats else ""
+        out.append(f"| {table_cell(block_name(b))} | {lane_of[id(b)]} | {'✅' if b['passed'] else '❌'} | "
+                   f"{clock(b['startMs'])} | {clock(end_of(b))} | {duration(b['durationMs'])} | {cpu} | {ram} |\n")
+    out.append("\n</details>\n")
 
     out.append("\n<details>\n<summary>Time per suite</summary>\n\n"
                "| Policy | Result | Blocks | Wall time | Blocks added up | Slowest block | Compile |\n"
