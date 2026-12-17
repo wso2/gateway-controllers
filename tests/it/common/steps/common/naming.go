@@ -25,8 +25,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 	"github.com/wso2/api-platform/tests/framework/core/util/unique"
@@ -91,6 +93,19 @@ func GenerateContextAndStore(ctx context.Context, base, key string) error {
 // must be a GUID, such as a managed identity's client ID.
 func GenerateUUIDAndStore(ctx context.Context, key string) error {
 	return generateAndStore(ctx, key, randomUUID)
+}
+
+// StoreUnixTimeFromNow stores the current time plus offset seconds, as Unix seconds, under key, so a
+// scenario can put a time relative to its own run (a token's exp or nbf) into a scripted response.
+func StoreUnixTimeFromNow(ctx context.Context, offset int, key string) error {
+	return storeUnixTimeFrom(ctx, time.Now(), offset, key)
+}
+
+// storeUnixTimeFrom stores now plus offset seconds, as Unix seconds, under key.
+func storeUnixTimeFrom(ctx context.Context, now time.Time, offset int, key string) error {
+	return generateAndStore(ctx, key, func() (string, error) {
+		return strconv.FormatInt(now.Add(time.Duration(offset)*time.Second).Unix(), 10), nil
+	})
 }
 
 // randomUUID returns an RFC 9562 version 4 UUID in its canonical lower-case form.

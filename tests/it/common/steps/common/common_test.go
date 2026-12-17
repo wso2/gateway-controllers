@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -76,6 +77,30 @@ func TestGenerateAPIVersionAndStore(t *testing.T) {
 	value, err := StoredValue(ctx, "apiVersion")
 	require.NoError(t, err)
 	require.Regexp(t, `^v1\.0\.[1-9][0-9]{0,5}$`, value)
+}
+
+func TestStoreUnixTimeFromNow(t *testing.T) {
+	ctx := commonContext()
+	now := time.Unix(1_000, 0)
+	require.NoError(t, storeUnixTimeFrom(ctx, now, 30, "exp"))
+	require.NoError(t, storeUnixTimeFrom(ctx, now, -5, "past"))
+	for key, want := range map[string]string{"exp": "1030", "past": "995"} {
+		got, err := StoredValue(ctx, key)
+		require.NoError(t, err)
+		require.Equal(t, want, got, key)
+	}
+
+	before := time.Now().Unix()
+	require.NoError(t, StoreUnixTimeFromNow(ctx, 0, "now"))
+	stored, err := StoredValue(ctx, "now")
+	require.NoError(t, err)
+	value, err := strconv.ParseInt(stored, 10, 64)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, value, before)
+	require.LessOrEqual(t, value, time.Now().Unix())
+
+	require.ErrorContains(t, StoreUnixTimeFromNow(ctx, 1, "  "), "empty key")
+	require.ErrorContains(t, StoreUnixTimeFromNow(context.Background(), 1, "exp"), "runner context")
 }
 
 func TestGenerateUUIDAndStore(t *testing.T) {
