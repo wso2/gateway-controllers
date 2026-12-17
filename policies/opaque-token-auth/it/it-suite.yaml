@@ -37,7 +37,7 @@ blocks:
   # issuers, and each runner scripts only its own providers with unique tokens, so they run in
   # parallel without seeing each other's introspection calls or cached results.
   - name: opaque-token-auth
-    parallel: 6
+    parallel: 7
     components:
       - name: platform-gateway
         db:
@@ -63,6 +63,9 @@ blocks:
       - name: opaque-token-auth-claims
         features:
           - features/opaque_token_auth_claims.feature
+      - name: opaque-token-auth-https
+        features:
+          - features/opaque_token_auth_https.feature
 
   # Cache expiry and token exp, with a longer cache TTL and leeway than the main block so the
   # assertions made before either expires have room to spare.

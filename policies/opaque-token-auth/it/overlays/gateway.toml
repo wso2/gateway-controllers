@@ -136,3 +136,29 @@ uri = "http://testbench:3026/${BLOCK}/ota-auth-hint/${BLOCK}/introspect/ota-auth
 clientId = "ota-client"
 clientSecret = "ota-secret"
 tokenTypeHint = "refresh_token"
+
+# Reached over the gateway's own HTTPS listener, whose self-signed certificate the runtime does not
+# trust. The listener forwards to the fault-injection service through the proxy API the HTTPS
+# runner deploys at /ota-tls-proxy/v1.0.
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-tls-untrusted"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "https://localhost:8443/ota-tls-proxy/v1.0/${BLOCK}/ota-tls-untrusted/${BLOCK}/introspect/ota-tls-untrusted"
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-tls-skip"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "https://localhost:8443/ota-tls-proxy/v1.0/${BLOCK}/ota-tls-skip/${BLOCK}/introspect/ota-tls-skip"
+skipTlsVerify = true
+
+# The testbench Jev certificate did not issue the listener's certificate.
+
+[[policy_configurations.opaquetokenauth_v1.introspectionproviders]]
+name = "ota-tls-wrong-ca"
+
+[policy_configurations.opaquetokenauth_v1.introspectionproviders.introspection]
+uri = "https://localhost:8443/ota-tls-proxy/v1.0/${BLOCK}/ota-tls-wrong-ca/${BLOCK}/introspect/ota-tls-wrong-ca"
+certificatePath = "/etc/testbench-ca/jev.pem"
