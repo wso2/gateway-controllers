@@ -11,6 +11,10 @@
 # code that runs at start-up. The profile therefore credits each policy with the runs of its own suite
 # alone: a policy without a suite of its own reports 0%.
 #
+# Codecov shows these counters as lines (it expands every statement block into the lines it spans), while the
+# 80% minimum per policy is measured in statements. Codecov therefore posts no pull request comment; the
+# statement figures are in the run summary of the latest-gateway leg of .github/workflows/it.yml.
+#
 # The component list below is generated from the policy modules under policies/. Run
 # `make generate-codecov-config` after adding or removing a policy; CI runs
 # `make validate-codecov-config` and fails when the list is out of date.
@@ -47,10 +51,9 @@ coverage:
         target: auto
         informational: true
 
-# The pull request comment: the diff coverage, then the per-policy table (components).
-comment:
-  layout: "header, diff, components, files, footer"
-  require_changes: false
+# No pull request comment from Codecov: it reports line coverage, while the policies are held to statement
+# coverage. The statement figures are in the summary of the Gateway Integration (latest) run.
+comment: false
 
 # Per-policy coverage, grouped by path. Each component gets its own project/patch status
 # (codecov/project/<policy>, codecov/patch/<policy>), also informational for now.

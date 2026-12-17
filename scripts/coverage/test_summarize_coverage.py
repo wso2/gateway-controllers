@@ -69,6 +69,11 @@ class SummarizeTest(unittest.TestCase):
         self.assertIn("| basic-auth | 40.0% | 4 / 10 |", report)
         self.assertIn("| untested | 0.0% | 0 / 8 |", report)
 
+    def test_names_the_measure_in_the_heading_and_says_codecov_shows_lines(self):
+        report = summarize.render(summarize.parse(PROFILE.splitlines()))
+        self.assertIn("## Integration-test statement coverage (each policy's own suite)", report)
+        self.assertIn("Codecov's dashboard shows the same data as lines", report)
+
     def test_lists_policies_below_the_minimum_lowest_first(self):
         report = summarize.render(summarize.parse(PROFILE.splitlines()))
         self.assertIn("**3 of 4 policies are below the 80% minimum:**", report)
