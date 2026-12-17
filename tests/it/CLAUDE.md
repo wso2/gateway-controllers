@@ -147,7 +147,7 @@ is `make it` on the latest gateway with four additions, none of which touch the 
 In CI the latest-gateway leg of `.github/workflows/it.yml` is the coverage run: it builds the gateway with
 coverage (`IT_COVERAGE_DIR=coverage/raw`), runs every suite on every database as it does for the gate,
 and then merges the counters, summarises them and uploads them to Codecov. The `unit-test` job of the same
-workflow measures the policies' unit tests (`make unit-coverage`), and the `coverage-report` job writes
+workflow measures the policies' unit tests, Go and Python (`make unit-coverage`), and the `coverage-report` job writes
 one pull request comment with the unit and integration coverage of every policy the pull request
 touches, compared with `main`. `.github/workflows/coverage-comment.yml` posts it once the workflow ends;
 it runs from `main`, so a pull request from a fork gets the comment too, and it holds the write

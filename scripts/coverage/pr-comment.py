@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -495,10 +495,12 @@ class Report:
             compared = f"Compared with `main`. {changes}"
         else:
             compared = "The coverage of `main` was not found, so changes are not shown."
-        return (f"<sub>{compared} **Unit tests**: the policy's Go unit tests (`go test`). "
+        return (f"<sub>{compared} **Unit tests**: the policy's unit tests, `go test` for a Go policy "
+                "and `unittest` for a Python policy. "
                 "**Integration tests**: the policy's own integration suite, run against a gateway. "
-                "All figures are statement coverage, the share of Go statements that the tests run, as "
-                f"`go test -cover` reports it. Each policy must reach {MINIMUM:.0f}% with both.</sub>")
+                "All figures are statement coverage, the share of statements that the tests run, as "
+                "`go test -cover` reports it for Go and coverage.py for Python. "
+                f"Each policy must reach {MINIMUM:.0f}% with both.</sub>")
 
 
 def main(argv):
