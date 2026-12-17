@@ -21,7 +21,7 @@ separately.
 
 The comment contains, in order:
   - an overall result;
-  - a summary of the changed lines covered and of the coverage of all policies;
+  - a summary of the changed statements covered and of the coverage of all policies;
   - one row for each affected policy, that is, each policy whose files the pull request changes
     (source code, tests or any other file under policies/<name>) or whose unit tests fail;
   - the changed lines that no test covers, and the coverage of every policy, both collapsed.
@@ -68,6 +68,7 @@ MAX_TESTS = 3
 MAX_FILES = 30
 
 BLOCK = re.compile(r"^(?P<file>.+):(?P<start>\d+)\.\d+,(?P<end>\d+)\.\d+ (?P<stmts>\d+) (?P<count>\d+)$")
+DIFF_HEADER = re.compile(r"^diff --git a/(\S+) b/(\S+)$")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
 
 KINDS = ("unit", "integration")
@@ -84,14 +85,17 @@ class Profile:
             match = BLOCK.match(line.strip())
             if not match:
                 continue
+            # A block without statements (an empty function) holds no executable code.
+            if int(match.group("stmts")) == 0:
+                continue
             key = line.strip().rsplit(" ", 1)[0]
             count = int(match.group("count"))
             previous = merged.get(key)
             merged[key] = (match.group("file"), int(match.group("start")), int(match.group("end")),
-                           max(count, previous[3]) if previous else count)
+                           int(match.group("stmts")), max(count, previous[4]) if previous else count)
         self.blocks = {}
-        for file, start, end, count in merged.values():
-            self.blocks.setdefault(file, []).append((start, end, count))
+        for file, start, end, stmts, count in merged.values():
+            self.blocks.setdefault(file, []).append((start, end, stmts, count))
 
     def percent(self, policy):
         if policy not in self.totals:
@@ -104,11 +108,20 @@ class Profile:
         return summarize.percent(covered, total) if total else None
 
     def line(self, path, number):
-        """Whether a test covers the line, or None when the line contains no executable code."""
+        """Whether a test covers the line, or None when the line contains no statement."""
         blocks = [b for b in self.blocks.get(MODULE + path, []) if b[0] <= number <= b[1]]
         if not blocks:
             return None
-        return any(count > 0 for _, _, count in blocks)
+        return any(count > 0 for *_, count in blocks)
+
+    def statements(self, path, numbers):
+        """Return (covered, total) for the statements of the blocks that contain any of the lines."""
+        covered = total = 0
+        for start, end, stmts, count in self.blocks.get(MODULE + path, []):
+            if any(start <= number <= end for number in numbers):
+                total += stmts
+                covered += stmts if count > 0 else 0
+        return covered, total
 
 
 def load_profile(path):
@@ -130,15 +143,18 @@ def load_json(path):
 
 def touched_policies(diff):
     """Return the policies that have a file under policies/<name> added, changed or removed by the diff."""
-    policies = set()
+    paths = []
     for line in diff.splitlines():
-        if line.startswith(("+++ ", "--- ")):
+        header = DIFF_HEADER.match(line)
+        if header:
+            paths.extend(header.groups())
+        elif line.startswith(("rename from ", "rename to ")):
+            paths.append(line.split(" ", 2)[2].strip())
+        elif line.startswith(("+++ ", "--- ")):
             target = line[4:].strip()
             if target.startswith(("a/", "b/")):
-                policy = summarize.policy_of(target[2:])
-                if policy:
-                    policies.add(policy)
-    return policies
+                paths.append(target[2:])
+    return {policy for policy in map(summarize.policy_of, paths) if policy}
 
 
 def changed_lines(diff):
@@ -213,7 +229,7 @@ def cell(profile, base, policy, missing):
         return missing
     value = profile.percent(policy)
     if value is None:
-        return "—"
+        return "Not measured"
     return f"{value:.1f}%" + change(value, base.percent(policy) if base else None, base is not None)
 
 
@@ -239,25 +255,29 @@ class Report:
                 policies.setdefault(policy, []).append(path)
         return policies
 
-    def line_stats(self, paths):
-        """Return the changed lines covered by each kind of test, as {kind: (covered, executable)},
-        and the changed lines that no test covers, as [(path, [line, ...])]."""
-        run = dict.fromkeys(KINDS, 0)
-        testable, missed = 0, []
+    def change_stats(self, paths):
+        """Return the changed statements covered by each kind of test, as {kind: (covered, total)},
+        and the changed lines that no test covers, as [(path, [line, ...])]. A changed statement is
+        one in a code block that the pull request changes."""
+        stats = {kind: [0, 0] for kind in KINDS}
+        missed = []
         for path in sorted(paths):
+            for kind, profile in self.profiles.items():
+                if profile is not None:
+                    covered, total = profile.statements(path, self.changes[path])
+                    stats[kind][0] += covered
+                    stats[kind][1] += total
             unrun = []
             for number in self.changes[path]:
-                states = {k: p.line(path, number) for k, p in self.profiles.items() if p is not None}
-                if all(state is None for state in states.values()):
-                    continue
-                testable += 1
-                for kind, state in states.items():
-                    run[kind] += 1 if state else 0
-                if not any(states.values()):
+                states = [p.line(path, number) for p in self.profiles.values() if p is not None]
+                if any(state is not None for state in states) and not any(states):
                     unrun.append(number)
             if unrun:
                 missed.append((path, unrun))
-        return {k: (run[k], testable) for k in KINDS}, missed
+        return {kind: tuple(value) for kind, value in stats.items()}, missed
+
+    def changed_total(self, stats):
+        return max(total for _, total in stats.values())
 
     # --- Policy status ---------------------------------------------------------------------------
 
@@ -274,8 +294,9 @@ class Report:
 
     def status(self, policy):
         """Return the status of a policy as (rank, text). The rank orders the table: 0 when unit tests
-        fail, 1 when coverage is below the minimum or not reported, and 2 when the policy meets the
-        minimum."""
+        fail, 1 when coverage is below the minimum or not reported, 2 when the policy meets the
+        minimum, and 3 when neither kind of test coverage is measured for the policy (a Python
+        policy, for example)."""
         if self.unit_failed(policy):
             result = self.results[policy]
             failed = [safe_test(t) for t in result.get("failed", [])]
@@ -289,23 +310,28 @@ class Report:
             if base and not base.get("passed", True):
                 text += " (also failing on `main`)"
             return 0, "❌ " + text
-        below, unreported = [], []
+        below, unreported, unmeasured = [], [], []
         for kind in KINDS:
             profile = self.profiles[kind]
             if profile is None:
                 unreported.append(kind)
                 continue
             value = profile.percent(policy)
-            if value is None or value < MINIMUM:
+            if value is None:
+                unmeasured.append(kind)
+            elif value < MINIMUM:
                 below.append(kind)
         problems = []
         if below:
             problems.append(f"{sentence(below)} test coverage is below {MINIMUM:.0f}%")
         if unreported:
             problems.append(f"{sentence(unreported)} test coverage was not reported")
+        notes = [f"ℹ️ {sentence(unmeasured)} test coverage is not measured"] if unmeasured else []
         if problems:
-            return 1, "<br>".join("⚠️ " + problem for problem in problems)
-        return 2, "✅"
+            return 1, "<br>".join(["⚠️ " + problem for problem in problems] + notes)
+        if len(unmeasured) == len(KINDS):
+            return 3, notes[0]
+        return 2, "<br>".join(["✅"] + notes)
 
     # --- Rendering -------------------------------------------------------------------------------
 
@@ -333,6 +359,8 @@ class Report:
         return "\n".join(out) + "\n"
 
     def verdict(self, rows):
+        unmeasured = sum(1 for rank, *_ in rows if rank == 3)
+        rows = [row for row in rows if row[0] != 3]
         failing = [policy for rank, _, policy, _ in rows if rank == 0]
         if failing:
             shown = ", ".join(f"`{summarize.safe(p)}`" for p in failing[:MAX_TESTS])
@@ -349,26 +377,29 @@ class Report:
             return f"✅ **The affected policy meets the {MINIMUM:.0f}% minimum.**"
         if rows:
             return f"✅ **All {len(rows)} affected policies meet the {MINIMUM:.0f}% minimum.**"
+        if unmeasured == 1:
+            return "ℹ️ **The test coverage of the affected policy is not measured.**"
+        if unmeasured:
+            return "ℹ️ **The test coverage of the affected policies is not measured.**"
         return "ℹ️ **This pull request does not affect any policy.**"
 
     def summary(self, changed, rows):
         out = []
-        stats, _ = self.line_stats(self.changes)
-        testable = stats["unit"][1]
+        stats, _ = self.change_stats(self.changes)
         if not changed and rows:
             out.extend(["This pull request does not change any policy code.", ""])
-        elif not testable:
-            out.extend(["The changed policy code contains no executable lines.", ""])
+        elif changed and not self.changed_total(stats):
+            out.extend(["The changed policy code contains no statements.", ""])
         out.extend(["#### Summary", "", "| | Unit tests | Integration tests |", "|---|---:|---:|"])
-        if testable:
+        if self.changed_total(stats):
             cells = []
             for kind in KINDS:
-                if self.profiles[kind] is None:
-                    cells.append("Not reported")
+                covered, total = stats[kind]
+                if self.profiles[kind] is None or not total:
+                    cells.append("Not reported" if self.profiles[kind] is None else "Not measured")
                     continue
-                run = stats[kind][0]
-                cells.append(f"{run} of {testable} ({summarize.percent(run, testable):.0f}%)")
-            out.append(f"| Changed lines covered | {cells[0]} | {cells[1]} |")
+                cells.append(f"{covered} of {total} ({summarize.percent(covered, total):.0f}%)")
+            out.append(f"| Changed statements covered | {cells[0]} | {cells[1]} |")
         cells = []
         for kind in KINDS:
             profile, base = self.profiles[kind], self.bases[kind]
@@ -383,13 +414,18 @@ class Report:
     def changed_cell(self, policy, changed):
         if policy not in changed:
             return "No code changes" if policy in self.touched else "Not changed"
-        stats, _ = self.line_stats(changed[policy])
-        testable = stats["unit"][1]
-        if not testable:
-            return "No executable lines"
+        stats, _ = self.change_stats(changed[policy])
+        if not self.changed_total(stats):
+            return "No statements"
         lines = []
         for kind in KINDS:
-            value = "not reported" if self.profiles[kind] is None else f"{stats[kind][0]} of {testable}"
+            covered, total = stats[kind]
+            if self.profiles[kind] is None:
+                value = "not reported"
+            elif not total:
+                value = "not measured"
+            else:
+                value = f"{covered} of {total}"
             lines.append(f"{kind.capitalize()} tests: {value}")
         return "<br>".join(lines)
 
@@ -410,7 +446,7 @@ class Report:
         out = [
             "#### Affected policies",
             "",
-            "| Policy | Unit tests | Integration tests | Changed lines covered | Status |",
+            "| Policy | Unit tests | Integration tests | Changed statements covered | Status |",
             "|---|---:|---:|---|---|",
         ]
         for _, _, policy, text in shown:
@@ -426,7 +462,7 @@ class Report:
     def missed(self, changed):
         if not changed:
             return []
-        _, missed = self.line_stats(self.changes)
+        _, missed = self.change_stats(self.changes)
         if not missed:
             return []
         total = sum(len(lines) for _, lines in missed)
@@ -461,8 +497,8 @@ class Report:
             compared = "The coverage of `main` was not found, so changes are not shown."
         return (f"<sub>{compared} **Unit tests**: the policy's Go unit tests (`go test`). "
                 "**Integration tests**: the policy's own integration suite, run against a gateway. "
-                f"Each policy must reach {MINIMUM:.0f}% coverage with both. "
-                "Only lines that contain executable code are counted.</sub>")
+                "All figures are statement coverage, the share of Go statements that the tests run, as "
+                f"`go test -cover` reports it. Each policy must reach {MINIMUM:.0f}% with both.</sub>")
 
 
 def main(argv):

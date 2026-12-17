@@ -29,14 +29,16 @@ Coverage is reported twice, and each policy must reach 80% in both:
 
    `unit-coverage` runs the policies' unit tests with coverage, writes `coverage/unit.txt` and prints the policy-wise percentage; it fails when a test fails.
 
+   Python policies (a policy without a `go.mod`, such as `prompt-compressor`) are not measured by either report yet, so this directive and the next do not apply to them: `make unit-coverage` refuses them, and the pull request comment shows their coverage as not measured. Run their own tests instead (`python -m pytest tests/` in the policy's folder, as the release workflow does) and their integration suite (`make it POLICIES=<name>`); both must pass.
+
    `it-coverage` builds the latest gateway with every policy instrumented, runs the named policies' integration suites against it, and writes `coverage/coverage.txt` (ignored by git); `coverage-summary` prints the policy-wise percentage. The instrumented policy engine exists only on the latest gateway, so this always runs there, and `DB=sqlite` limits the run to one database, which does not change which policy code runs. The summary lists every policy that ran or was built into the gateway, so read the row of the policy you changed. With `POLICIES` narrowed, the global figure covers only the suites that ran; run `make it-coverage` with no `POLICIES` to see the repository-wide figure the change leaves behind. See "Policy code coverage" in `tests/it/CLAUDE.md` for how it works and for what to do when it fails.
 
-4. **Reach at least 80% unit and 80% integration coverage for each policy.** Every new or modified policy must show 80% or more in `make unit-coverage` and in `make coverage-summary` before the change is submitted to `main`. A policy below 80% in either is not ready: add unit tests or scenarios for the uncovered paths, starting with the rejection and error branches. The unit tests must pass.
+4. **Reach at least 80% unit and 80% integration coverage for each policy.** Every new or modified Go policy must show 80% or more in `make unit-coverage` and in `make coverage-summary` before the change is submitted to `main`. A policy below 80% in either is not ready: add unit tests or scenarios for the uncovered paths, starting with the rejection and error branches. The unit tests must pass.
    - Do not lower the bar to pass it: no ignoring files or packages in `codecov.yml`, no moving logic into an ignored directory, no tests or scenarios that run code without asserting on the result.
    - The suites must also pass. A block that fails or whose gateway does not stop cleanly writes no counters, so a policy missing from the summary or far below its usual figure is a failure to fix, not a pass.
    - A policy with no `it/it-suite.yaml` reports 0% and fails this directive; add its suite first (`make it-scaffold POLICY=<name>`). Other policies' suites do not count towards it: a block name must also be unique across suites, because `run-suites` credits counters to the policy that owns the block and refuses a name two suites share.
 
-5. **State the numbers in the pull request.** List each touched policy with its local unit and integration coverage percentages, and note any policy that stays under 80% in either with the reason. The coverage comment on the pull request then confirms them.
+5. **State the numbers in the pull request.** List each touched Go policy with its local unit and integration coverage percentages, and note any policy that stays under 80% in either with the reason. For a touched Python policy, state that its tests and integration suite pass. The coverage comment on the pull request then confirms them.
 
 ## Example
 
@@ -56,6 +58,7 @@ make coverage-summary
 > **Verification Checklist before outputting code:**
 > * Is a new policy or version module in `codecov.yml`, produced by `make generate-codecov-config`, and does `make validate-codecov-config` pass?
 > * Is every new source file or package covered by a component, with the nested-version-module and outside-`policies/` cases checked?
-> * Did `make unit-coverage POLICIES=...`, `make it-coverage POLICIES=...` and `make coverage-summary` run locally for every new or modified policy?
+> * Did `make unit-coverage POLICIES=...`, `make it-coverage POLICIES=...` and `make coverage-summary` run locally for every new or modified Go policy?
 > * Is each of those policies at 80% or more in both unit and integration coverage, with passing unit tests and suites, and not reached by ignoring code or writing tests that assert nothing?
-> * Does the pull request description state the per-policy unit and integration coverage?
+> * For a new or modified Python policy, do its `pytest` tests and its integration suite pass?
+> * Does the pull request description state the per-policy unit and integration coverage, or for a Python policy that its tests pass?

@@ -62,6 +62,14 @@ class ParseEventsTest(unittest.TestCase):
         self.assertFalse(build_failed)
         self.assertEqual(["=== RUN   TestA"], output)
 
+    def test_keeps_the_compiler_output_of_a_build_failure(self):
+        _, build_failed, output = unit_coverage.parse_events(events(
+            {"ImportPath": "x", "Action": "build-output", "Output": "./a.go:3:1: syntax error\n"},
+            {"ImportPath": "x", "Action": "build-fail"},
+        ))
+        self.assertTrue(build_failed)
+        self.assertEqual(["./a.go:3:1: syntax error"], output)
+
     def test_a_build_failure(self):
         _, build_failed, _ = unit_coverage.parse_events(events({"Action": "build-fail"}))
         self.assertTrue(build_failed)

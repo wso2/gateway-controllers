@@ -69,7 +69,7 @@ def parse_events(lines):
             continue
         if not isinstance(event, dict):
             continue
-        if event.get("Action") == "output":
+        if event.get("Action") in ("output", "build-output"):
             output.append(event.get("Output", "").rstrip("\n"))
         elif event.get("Action") == "build-fail":
             build_failed = True

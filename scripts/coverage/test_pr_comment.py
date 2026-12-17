@@ -78,6 +78,14 @@ class DiffTest(unittest.TestCase):
                 + diff("policies/backend-jwt/v2/x.go", "@@ -1 +1 @@"))
         self.assertEqual({"redirect", "cors", "backend-jwt/v2"}, pr_comment.touched_policies(text))
 
+    def test_a_pure_rename_touches_the_policies_on_both_sides(self):
+        text = ("diff --git a/policies/cors/old.go b/policies/redirect/new.go\n"
+                "similarity index 100%\n"
+                "rename from policies/cors/old.go\n"
+                "rename to policies/redirect/new.go\n")
+        self.assertEqual({"cors", "redirect"}, pr_comment.touched_policies(text))
+        self.assertEqual({}, pr_comment.changed_lines(text))
+
     def test_ranges_join_consecutive_lines(self):
         self.assertEqual("88–91, 140", pr_comment.ranges([88, 89, 90, 91, 140]))
         self.assertEqual("7", pr_comment.ranges([7]))
@@ -96,7 +104,19 @@ class CellTest(unittest.TestCase):
 
     def test_a_missing_report_or_policy(self):
         self.assertEqual("not reported", pr_comment.cell(None, None, "cors", "not reported"))
-        self.assertEqual("—", pr_comment.cell(UNIT, None, "unknown", "x"))
+        self.assertEqual("Not measured", pr_comment.cell(UNIT, None, "unknown", "x"))
+
+
+class ProfileTest(unittest.TestCase):
+    def test_counts_the_statements_of_the_blocks_a_change_touches(self):
+        self.assertEqual((4, 10), UNIT.statements("policies/redirect/redirect.go", [11, 21]))
+        self.assertEqual((4, 4), UNIT.statements("policies/redirect/redirect.go", [10, 12]))
+        self.assertEqual((0, 0), UNIT.statements("policies/redirect/redirect.go", [15]))
+
+    def test_a_block_without_statements_holds_no_executable_line(self):
+        unit = profile(f"{MOD}/cors/cors.go:3.15,3.15 0 0", f"{MOD}/cors/cors.go:5.2,8.3 10 1")
+        self.assertIsNone(unit.line("policies/cors/cors.go", 3))
+        self.assertTrue(unit.line("policies/cors/cors.go", 6))
 
 
 class ReportTest(unittest.TestCase):
@@ -106,13 +126,13 @@ class ReportTest(unittest.TestCase):
                           "ℹ️ **This pull request does not affect any policy.**"], lines[:4])
         self.assertNotIn("does not change any policy code", report())
 
-    def test_counts_the_changed_lines_each_kind_of_test_covers(self):
+    def test_counts_the_changed_statements_each_kind_of_test_covers(self):
         text = report(diff=diff("policies/redirect/redirect.go", "@@ -9,0 +10,3 @@", "@@ -19,0 +20,4 @@"))
-        # Lines 10-12 and 20-22 hold code, line 23 does not; unit and integration tests run 10-12.
+        # The change touches both blocks: 4 statements that the tests run and 6 that they do not.
         self.assertIn("⚠️ **The affected policy does not meet the 80% minimum.**", text)
-        self.assertIn("| Changed lines covered | 3 of 6 (50%) | 3 of 6 (50%) |", text)
+        self.assertIn("| Changed statements covered | 4 of 10 (40%) | 4 of 10 (40%) |", text)
         self.assertIn("| Coverage of all policies | 70.0% | 70.0% |", text)
-        self.assertIn("| redirect | 40.0% | 40.0% | Unit tests: 3 of 6<br>Integration tests: 3 of 6 | "
+        self.assertIn("| redirect | 40.0% | 40.0% | Unit tests: 4 of 10<br>Integration tests: 4 of 10 | "
                       "⚠️ Unit and integration test coverage is below 80% |", text)
         self.assertIn("<summary>Changed lines not covered by any test (3)</summary>", text)
         self.assertIn("- `policies/redirect/redirect.go`: lines 20–22", text)
@@ -125,14 +145,14 @@ class ReportTest(unittest.TestCase):
     def test_a_policy_meeting_both_minimums_passes(self):
         text = report(diff=diff("policies/cors/cors.go", "@@ -5 +5 @@"))
         self.assertIn("✅ **The affected policy meets the 80% minimum.**", text)
-        self.assertIn("| cors | 100.0% | 100.0% | Unit tests: 1 of 1<br>Integration tests: 1 of 1 | "
+        self.assertIn("| cors | 100.0% | 100.0% | Unit tests: 10 of 10<br>Integration tests: 10 of 10 | "
                       "✅ |", text)
         self.assertNotIn("not covered by any test", text)
 
-    def test_a_policy_whose_tests_alone_changed_is_listed_without_line_counts(self):
+    def test_a_policy_whose_tests_alone_changed_is_listed_without_statement_counts(self):
         text = report(diff=diff("policies/cors/it/features/cors.feature", "@@ -1 +1,9 @@"))
         self.assertIn("This pull request does not change any policy code.", text)
-        self.assertNotIn("\n| Changed lines covered |", text)
+        self.assertNotIn("\n| Changed statements covered |", text)
         self.assertIn("| cors | 100.0% | 100.0% | No code changes | ✅ |", text)
 
     def test_a_policy_the_pull_request_does_not_touch_is_not_listed_for_a_move(self):
@@ -148,15 +168,38 @@ class ReportTest(unittest.TestCase):
         self.assertIn("| cors | — | 100.0% | Not changed | ❌ Failing unit tests: `TestA`, `TestB`, `TestC` "
                       "and 1 more (also failing on `main`) |", text)
 
+    def test_a_policy_neither_report_measures_is_not_called_below_the_minimum(self):
+        text = report(diff=diff("policies/prompt-compressor/pyproject.toml", "@@ -1 +1 @@"))
+        self.assertIn("ℹ️ **The test coverage of the affected policy is not measured.**", text)
+        self.assertIn("| prompt-compressor | Not measured | Not measured | No code changes | "
+                      "ℹ️ Unit and integration test coverage is not measured |", text)
+        self.assertNotIn("below", text)
+
+    def test_an_unmeasured_policy_does_not_count_towards_the_result(self):
+        text = report(diff=diff("policies/prompt-compressor/pyproject.toml", "@@ -1 +1 @@")
+                      + diff("policies/cors/cors.go", "@@ -5 +5 @@"))
+        self.assertIn("✅ **The affected policy meets the 80% minimum.**", text)
+
+    def test_a_policy_with_one_kind_unmeasured_shows_both(self):
+        integration = profile(f"{MOD}/redirect/redirect.go:10.2,12.3 4 1")
+        text = report(integration=integration, diff=diff("policies/cors/cors.go", "@@ -5 +5 @@"))
+        self.assertIn("| cors | 100.0% | Not measured | Unit tests: 10 of 10<br>Integration tests: not measured |", text)
+        self.assertIn("✅<br>ℹ️ Integration test coverage is not measured |", text)
+
+    def test_numeric_zero_is_below_the_minimum(self):
+        unit = profile(f"{MOD}/cors/cors.go:5.2,8.3 10 0")
+        text = report(unit=unit, integration=unit, diff=diff("policies/cors/cors.go", "@@ -5 +5 @@"))
+        self.assertIn("⚠️ Unit and integration test coverage is below 80%", text)
+
     def test_a_module_that_does_not_build(self):
         results = dict(PASSED, cors={"passed": False, "failed": [], "build_failed": True})
         self.assertIn("❌ Unit tests could not be built |", report(results=results))
 
     def test_a_missing_integration_report_is_said_not_hidden(self):
         text = report(integration=None, diff=diff("policies/cors/cors.go", "@@ -5 +5 @@"))
-        self.assertIn("| Changed lines covered | 1 of 1 (100%) | Not reported |", text)
+        self.assertIn("| Changed statements covered | 10 of 10 (100%) | Not reported |", text)
         self.assertIn("| Coverage of all policies | 70.0% | Not reported |", text)
-        self.assertIn("| cors | 100.0% | Not reported | Unit tests: 1 of 1<br>Integration tests: not reported | "
+        self.assertIn("| cors | 100.0% | Not reported | Unit tests: 10 of 10<br>Integration tests: not reported | "
                       "⚠️ Integration test coverage was not reported |", text)
 
     def test_an_incomplete_integration_run_is_flagged(self):
@@ -175,7 +218,7 @@ class ReportTest(unittest.TestCase):
         text = report(unit=unit, integration=unit, results={},
                       diff="".join(diff(f"policies/p{i:02d}/p.go", "@@ -1 +1 @@") for i in range(20)))
         self.assertEqual(pr_comment.MAX_ROWS, sum(1 for line in text.splitlines()
-                                                  if line.startswith("| p") and "Unit tests: 1 of 1" in line))
+                                                  if line.startswith("| p") and "Unit tests: 5 of 5" in line))
         self.assertIn("5 more affected policies meet the 80% minimum.", text)
 
     def test_names_from_the_pull_request_cannot_inject_markdown(self):
