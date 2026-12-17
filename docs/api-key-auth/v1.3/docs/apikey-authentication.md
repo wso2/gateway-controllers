@@ -14,6 +14,7 @@ The API Key Authentication policy validates API keys to secure APIs by verifying
 - Optional prefix stripping from API key value before validation (e.g., `Bearer `)
 - Pre-generated key validation against gateway-managed key lists
 - Request context enrichment with authentication metadata
+- Exposes the authenticating key's identity (ID, name, owner) as auth properties, never the key value
 - Issuer-based key validation via system configuration
 - Streaming-compatible request processing (header-phase only)
 
@@ -223,6 +224,53 @@ spec:
       path: /alerts/active
 ```
 
+### Example 6: Separate Rate Limits per API Key
+
+Give each API key its own budget, without using the key value as the rate-limit key. `advanced-ratelimit`
+reads the `APIKeyID` property that this policy records, so each key gets its own counter, and the
+counter is unaffected when the key is regenerated. `api-key-auth` must come before `advanced-ratelimit`.
+
+```yaml
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: RestApi
+metadata:
+  name: orders-api-v1.0
+spec:
+  displayName: Orders-API
+  version: v1.0
+  context: /orders
+  upstream:
+    main:
+      url: http://orders-backend:8080
+  policies:
+    - name: api-key-auth
+      version: v1
+      params:
+        key: Authorization
+        in: header
+        valuePrefix: "Bearer "
+    - name: advanced-ratelimit
+      version: v1
+      params:
+        quotas:
+          - name: requests
+            keyExtraction:
+              - type: apiname
+              - type: authproperty
+                key: APIKeyID
+              - type: constant
+                key: requests
+            limits:
+              - limit: 1000
+                duration: 1h
+  operations:
+    - method: GET
+      path: /
+```
+
+Avoid keying rate limits on the credential header itself (`type: header`, `key: Authorization`): the raw key
+value then becomes the rate-limit key, and appears in debug logs and the request metadata.
+
 ## How it Works
 
 - On each request, the gateway policy reads `key` and `in` from the policy configuration and validates that required parameters are present.
@@ -238,6 +286,17 @@ spec:
 - If an `issuer` is configured at the system level, the policy additionally verifies that the API key's issuer field matches the configured value. Keys with a non-null issuer that does not match are rejected.
 
 - On successful validation, the request continues upstream and authentication metadata is added to the shared context (`auth.success=true`, `auth.method=api-key`). The policy does not modify response traffic.
+
+- From v1.3.2, a successful validation also records the following properties in the request's auth context
+  (`AuthContext.Properties`). They identify the key without carrying its value, so a later policy can tell keys apart:
+
+  | Property | Value |
+  |----------|-------|
+  | `APIKeyID` | The key's unique ID. It stays the same when the key is regenerated. |
+  | `APIKeyName` | The key's name, unique within the API. |
+  | `APIKeyOwner` | The user who created the key. Empty if not recorded. |
+  | `APIKeyOperations` | The operations the key may call (`*`, or a JSON array). |
+  | `ApplicationID`, `ApplicationName` | The application the key belongs to, when one is mapped. |
 
 - Key lifecycle and control-plane capabilities still apply, but are handled outside this gateway runtime policy: quota enforcement (including `remaining_api_key_quota` in key management APIs), key generation/regeneration, key format, secure hashing/storage, masking, access control, and audit logging.
 

@@ -1,0 +1,28 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+# The gateway of the subscription-validation block. jwt-auth, attached ahead of the policy in the
+# application identity scenarios, validates testbench tokens with this key manager, which reads
+# the application identity from client_id.
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "mock-jwks-appid"
+issuer = "http://testbench:3001/token"
+applicationIdClaim = "client_id"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3001/jwks"

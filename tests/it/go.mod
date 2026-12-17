@@ -7,7 +7,7 @@ require (
 	github.com/cucumber/godog v0.16.0
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	github.com/stretchr/testify v1.12.1
-	github.com/wso2/api-platform/tests/framework v0.4.9
+	github.com/wso2/api-platform/tests/framework v0.4.10
 	gopkg.in/yaml.v3 v3.0.1
 )
 
