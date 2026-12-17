@@ -86,13 +86,13 @@ class DiffTest(unittest.TestCase):
 class CellTest(unittest.TestCase):
     def test_a_value_shows_its_change_only_when_it_moved(self):
         base = profile(f"{MOD}/cors/cors.go:5.2,8.3 10 0")
-        self.assertEqual("100.0% <sub>▲ 100.0</sub>", pr_comment.cell(UNIT, base, "cors", "x"))
+        self.assertEqual(r"100.0% $\color{green}{\textsf{+100.0}}$", pr_comment.cell(UNIT, base, "cors", "x"))
         self.assertEqual("100.0%", pr_comment.cell(UNIT, UNIT, "cors", "x"))
         self.assertEqual("100.0%", pr_comment.cell(UNIT, None, "cors", "x"))
 
     def test_a_policy_main_does_not_have_is_new(self):
         base = profile(f"{MOD}/redirect/redirect.go:10.2,12.3 4 3")
-        self.assertEqual("100.0% <sub>new</sub>", pr_comment.cell(UNIT, base, "cors", "x"))
+        self.assertEqual("100.0% (new)", pr_comment.cell(UNIT, base, "cors", "x"))
 
     def test_a_missing_report_or_policy(self):
         self.assertEqual("not reported", pr_comment.cell(None, None, "cors", "not reported"))
@@ -100,55 +100,64 @@ class CellTest(unittest.TestCase):
 
 
 class ReportTest(unittest.TestCase):
-    def test_starts_with_the_marker_and_the_verdict(self):
+    def test_starts_with_the_marker_the_title_and_the_verdict(self):
         lines = report().splitlines()
-        self.assertEqual(pr_comment.MARKER, lines[0])
-        self.assertEqual("### Policy coverage · ✅ No policy affected", lines[1])
-        self.assertIn("**Changed code:** no policy code changed", lines)
+        self.assertEqual([pr_comment.MARKER, "### Policy test coverage", "",
+                          "ℹ️ **This pull request does not affect any policy.**"], lines[:4])
+        self.assertNotIn("does not change any policy code", report())
 
-    def test_counts_the_changed_lines_each_kind_of_test_runs(self):
+    def test_counts_the_changed_lines_each_kind_of_test_covers(self):
         text = report(diff=diff("policies/redirect/redirect.go", "@@ -9,0 +10,3 @@", "@@ -19,0 +20,4 @@"))
-        # Lines 10-12 and 20-22 hold code, line 23 does not; unit and integration run 10-12.
-        self.assertIn("**Changed code:** 6 lines across 1 policy · unit tests run 3 (50%) · "
-                      "integration tests run 3 (50%)", text)
-        self.assertIn("| redirect | 3 / 6 · 3 / 6 | 40.0% | 40.0% | ⚠️ Unit and integration below 80% |", text)
-        self.assertIn("### Policy coverage · ⚠️ 1 of 1 policy needs attention", text)
-        self.assertIn("<summary>Changed lines no test runs (3)</summary>", text)
+        # Lines 10-12 and 20-22 hold code, line 23 does not; unit and integration tests run 10-12.
+        self.assertIn("⚠️ **The affected policy does not meet the 80% minimum.**", text)
+        self.assertIn("| Changed lines covered | 3 of 6 (50%) | 3 of 6 (50%) |", text)
+        self.assertIn("| Coverage of all policies | 70.0% | 70.0% |", text)
+        self.assertIn("| redirect | 40.0% | 40.0% | Unit tests: 3 of 6<br>Integration tests: 3 of 6 | "
+                      "⚠️ Unit and integration test coverage is below 80% |", text)
+        self.assertIn("<summary>Changed lines not covered by any test (3)</summary>", text)
         self.assertIn("- `policies/redirect/redirect.go`: lines 20–22", text)
+
+    def test_counts_the_policies_below_the_minimum(self):
+        text = report(diff=diff("policies/redirect/redirect.go", "@@ -10 +10 @@")
+                      + diff("policies/cors/cors.go", "@@ -5 +5 @@"))
+        self.assertIn("⚠️ **1 of 2 affected policies does not meet the 80% minimum.**", text)
 
     def test_a_policy_meeting_both_minimums_passes(self):
         text = report(diff=diff("policies/cors/cors.go", "@@ -5 +5 @@"))
-        self.assertIn("### Policy coverage · ✅ All affected policies meet 80%", text)
-        self.assertIn("| cors | 1 / 1 · 1 / 1 | 100.0% | 100.0% | ✅ |", text)
-        self.assertNotIn("Changed lines no test runs", text)
+        self.assertIn("✅ **The affected policy meets the 80% minimum.**", text)
+        self.assertIn("| cors | 100.0% | 100.0% | Unit tests: 1 of 1<br>Integration tests: 1 of 1 | "
+                      "✅ |", text)
+        self.assertNotIn("not covered by any test", text)
 
     def test_a_policy_whose_tests_alone_changed_is_listed_without_line_counts(self):
         text = report(diff=diff("policies/cors/it/features/cors.feature", "@@ -1 +1,9 @@"))
-        self.assertIn("**Changed code:** no policy code changed", text)
-        self.assertIn("| cors | *no code changed* | 100.0% | 100.0% | ✅ |", text)
+        self.assertIn("This pull request does not change any policy code.", text)
+        self.assertNotIn("\n| Changed lines covered |", text)
+        self.assertIn("| cors | 100.0% | 100.0% | No code changes | ✅ |", text)
 
     def test_a_policy_the_pull_request_does_not_touch_is_not_listed_for_a_move(self):
         base = profile(f"{MOD}/cors/cors.go:5.2,8.3 10 0")
         text = report(base_integration=base)
-        self.assertIn("✅ No policy affected", text)
-        self.assertIn("| cors | 100.0% | 100.0% <sub>▲ 100.0</sub> |", text)
+        self.assertNotIn("#### Affected policies", text)
+        self.assertIn(r"| cors | 100.0% | 100.0% $\color{green}{\textsf{+100.0}}$ |", text)
 
     def test_failing_unit_tests_lead_and_hide_the_unit_figure(self):
         results = dict(PASSED, cors={"passed": False, "failed": ["TestA", "TestB", "TestC", "TestD"]})
         text = report(results=results, base_results={"cors": {"passed": False, "failed": ["TestA"]}})
-        self.assertIn("### Policy coverage · ❌ Unit tests fail in cors", text)
-        self.assertIn("| cors | *not changed* | — | 100.0% | ❌ Unit tests fail: `TestA`, `TestB`, `TestC` "
-                      "and 1 more (also on main) |", text)
+        self.assertIn("❌ **Unit tests are failing in `cors`.**", text)
+        self.assertIn("| cors | — | 100.0% | Not changed | ❌ Failing unit tests: `TestA`, `TestB`, `TestC` "
+                      "and 1 more (also failing on `main`) |", text)
 
     def test_a_module_that_does_not_build(self):
         results = dict(PASSED, cors={"passed": False, "failed": [], "build_failed": True})
-        self.assertIn("❌ Unit tests do not build |", report(results=results))
+        self.assertIn("❌ Unit tests could not be built |", report(results=results))
 
     def test_a_missing_integration_report_is_said_not_hidden(self):
         text = report(integration=None, diff=diff("policies/cors/cors.go", "@@ -5 +5 @@"))
-        self.assertIn("integration tests not reported", text)
-        self.assertIn("| cors | 1 / 1 · – | 100.0% | not reported | ⚠️ Integration not reported |", text)
-        self.assertIn("integration not reported", text)
+        self.assertIn("| Changed lines covered | 1 of 1 (100%) | Not reported |", text)
+        self.assertIn("| Coverage of all policies | 70.0% | Not reported |", text)
+        self.assertIn("| cors | 100.0% | Not reported | Unit tests: 1 of 1<br>Integration tests: not reported | "
+                      "⚠️ Integration test coverage was not reported |", text)
 
     def test_an_incomplete_integration_run_is_flagged(self):
         self.assertIn("> [!WARNING]", report(integration_incomplete=True))
@@ -157,8 +166,8 @@ class ReportTest(unittest.TestCase):
 
     def test_the_footer_names_main_only_from_a_commit_id(self):
         self.assertIn("Compared with `main` at `8923aa0d049b`.", report(base_unit=UNIT, base_sha="8923aa0d049b385f"))
-        self.assertIn("Compared with `main`.", report(base_unit=UNIT, base_sha="`evil`"))
-        self.assertIn("No coverage of `main` was found", report())
+        self.assertIn("Compared with `main`. Changes", report(base_unit=UNIT, base_sha="`evil`"))
+        self.assertIn("The coverage of `main` was not found", report())
 
     def test_many_passing_policies_fold_into_one_line(self):
         lines = [f"{MOD}/p{i:02d}/p.go:1.1,2.1 5 1" for i in range(20)]
@@ -166,15 +175,15 @@ class ReportTest(unittest.TestCase):
         text = report(unit=unit, integration=unit, results={},
                       diff="".join(diff(f"policies/p{i:02d}/p.go", "@@ -1 +1 @@") for i in range(20)))
         self.assertEqual(pr_comment.MAX_ROWS, sum(1 for line in text.splitlines()
-                                                  if line.startswith("| p") and "1 / 1" in line))
-        self.assertIn("5 more affected policies meet 80%.", text)
+                                                  if line.startswith("| p") and "Unit tests: 1 of 1" in line))
+        self.assertIn("5 more affected policies meet the 80% minimum.", text)
 
     def test_names_from_the_pull_request_cannot_inject_markdown(self):
         results = {"cors": {"passed": False, "failed": ["Test`|<img src=x>"]}}
         unit = profile(f"{MOD}/cors/a`b|<x>.go:1.1,2.1 5 0")
         text = report(unit=unit, integration=unit, results=results,
                       diff=diff("policies/cors/a`b|<x>.go", "@@ -1 +1 @@"))
-        self.assertIn("Changed lines no test runs (1)", text)
+        self.assertIn("Changed lines not covered by any test (1)", text)
         for forbidden in ("<img", "`b|", "|<"):
             self.assertNotIn(forbidden, text)
 

@@ -20,15 +20,16 @@
 
 Every policy, and every major version released beside v1, is a Go module of its own
 (policies/<name>/go.mod, policies/<name>/v<N>/go.mod). Their integration suites (policies/*/it) are
-separate modules and are not run here. A module whose tests fail still contributes what its
-passing tests ran, so one failing test does not hide the coverage of the whole policy.
+separate modules and are not run here. A module whose tests fail still reports the coverage of its
+passing tests, so a single failing test does not hide the coverage of the whole policy.
 
 Output, under <out-dir>:
-  unit.txt            one Go coverage profile of every module, the report Codecov uploads
+  unit.txt            a single Go coverage profile of all modules, which is uploaded to Codecov
   unit-results.json   {"<policy>": {"passed": bool, "failed": [test, ...], "build_failed": bool}}
-  unit-logs/<p>.log   the test output of each module, <p> being the policy with "/" written "__"
+  unit-logs/<p>.log   the test output of each module, where <p> is the policy with "/" replaced by "__"
 
-Exits 1 when a module's tests fail or do not build, after every module has run.
+All modules are tested; the script then exits with status 1 if the tests of any module failed or
+could not be built.
 
 Usage:
   unit-coverage.py <out-dir> [--policies name,name/v2,...] [--jobs N]
@@ -46,7 +47,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def policy_modules(root):
-    """{policy: module dir} of every Go policy module, a version module named <name>/v<N>."""
+    """Return {policy: module directory} for every Go policy module. A version module is named <name>/v<N>."""
     modules = {}
     policies = root / "policies"
     for go_mod in sorted(policies.glob("*/go.mod")) + sorted(policies.glob("*/v*/go.mod")):
@@ -58,7 +59,7 @@ def policy_modules(root):
 
 
 def parse_events(lines):
-    """(failed tests, build failed, plain output) from the `go test -json` event stream."""
+    """Return the failed tests, whether the build failed, and the test output, from `go test -json` events."""
     failed, output, build_failed = [], [], False
     for line in lines:
         try:
@@ -84,7 +85,7 @@ def parse_events(lines):
 
 
 def run_module(policy, directory, workdir):
-    """Run one module's tests; return (policy, result, profile lines, log text)."""
+    """Run the tests of one module and return (policy, result, coverage profile lines, test output)."""
     profile = pathlib.Path(workdir) / (policy.replace("/", "__") + ".out")
     proc = subprocess.run(
         ["go", "test", "-count=1", "-covermode=atomic", f"-coverprofile={profile}", "-json", "./..."],
@@ -137,7 +138,9 @@ def main(argv):
     print(f"wrote {out / 'unit.txt'}: {len(results)} modules, {len(failing)} failing")
     for policy in failing:
         result = results[policy]
-        detail = "did not build" if result["build_failed"] and not result["failed"] else ", ".join(result["failed"])
+        detail = ", ".join(result["failed"])
+        if result["build_failed"] and not result["failed"]:
+            detail = "could not be built"
         print(f"  {policy}: {detail}")
     return 1 if failing else 0
 

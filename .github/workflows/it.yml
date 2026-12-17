@@ -130,7 +130,7 @@ jobs:
                   continue
               tests = ", ".join(re.sub(r"[^A-Za-z0-9_./-]", "?", t)[:100] for t in result.get("failed", []))
               policy = re.sub(r"[^A-Za-z0-9_./-]", "?", policy)
-              print(f"::warning title=Unit tests of {policy}::{tests or 'the tests did not build'}")
+              print(f"::warning title=Unit tests of {policy}::{tests or 'the tests could not be built'}")
           PY
 
       - name: Summarise policy-wise unit coverage

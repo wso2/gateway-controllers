@@ -16,19 +16,24 @@
 # specific language governing permissions and limitations
 # under the License.
 # --------------------------------------------------------------------
-"""Write the coverage comment of a pull request: unit and integration coverage, side by side.
+"""Write the test coverage comment of a pull request, reporting unit and integration test coverage
+separately.
 
-The comment leads with a verdict, then the coverage of the lines the pull request changed, then one
-row for every policy the pull request affects: a policy whose files it changes (code, tests or
-anything else under policies/<name>), or whose unit tests fail. Each cell holds the coverage of the
-pull request, with the change from main beside it only when there is one. Other policies are left to
-the folded table of every policy: integration coverage varies a little between runs of the same
-code, so a policy is never listed for a move alone. Every policy must reach the 80% minimum in both.
+The comment contains, in order:
+  - an overall result;
+  - a summary of the changed lines covered and of the coverage of all policies;
+  - one row for each affected policy, that is, each policy whose files the pull request changes
+    (source code, tests or any other file under policies/<name>) or whose unit tests fail;
+  - the changed lines that no test covers, and the coverage of every policy, both collapsed.
+A change from main is shown only where a value differs from main. Policies that the pull request
+does not change are not listed for a change in coverage alone, because integration test coverage
+varies slightly between runs of the same code. Each policy must reach 80% coverage with unit tests
+and with integration tests.
 
-Inputs are Go coverage profiles whose file paths are module paths under
-github.com/wso2/gateway-controllers/policies/ (unit-coverage.py and it-coverage-report.sh write
-them), the results of the unit tests (unit-results.json), and the diff of the pull request
-(`git diff -U0`). Any input may be missing: the comment then says what was not reported.
+The inputs are Go coverage profiles whose file paths are module paths under
+github.com/wso2/gateway-controllers/policies/ (written by unit-coverage.py and
+it-coverage-report.sh), the unit test results (unit-results.json) and the diff of the pull request
+(`git diff -U0`). Any input may be absent; the comment then states which report is missing.
 
 Usage:
   pr-comment.py --unit coverage/unit.txt --unit-results coverage/unit-results.json \\
@@ -53,13 +58,13 @@ _spec.loader.exec_module(summarize)
 MARKER = "<!-- policy-code-coverage -->"
 MODULE = "github.com/wso2/gateway-controllers/"
 MINIMUM = summarize.MINIMUM
-# The smallest change in percentage points shown beside a value; anything smaller reads as unchanged.
+# The smallest change from main, in percentage points, that is shown beside a value.
 VISIBLE_CHANGE = 0.1
-# Rows shown before the policies that meet the minimum are folded into one line.
+# The maximum number of affected policies listed; further policies that meet the minimum are counted.
 MAX_ROWS = 15
-# Test names listed for a policy before the rest are counted.
+# The maximum number of failing tests named for a policy; further failures are counted.
 MAX_TESTS = 3
-# Files listed under the lines no test runs.
+# The maximum number of files listed under the changed lines that no test covers.
 MAX_FILES = 30
 
 BLOCK = re.compile(r"^(?P<file>.+):(?P<start>\d+)\.\d+,(?P<end>\d+)\.\d+ (?P<stmts>\d+) (?P<count>\d+)$")
@@ -69,7 +74,7 @@ KINDS = ("unit", "integration")
 
 
 class Profile:
-    """A Go coverage profile: per-policy totals and the blocks of every file."""
+    """A Go coverage profile: the statement totals of each policy and the code blocks of each file."""
 
     def __init__(self, lines):
         lines = list(lines)
@@ -99,7 +104,7 @@ class Profile:
         return summarize.percent(covered, total) if total else None
 
     def line(self, path, number):
-        """None when no block holds the line, else whether a test ran it."""
+        """Whether a test covers the line, or None when the line contains no executable code."""
         blocks = [b for b in self.blocks.get(MODULE + path, []) if b[0] <= number <= b[1]]
         if not blocks:
             return None
@@ -124,7 +129,7 @@ def load_json(path):
 
 
 def touched_policies(diff):
-    """The policies with a file under policies/<name> that the diff adds, changes or removes."""
+    """Return the policies that have a file under policies/<name> added, changed or removed by the diff."""
     policies = set()
     for line in diff.splitlines():
         if line.startswith(("+++ ", "--- ")):
@@ -137,7 +142,7 @@ def touched_policies(diff):
 
 
 def changed_lines(diff):
-    """{repo path: [line, ...]} of the policy Go source lines a `git diff -U0` adds or changes."""
+    """Return {repository path: [line, ...]} for the policy Go source lines that the diff adds or changes."""
     changes, path = {}, None
     for line in diff.splitlines():
         if line.startswith("+++ "):
@@ -172,7 +177,7 @@ def safe_sha(sha):
 
 
 def ranges(numbers):
-    """'88–91, 140' for [88, 89, 90, 91, 140]."""
+    """Format line numbers as ranges, for example [88, 89, 90, 91, 140] as '88–91, 140'."""
     out, start, previous = [], None, None
     for number in numbers + [None]:
         if start is not None and number == previous + 1:
@@ -184,16 +189,23 @@ def ranges(numbers):
     return ", ".join(out)
 
 
+def sentence(kinds):
+    """Join test kinds into the subject of a sentence, for example 'Unit and integration'."""
+    text = " and ".join(kinds)
+    return text[0].upper() + text[1:]
+
+
 def change(value, base_value, base_known):
-    """The change marker beside a value: nothing when unchanged or not comparable."""
+    """Return the change from main shown beside a value, or an empty string when there is none."""
     if value is None or not base_known:
         return ""
     if base_value is None:
-        return " <sub>new</sub>"
+        return " (new)"
     delta = value - base_value
     if abs(delta) < VISIBLE_CHANGE:
         return ""
-    return f" <sub>{'▲' if delta > 0 else '▼'} {abs(delta):.1f}</sub>"
+    colour = "green" if delta > 0 else "red"
+    return f" $\\color{{{colour}}}{{\\textsf{{{delta:+.1f}}}}}$"
 
 
 def cell(profile, base, policy, missing):
@@ -217,7 +229,7 @@ class Report:
         self.changes = changed_lines(diff or "")
         self.touched = touched_policies(diff or "")
 
-    # --- what the pull request changed ---------------------------------------------------------
+    # --- Changes in the pull request ------------------------------------------------------------
 
     def changed_policies(self):
         policies = {}
@@ -228,7 +240,8 @@ class Report:
         return policies
 
     def line_stats(self, paths):
-        """({kind: (run, testable)}, [(path, [line, ...])] no test runs) of the changed lines."""
+        """Return the changed lines covered by each kind of test, as {kind: (covered, executable)},
+        and the changed lines that no test covers, as [(path, [line, ...])]."""
         run = dict.fromkeys(KINDS, 0)
         testable, missed = 0, []
         for path in sorted(paths):
@@ -246,7 +259,7 @@ class Report:
                 missed.append((path, unrun))
         return {k: (run[k], testable) for k in KINDS}, missed
 
-    # --- policies and their status -------------------------------------------------------------
+    # --- Policy status ---------------------------------------------------------------------------
 
     def unit_failed(self, policy):
         result = self.results.get(policy)
@@ -260,19 +273,21 @@ class Report:
         return sorted(names)
 
     def status(self, policy):
-        """(rank, text): 0 failing, 1 needs attention, 2 meets the minimum."""
+        """Return the status of a policy as (rank, text). The rank orders the table: 0 when unit tests
+        fail, 1 when coverage is below the minimum or not reported, and 2 when the policy meets the
+        minimum."""
         if self.unit_failed(policy):
             result = self.results[policy]
             failed = [safe_test(t) for t in result.get("failed", [])]
             if failed:
                 shown = ", ".join(f"`{t}`" for t in failed[:MAX_TESTS])
                 more = f" and {len(failed) - MAX_TESTS} more" if len(failed) > MAX_TESTS else ""
-                text = f"Unit tests fail: {shown}{more}"
+                text = f"Failing unit tests: {shown}{more}"
             else:
-                text = "Unit tests do not build"
+                text = "Unit tests could not be built"
             base = self.base_results.get(policy)
             if base and not base.get("passed", True):
-                text += " (also on main)"
+                text += " (also failing on `main`)"
             return 0, "❌ " + text
         below, unreported = [], []
         for kind in KINDS:
@@ -285,16 +300,14 @@ class Report:
                 below.append(kind)
         problems = []
         if below:
-            names = " and ".join(below)
-            problems.append(f"{names[0].upper()}{names[1:]} below {MINIMUM:.0f}%")
+            problems.append(f"{sentence(below)} test coverage is below {MINIMUM:.0f}%")
         if unreported:
-            names = " and ".join(unreported)
-            problems.append(f"{names[0].upper()}{names[1:]} not reported")
+            problems.append(f"{sentence(unreported)} test coverage was not reported")
         if problems:
-            return 1, "⚠️ " + "; ".join(problems)
+            return 1, "<br>".join("⚠️ " + problem for problem in problems)
         return 2, "✅"
 
-    # --- rendering -----------------------------------------------------------------------------
+    # --- Rendering -------------------------------------------------------------------------------
 
     def render(self):
         changed = self.changed_policies()
@@ -306,15 +319,14 @@ class Report:
             rows.append((rank, kind, policy, text))
         rows.sort()
 
-        out = [MARKER, f"### Policy coverage · {self.verdict(rows)}", ""]
+        out = [MARKER, "### Policy test coverage", "", self.verdict(rows), ""]
         if self.integration_incomplete:
             out.extend(["> [!WARNING]",
-                        "> Some integration tests failed or did not finish, so the integration figures "
-                        "are lower than they should be. Fix the run before reading them.", ""])
-        out.extend(self.changed_summary(changed))
+                        "> Some integration tests failed or did not complete. The integration test coverage "
+                        "below is incomplete and may be lower than the actual value.", ""])
+        out.extend(self.summary(changed, rows))
         if rows:
             out.extend(self.table(rows, changed))
-        out.extend(self.overall())
         out.extend(self.missed(changed))
         out.extend(self.every_policy())
         out.append(self.footer())
@@ -323,47 +335,70 @@ class Report:
     def verdict(self, rows):
         failing = [policy for rank, _, policy, _ in rows if rank == 0]
         if failing:
-            shown = ", ".join(summarize.safe(p) for p in failing[:MAX_TESTS])
+            shown = ", ".join(f"`{summarize.safe(p)}`" for p in failing[:MAX_TESTS])
             more = f" and {len(failing) - MAX_TESTS} more" if len(failing) > MAX_TESTS else ""
-            return f"❌ Unit tests fail in {shown}{more}"
-        attention = sum(1 for rank, *_ in rows if rank == 1)
-        if attention:
-            verb = "needs" if attention == 1 else "need"
-            noun = "policy" if len(rows) == 1 else "policies"
-            return f"⚠️ {attention} of {len(rows)} {noun} {verb} attention"
+            return f"❌ **Unit tests are failing in {shown}{more}.**"
+        below = sum(1 for rank, *_ in rows if rank == 1)
+        if below:
+            if len(rows) == 1:
+                return f"⚠️ **The affected policy does not meet the {MINIMUM:.0f}% minimum.**"
+            verb = "does" if below == 1 else "do"
+            return (f"⚠️ **{below} of {len(rows)} affected policies {verb} not meet the "
+                    f"{MINIMUM:.0f}% minimum.**")
+        if len(rows) == 1:
+            return f"✅ **The affected policy meets the {MINIMUM:.0f}% minimum.**"
         if rows:
-            return "✅ All affected policies meet 80%"
-        return "✅ No policy affected"
+            return f"✅ **All {len(rows)} affected policies meet the {MINIMUM:.0f}% minimum.**"
+        return "ℹ️ **This pull request does not affect any policy.**"
 
-    def changed_summary(self, changed):
-        if not changed:
-            return ["**Changed code:** no policy code changed", ""]
+    def summary(self, changed, rows):
+        out = []
         stats, _ = self.line_stats(self.changes)
         testable = stats["unit"][1]
-        count = len(changed)
-        noun = "policy" if count == 1 else "policies"
-        if not testable:
-            return [f"**Changed code:** {count} {noun}, no lines that hold code", ""]
-        parts = [f"**Changed code:** {testable} lines across {count} {noun}"]
+        if not changed and rows:
+            out.extend(["This pull request does not change any policy code.", ""])
+        elif not testable:
+            out.extend(["The changed policy code contains no executable lines.", ""])
+        out.extend(["#### Summary", "", "| | Unit tests | Integration tests |", "|---|---:|---:|"])
+        if testable:
+            cells = []
+            for kind in KINDS:
+                if self.profiles[kind] is None:
+                    cells.append("Not reported")
+                    continue
+                run = stats[kind][0]
+                cells.append(f"{run} of {testable} ({summarize.percent(run, testable):.0f}%)")
+            out.append(f"| Changed lines covered | {cells[0]} | {cells[1]} |")
+        cells = []
         for kind in KINDS:
-            if self.profiles[kind] is None:
-                parts.append(f"{kind} tests not reported")
+            profile, base = self.profiles[kind], self.bases[kind]
+            if profile is None or profile.overall() is None:
+                cells.append("Not reported")
                 continue
-            run = stats[kind][0]
-            parts.append(f"{kind} tests run {run} ({summarize.percent(run, testable):.0f}%)")
-        return [" · ".join(parts), ""]
+            value = profile.overall()
+            cells.append(f"{value:.1f}%" + change(value, base.overall() if base else None, base is not None))
+        out.extend([f"| Coverage of all policies | {cells[0]} | {cells[1]} |", ""])
+        return out
 
     def changed_cell(self, policy, changed):
         if policy not in changed:
-            return "*no code changed*" if policy in self.touched else "*not changed*"
+            return "No code changes" if policy in self.touched else "Not changed"
         stats, _ = self.line_stats(changed[policy])
         testable = stats["unit"][1]
         if not testable:
-            return "no lines that hold code"
-        cells = []
+            return "No executable lines"
+        lines = []
         for kind in KINDS:
-            cells.append("–" if self.profiles[kind] is None else f"{stats[kind][0]} / {testable}")
-        return " · ".join(cells)
+            value = "not reported" if self.profiles[kind] is None else f"{stats[kind][0]} of {testable}"
+            lines.append(f"{kind.capitalize()} tests: {value}")
+        return "<br>".join(lines)
+
+    def coverage_cells(self, policy):
+        unit = "—"
+        if not self.unit_failed(policy):
+            unit = cell(self.profiles["unit"], self.bases["unit"], policy, "Not reported")
+        integration = cell(self.profiles["integration"], self.bases["integration"], policy, "Not reported")
+        return unit, integration
 
     def table(self, rows, changed):
         shown = rows
@@ -373,28 +408,20 @@ class Report:
             shown += [r for r in rows if r[0] == 2][: max(0, MAX_ROWS - len(shown))]
             hidden = len(rows) - len(shown)
         out = [
-            "| Policy | Changed lines run<br><sub>unit · integration</sub> | Unit | Integration | Status |",
-            "|---|---:|---:|---:|---|",
+            "#### Affected policies",
+            "",
+            "| Policy | Unit tests | Integration tests | Changed lines covered | Status |",
+            "|---|---:|---:|---|---|",
         ]
         for _, _, policy, text in shown:
-            unit = "—" if self.unit_failed(policy) else cell(self.profiles["unit"], self.bases["unit"], policy, "not reported")
-            integration = cell(self.profiles["integration"], self.bases["integration"], policy, "not reported")
-            out.append(f"| {summarize.safe(policy)} | {self.changed_cell(policy, changed)} | {unit} | {integration} | {text} |")
+            unit, integration = self.coverage_cells(policy)
+            out.append(f"| {summarize.safe(policy)} | {unit} | {integration} | "
+                       f"{self.changed_cell(policy, changed)} | {text} |")
         if hidden:
-            out.extend(["", f"{hidden} more affected {'policy meets' if hidden == 1 else 'policies meet'} 80%."])
+            noun = "policy meets" if hidden == 1 else "policies meet"
+            out.extend(["", f"{hidden} more affected {noun} the {MINIMUM:.0f}% minimum."])
         out.append("")
         return out
-
-    def overall(self):
-        parts = []
-        for kind in KINDS:
-            profile, base = self.profiles[kind], self.bases[kind]
-            if profile is None or profile.overall() is None:
-                parts.append(f"{kind} not reported")
-                continue
-            value = profile.overall()
-            parts.append(f"{kind} {value:.1f}%" + change(value, base.overall() if base else None, base is not None))
-        return ["**All policies:** " + " · ".join(parts), ""]
 
     def missed(self, changed):
         if not changed:
@@ -403,11 +430,11 @@ class Report:
         if not missed:
             return []
         total = sum(len(lines) for _, lines in missed)
-        out = ["<details>", f"<summary>Changed lines no test runs ({total})</summary>", ""]
+        out = ["<details>", f"<summary>Changed lines not covered by any test ({total})</summary>", ""]
         for path, lines in missed[:MAX_FILES]:
             out.append(f"- `{safe_path(path)}`: {'line' if len(lines) == 1 else 'lines'} {ranges(lines)}")
         if len(missed) > MAX_FILES:
-            out.append(f"- and {len(missed) - MAX_FILES} more files")
+            out.append(f"- {len(missed) - MAX_FILES} more files")
         out.extend(["", "</details>", ""])
         return out
 
@@ -415,25 +442,27 @@ class Report:
         policies = self.all_policies()
         if not policies:
             return []
-        out = ["<details>", f"<summary>All {len(policies)} policies</summary>", "",
-               "| Policy | Unit | Integration |", "|---|---:|---:|"]
+        out = ["<details>", f"<summary>Coverage of all policies ({len(policies)})</summary>", "",
+               "| Policy | Unit tests | Integration tests |", "|---|---:|---:|"]
         for policy in policies:
-            unit = "—" if self.unit_failed(policy) else cell(self.profiles["unit"], self.bases["unit"], policy, "not reported")
-            integration = cell(self.profiles["integration"], self.bases["integration"], policy, "not reported")
+            unit, integration = self.coverage_cells(policy)
             out.append(f"| {summarize.safe(policy)} | {unit} | {integration} |")
         out.extend(["", "</details>", ""])
         return out
 
     def footer(self):
+        changes = ("Changes from `main` are in percentage points: green for an increase, red for a "
+                   "decrease.")
         if self.base_sha:
-            compared = f"Compared with `main` at `{self.base_sha}`."
+            compared = f"Compared with `main` at `{self.base_sha}`. {changes}"
         elif any(self.bases.values()):
-            compared = "Compared with `main`."
+            compared = f"Compared with `main`. {changes}"
         else:
-            compared = "No coverage of `main` was found, so changes are not shown."
-        return (f"<sub>{compared} **Unit**: the policy's `go test` tests. **Integration**: the policy's "
-                f"own integration suite on a real gateway. Each policy needs {MINIMUM:.0f}% in both. "
-                "Only lines that hold code are counted.</sub>")
+            compared = "The coverage of `main` was not found, so changes are not shown."
+        return (f"<sub>{compared} **Unit tests**: the policy's Go unit tests (`go test`). "
+                "**Integration tests**: the policy's own integration suite, run against a gateway. "
+                f"Each policy must reach {MINIMUM:.0f}% coverage with both. "
+                "Only lines that contain executable code are counted.</sub>")
 
 
 def main(argv):
