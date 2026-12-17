@@ -110,7 +110,7 @@ jobs:
           POLICIES: ${{ needs.detect.outputs.policies }}
         run: make it-standards POLICIES="$POLICIES"
 
-  # The unit tests of every Go policy module, with coverage. A failing test is reported, as an
+  # The unit tests of every policy, Go and Python, with coverage. A failing test is reported, as an
   # annotation and in the pull request comment, but does not fail the job.
   unit-test:
     name: Policy unit tests
@@ -128,6 +128,12 @@ jobs:
           cache-dependency-path: |
             policies/*/go.sum
             policies/*/v*/go.sum
+
+      # coverage.py measures the unit tests of the Python policies: the release the coverage build of
+      # the gateway measures their integration tests with (pythonCoverageVersion in
+      # tests/it/common/gateway/build.go).
+      - name: Install coverage.py
+        run: python3 -m pip install --user --break-system-packages --no-cache-dir coverage==7.10.6
 
       - name: Run the unit tests with coverage
         id: unit
