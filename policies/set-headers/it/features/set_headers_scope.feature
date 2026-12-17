@@ -175,15 +175,19 @@ Feature: Set headers policy scope and chaining
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
 
-  # SH18: set-headers runs before remove-headers for the same headers. The gateway runs a policy
-  # chain's request phase first to last and its response phase last to first, so set-headers is
-  # placed on each side of remove-headers to run before it in both phases. The headers set-headers
-  # sets for remove-headers must be removed, and X-Gateway-Added and X-Gateway-Response, which
-  # remove-headers does not name, must arrive, which shows that set-headers ran.
-  Scenario: Apply set-headers before remove-headers for the same header
-    Given I generate a unique value from "sh-set-first" and store it as "apiName"
-    And I generate a unique API version from "sh-set-first" and store it as "apiVersion"
-    And I generate a unique API context from "/sh-set-first" and store it as "apiContext"
+  # SH18: set-headers runs before remove-headers for the same headers. The gateway runs a
+  # policy chain's request phase first to last and its response phase last to first, so set-headers
+  # is placed on each side of remove-headers to run before it in both phases. X-Gateway-Added and
+  # X-Gateway-Response, which remove-headers does not name, must arrive, which shows that
+  # set-headers ran, and the header set-headers sets on the response must be removed. In the header
+  # phase, the request header set-headers sets must be removed too. In the body phase, set-headers
+  # applies its request headers after every policy's header phase, so remove-headers, which only
+  # has a header phase, has already run: the configured value must reach the backend. In both
+  # phases the client's own X-Gateway-Tenant value must not reach the backend.
+  Scenario Outline: Apply set-headers before remove-headers for the same header (<phase> phase)
+    Given I generate a unique value from "sh-set-first-<phase>" and store it as "apiName"
+    And I generate a unique API version from "sh-set-first-<phase>" and store it as "apiVersion"
+    And I generate a unique API context from "/sh-set-first-<phase>" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}               |
       | name                   | ${CTX:apiName}                          |
@@ -191,14 +195,15 @@ Feature: Set headers policy scope and chaining
       | spec.version           | ${CTX:apiVersion}                       |
       | spec.context           | ${CTX:apiContext}/$version              |
       | spec.upstream.main.url | http://testbench:3000/analytics-headers |
-      | spec.operations        | [{"method":"GET","path":"/get","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Gateway-Tenant","value":"gateway-value"},{"name":"X-Gateway-Added","value":"gateway-added"}]}}},{"name":"remove-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Gateway-Tenant"}]},"response":{"headers":[{"name":"X-Removed-Response"}]}}},{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Removed-Response","value":"gateway-value"},{"name":"X-Gateway-Response","value":"gateway-added"}]}}}]}] |
+      | spec.operations        | [{"method":"GET","path":"/get","policies":[{"name":"set-headers","version":"v1","params":{"request":{"phase":"<phase>","headers":[{"name":"X-Gateway-Tenant","value":"gateway-value"},{"name":"X-Gateway-Added","value":"gateway-added"}]}}},{"name":"remove-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Gateway-Tenant"}]},"response":{"headers":[{"name":"X-Removed-Response"}]}}},{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Removed-Response","value":"gateway-value"},{"name":"X-Gateway-Response","value":"gateway-added"}]}}}]}] |
     Then the resource creation response should indicate successful deployment
 
     When I clear all headers
     And I set header "X-Gateway-Tenant" to "client-value"
     And I set header "X-Client-Id" to "client-123"
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 200
-    Then the response should not contain echoed header "X-Gateway-Tenant"
+    Then the <tenantCheck>
+    And the response body should not contain "client-value"
     And the response should contain echoed header "X-Gateway-Added" with value "gateway-added"
     And the response should contain echoed header "X-Client-Id" with value "client-123"
     And the response header "X-Removed-Response" should not exist
@@ -209,6 +214,11 @@ Feature: Set headers policy scope and chaining
     And I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/get" until status 404
+
+    Examples:
+      | phase  | tenantCheck                                                                         |
+      | header | response should not contain echoed header "X-Gateway-Tenant"                        |
+      | body   | response should contain echoed header "X-Gateway-Tenant" with value "gateway-value" |
 
   # SH19: remove-headers runs before set-headers for the same headers. The gateway runs a policy
   # chain's request phase first to last and its response phase last to first, so set-headers is

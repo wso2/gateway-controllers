@@ -25,17 +25,17 @@ Feature: Set headers policy validation
   # The gateway checks the policy's parameters against its schema when the API is created: at
   # least one of request and response is required, each needs a headers array of objects with a
   # name and a value, each name is 1 to 256 letters, digits, hyphens and underscores, each value
-  # is at most 8192 characters, and mode is "set" or "append".
+  # is at most 8192 characters, mode is "set" or "append", and request.phase is "header" or "body".
 
   Background:
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
   # SH25: A configuration the schema rejects (no request or response, no header list, a missing or
-  # mistyped name or value, a malformed name, a value over 8192 characters, an unknown mode or an
-  # unknown parameter) fails with 400 and no API is created. An empty header list is valid under
-  # the schema, so the API is created and serves traffic unchanged. In both cases the API ends up
-  # deleted, so its route returns 404.
+  # mistyped name or value, a malformed name, a value over 8192 characters, an unknown mode, an
+  # unknown request phase or an unknown parameter) fails with 400 and no API is created. An empty
+  # header list is valid under the schema, so the API is created and serves traffic unchanged. In
+  # both cases the API ends up deleted, so its route returns 404.
   Scenario Outline: Reject or safely handle an invalid set-headers configuration (<case>)
     Given I generate a unique value from "sh-invalid-<key>" and store it as "apiName"
     And I generate a unique API version from "sh-invalid-<key>" and store it as "apiVersion"
@@ -69,15 +69,16 @@ Feature: Set headers policy validation
       | empty header list | empty-list | {"request":{"headers":[]}} | 201          | RestApi | 200       | 200           | 200          |
 
     Examples: rejected
-      | case                              | key        | params                                                                                    | createStatus | detail                                   | getStatus | trafficStatus | deleteStatus |
-      | missing request and response      | missing    | {}                                                                                        | 400          | spec.policies[0].params                  | 404       | 404           | 404          |
-      | missing header list               | no-list    | {"request":{}}                                                                            | 400          | spec.policies[0].params.request          | 404       | 404           | 404          |
-      | header list of the wrong type     | list-type  | {"response":{"headers":"X-Gateway-Response"}}                                             | 400          | spec.policies[0].params.response.headers | 404       | 404           | 404          |
-      | missing header name               | no-name    | {"request":{"headers":[{"value":"tenant-a"}]}}                                            | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
-      | missing header value              | no-value   | {"request":{"headers":[{"name":"X-Gateway-Tenant"}]}}                                     | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
-      | header name of the wrong type     | name-type  | {"request":{"headers":[{"name":123,"value":"tenant-a"}]}}                                 | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
-      | header value of the wrong type    | value-type | {"request":{"headers":[{"name":"X-Gateway-Tenant","value":5}]}}                           | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
-      | malformed header name             | bad-name   | {"request":{"headers":[{"name":"X Gateway Tenant","value":"tenant-a"}]}}                  | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
-      | header value over 8192 characters | long-value | {"request":{"headers":[{"name":"X-Gateway-Tenant","value":"${CTX:padding}"}]}}            | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
-      | unknown mode                      | bad-mode   | {"mode":"replace","request":{"headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}]}} | 400          | spec.policies[0].params.mode             | 404       | 404           | 404          |
-      | unknown parameter                 | unknown    | {"request":{"headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}],"extra":true}}     | 400          | spec.policies[0].params.request          | 404       | 404           | 404          |
+      | case                              | key        | params                                                                                     | createStatus | detail                                   | getStatus | trafficStatus | deleteStatus |
+      | missing request and response      | missing    | {}                                                                                         | 400          | spec.policies[0].params                  | 404       | 404           | 404          |
+      | missing header list               | no-list    | {"request":{}}                                                                             | 400          | spec.policies[0].params.request          | 404       | 404           | 404          |
+      | header list of the wrong type     | list-type  | {"response":{"headers":"X-Gateway-Response"}}                                              | 400          | spec.policies[0].params.response.headers | 404       | 404           | 404          |
+      | missing header name               | no-name    | {"request":{"headers":[{"value":"tenant-a"}]}}                                             | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
+      | missing header value              | no-value   | {"request":{"headers":[{"name":"X-Gateway-Tenant"}]}}                                      | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
+      | header name of the wrong type     | name-type  | {"request":{"headers":[{"name":123,"value":"tenant-a"}]}}                                  | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
+      | header value of the wrong type    | value-type | {"request":{"headers":[{"name":"X-Gateway-Tenant","value":5}]}}                            | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
+      | malformed header name             | bad-name   | {"request":{"headers":[{"name":"X Gateway Tenant","value":"tenant-a"}]}}                   | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
+      | header value over 8192 characters | long-value | {"request":{"headers":[{"name":"X-Gateway-Tenant","value":"${CTX:padding}"}]}}             | 400          | spec.policies[0].params.request.headers  | 404       | 404           | 404          |
+      | unknown mode                      | bad-mode   | {"mode":"replace","request":{"headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}]}}  | 400          | spec.policies[0].params.mode             | 404       | 404           | 404          |
+      | unknown request phase             | bad-phase  | {"request":{"phase":"trailer","headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}]}} | 400          | spec.policies[0].params.request.phase    | 404       | 404           | 404          |
+      | unknown parameter                 | unknown    | {"request":{"headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}],"extra":true}}      | 400          | spec.policies[0].params.request          | 404       | 404           | 404          |

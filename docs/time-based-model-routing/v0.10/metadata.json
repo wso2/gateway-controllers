@@ -4,7 +4,8 @@
   "version": "0.10",
   "provider": "Choreo Labs",
   "categories": [
-    "AI"
+    "AI",
+    "Routing"
   ],
   "description": "Routes LLM requests to configured models and optional providers according to time windows evaluated in a configured timezone.",
   "flows": {

@@ -4,12 +4,17 @@
 # component per policy (and one per major version released beside v1). Codecov rolls the
 # components up into the repository-wide figure it reports as the global coverage.
 #
-# The coverage is that of the integration suites (policies/*/it): the gateway is built with every
-# policy's code instrumented, the suites run against it, and the counters are uploaded under the
-# `integration` flag. Every suite runs on the same gateway, which carries all the policies, so the
-# counters of a run also record policies the suite only uses (set-headers on another policy's API) and
-# code that runs at start-up. The profile therefore credits each policy with the runs of its own suite
-# alone: a policy without a suite of its own reports 0%.
+# Two reports are uploaded, each under its own flag:
+# - `unit`: the unit tests of every policy module (`go test`, scripts/coverage/unit-coverage.py).
+# - `integration`: the integration suites (policies/*/it). The gateway is built with every policy's
+#   code instrumented and the suites run against it. Every suite runs on the same gateway, which
+#   carries all the policies, so the counters of a run also record policies the suite only uses
+#   (set-headers on another policy's API) and code that runs at start-up. The profile therefore
+#   credits each policy with the runs of its own suite alone: a policy without a suite of its own
+#   reports 0%.
+# Codecov's figures merge the two flags. The pull request comment keeps them apart: it is written by
+# scripts/coverage/pr-comment.py and posted by .github/workflows/coverage-comment.yml, so Codecov
+# posts no comment of its own.
 #
 # The component list below is generated from the policy modules under policies/. Run
 # `make generate-codecov-config` after adding or removing a policy; CI runs
@@ -26,7 +31,7 @@ ignore:
   - "policies/**/it/**"
   - "tests/**"
 
-# One upload carries the integration-test coverage of every policy (the workflow sets disable_search).
+# One upload per flag carries the coverage of every policy (the workflows set disable_search).
 # Carry the last known report forward if a run uploads nothing, instead of reading that
 # absence as lost coverage.
 flag_management:
@@ -47,10 +52,9 @@ coverage:
         target: auto
         informational: true
 
-# The pull request comment: the diff coverage, then the per-policy table (components).
-comment:
-  layout: "header, diff, components, files, footer"
-  require_changes: false
+# The pull request comment is the repository's own (see the top of this file), which reports unit
+# and integration coverage separately.
+comment: false
 
 # Per-policy coverage, grouped by path. Each component gets its own project/patch status
 # (codecov/project/<policy>, codecov/patch/<policy>), also informational for now.
@@ -309,10 +313,26 @@ component_management:
       name: set-headers
       paths:
         - policies/set-headers/**
+    - component_id: subscription-request-ratelimit
+      name: subscription-request-ratelimit
+      paths:
+        - policies/subscription-request-ratelimit/**
+    - component_id: subscription-token-ratelimit
+      name: subscription-token-ratelimit
+      paths:
+        - policies/subscription-token-ratelimit/**
+    - component_id: subscription-tool-ratelimit
+      name: subscription-tool-ratelimit
+      paths:
+        - policies/subscription-tool-ratelimit/**
     - component_id: subscription-validation
       name: subscription-validation
       paths:
-        - policies/subscription-validation/**
+        - policies/subscription-validation/*.go
+    - component_id: subscription-validation-v2
+      name: subscription-validation-v2
+      paths:
+        - policies/subscription-validation/v2/**
     - component_id: time-based-model-routing
       name: time-based-model-routing
       paths:
