@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package awsbedrockguardrail
 
 import (
@@ -13,14 +31,18 @@ import (
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
+// TestAWSBedrockGuardrailPolicy_Mode covers the instance no flow is configured
+// on. GetPolicy rejects that shape, so this only pins that an instance which
+// validates nothing asks the kernel for nothing — the configured shapes are in
+// TestMode_FollowsConfiguration.
 func TestAWSBedrockGuardrailPolicy_Mode(t *testing.T) {
 	p := &AWSBedrockGuardrailPolicy{}
 	got := p.Mode()
 	want := policy.ProcessingMode{
 		RequestHeaderMode:  policy.HeaderModeSkip,
-		RequestBodyMode:    policy.BodyModeBuffer,
+		RequestBodyMode:    policy.BodyModeSkip,
 		ResponseHeaderMode: policy.HeaderModeSkip,
-		ResponseBodyMode:   policy.BodyModeBuffer,
+		ResponseBodyMode:   policy.BodyModeSkip,
 	}
 	if got != want {
 		t.Fatalf("unexpected mode: got %+v, want %+v", got, want)
@@ -274,46 +296,94 @@ func TestRestorePIIInResponse(t *testing.T) {
 	}
 }
 
-func TestUpdatePayloadWithMaskedContent(t *testing.T) {
-	p := &AWSBedrockGuardrailPolicy{}
+func TestExtractPayloadRebuild(t *testing.T) {
+	maskAll := func(t *testing.T, payload []byte, jsonPath string) []byte {
+		t.Helper()
+		extracted, err := extractPayload(payload, jsonPath)
+		if err != nil {
+			t.Fatalf("extractPayload(%q) returned an unexpected error: %v", jsonPath, err)
+		}
+		for _, segment := range extracted.segments {
+			segment.set("*****")
+		}
+		rebuilt, err := extracted.rebuild()
+		if err != nil {
+			t.Fatalf("rebuild returned an unexpected error: %v", err)
+		}
+		return rebuilt
+	}
 
-	if got := string(p.updatePayloadWithMaskedContent([]byte(`ignored`), "a", "b", "")); got != "b" {
+	if got := string(maskAll(t, []byte(`ignored`), "")); got != "*****" {
 		t.Fatalf("expected direct replacement when jsonPath is empty, got: %q", got)
 	}
 
-	original := []byte(`{"message":"hello","nested":{"text":"hello"}}`)
-	updated := p.updatePayloadWithMaskedContent(original, "hello", "*****", "$.nested.text")
-
+	updated := maskAll(t, []byte(`{"message":"hello","nested":{"text":"hello"}}`), "$.nested.text")
 	var payload map[string]interface{}
 	if err := json.Unmarshal(updated, &payload); err != nil {
 		t.Fatalf("failed to unmarshal updated payload: %v", err)
 	}
 	nested := payload["nested"].(map[string]interface{})
-	if nested["text"] != "*****" {
-		t.Fatalf("expected nested.text to be updated, got: %#v", nested["text"])
+	if nested["text"] != "*****" || payload["message"] != "hello" {
+		t.Fatalf("expected only nested.text to be updated, got: %s", string(updated))
 	}
 
-	invalidJSON := []byte(`{"message":`)
-	if got := p.updatePayloadWithMaskedContent(invalidJSON, "x", "y", "$.message"); string(got) != string(invalidJSON) {
-		t.Fatalf("expected original payload on invalid JSON")
+	if _, err := extractPayload([]byte(`{"message":`), "$.message"); err == nil {
+		t.Fatalf("expected an error on invalid JSON")
 	}
 
-	if got := p.updatePayloadWithMaskedContent(original, "hello", "*****", "$.nested.text.value"); string(got) != string(original) {
-		t.Fatalf("expected original payload on invalid JSONPath")
+	if _, err := extractPayload([]byte(`{"nested":{"text":"hello"}}`), "$.nested.text.value"); err == nil {
+		t.Fatalf("expected an error on a JSONPath that matches nothing")
+	}
+}
+
+// An event stream passes unchecked only when it carries JSON-RPC messages the path does not
+// apply to. A stream with no JSON event has nothing vouching for it, so it must be an error.
+func TestExtractPayloadEventStreamWithoutJSONRPC(t *testing.T) {
+	const path = "$.result.content[*].text"
+
+	notification := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
+	if _, err := extractPayload([]byte(notification), path); err != nil {
+		t.Fatalf("a stream of JSON-RPC messages the path does not match should pass, got: %v", err)
+	}
+
+	for name, body := range map[string]string{
+		"only a DONE marker": "data: [DONE]\n\n",
+		"comments only":      ": keep-alive\n\n",
+		"empty events":       "event: message\n\n",
+	} {
+		if _, err := extractPayload([]byte(body), path); err == nil {
+			t.Fatalf("%s: expected an error, the stream has no JSON-RPC message to vouch for it", name)
+		}
 	}
 }
 
 func TestValidatePayload_EarlyAndErrorPaths(t *testing.T) {
 	p := &AWSBedrockGuardrailPolicy{}
 
-	// Response restoration path should return before any AWS call.
+	// A restored response is assessed and then delivered. It used to return here
+	// without being assessed at all, so the guardrail never saw a response whose
+	// request had masked something.
+	assessed := &AWSBedrockGuardrailPolicy{
+		region:           "us-east-1",
+		guardrailID:      "gr-123",
+		guardrailVersion: "DRAFT",
+		loadAWSConfigFunc: func(_ context.Context, _ string) (aws.Config, error) {
+			return aws.Config{}, nil
+		},
+		newBedrockClientFunc: func(_ aws.Config) bedrockGuardrailClient {
+			return &mockBedrockClient{output: &bedrockruntime.ApplyGuardrailOutput{
+				Action: types.GuardrailActionNone,
+			}}
+		},
+	}
 	metadata := map[string]interface{}{
 		MetadataKeyPIIEntities: map[string]string{
 			"alice@example.com": "EMAIL_0000",
 		},
 	}
-	restored := p.validatePayload([]byte(`{"msg":"EMAIL_0000"}`), AWSBedrockGuardrailPolicyParams{
+	restored := assessed.validatePayload([]byte(`{"msg":"EMAIL_0000"}`), AWSBedrockGuardrailPolicyParams{
 		RedactPII: false,
+		JsonPath:  "$.msg",
 	}, true, metadata)
 	respMod, ok := restored.(policy.DownstreamResponseModifications)
 	if !ok {
@@ -522,10 +592,24 @@ func TestOnResponse_DisabledResponseFlow_ReturnsNoOp(t *testing.T) {
 
 func TestOnResponse_RestoreAndBlockPaths(t *testing.T) {
 	restorePolicy := &AWSBedrockGuardrailPolicy{
+		region:            "us-east-1",
+		guardrailID:       "gr-123",
+		guardrailVersion:  "DRAFT",
 		hasResponseParams: true,
 		responseParams: AWSBedrockGuardrailPolicyParams{
 			Enabled:   true,
 			RedactPII: false,
+			JsonPath:  "$.msg",
+		},
+		loadAWSConfigFunc: func(_ context.Context, _ string) (aws.Config, error) {
+			return aws.Config{}, nil
+		},
+		// The restored response is assessed now, so the assessment has to be
+		// mocked; it used to be returned before any AWS call.
+		newBedrockClientFunc: func(_ aws.Config) bedrockGuardrailClient {
+			return &mockBedrockClient{output: &bedrockruntime.ApplyGuardrailOutput{
+				Action: types.GuardrailActionNone,
+			}}
 		},
 	}
 
@@ -710,6 +794,194 @@ func TestOnRequest_WithMockedBedrockErrorPassthrough(t *testing.T) {
 	}
 }
 
+const (
+	upstreamErrorBody    = `{"message":"The provided model identifier is invalid."}`
+	generatedContentBody = `{"output":{"message":{"content":[{"text":"blocked content"}]}}}`
+)
+
+func newMockedResponsePolicy(t *testing.T, mockClient *mockBedrockClient, applicableStatusCodes string) *AWSBedrockGuardrailPolicy {
+	t.Helper()
+	responseParams := AWSBedrockGuardrailPolicyParams{
+		Enabled:  true,
+		JsonPath: "$.output.message.content[0].text",
+	}
+	if applicableStatusCodes != "" {
+		ranges, err := parseStatusCodes(applicableStatusCodes)
+		if err != nil {
+			t.Fatalf("parseStatusCodes(%q) returned an unexpected error: %v", applicableStatusCodes, err)
+		}
+		responseParams.ApplicableStatusCodes = ranges
+	}
+	return &AWSBedrockGuardrailPolicy{
+		region:            "us-east-1",
+		guardrailID:       "gr-123",
+		guardrailVersion:  "DRAFT",
+		hasResponseParams: true,
+		responseParams:    responseParams,
+		loadAWSConfigFunc: func(_ context.Context, _ string) (aws.Config, error) {
+			return aws.Config{}, nil
+		},
+		newBedrockClientFunc: func(_ aws.Config) bedrockGuardrailClient {
+			return mockClient
+		},
+	}
+}
+
+func newIntervenedMockClient() *mockBedrockClient {
+	return &mockBedrockClient{
+		output: &bedrockruntime.ApplyGuardrailOutput{
+			Action: types.GuardrailActionGuardrailIntervened,
+		},
+	}
+}
+
+func respondWith(p *AWSBedrockGuardrailPolicy, status int, body string) policy.ResponseAction {
+	return p.OnResponseBody(context.Background(), &policy.ResponseContext{
+		SharedContext:  &policy.SharedContext{Metadata: map[string]interface{}{}},
+		ResponseStatus: status,
+		ResponseBody:   &policy.Body{Content: []byte(body)},
+	}, map[string]interface{}{})
+}
+
+func expectGuardrailBlock(t *testing.T, status int, result policy.ResponseAction) {
+	t.Helper()
+	mod, ok := result.(policy.DownstreamResponseModifications)
+	if !ok {
+		t.Fatalf("status %d: expected DownstreamResponseModifications, got %T", status, result)
+	}
+	if mod.StatusCode == nil || *mod.StatusCode != GuardrailErrorCode {
+		t.Fatalf("status %d: expected response status %d, got %#v", status, GuardrailErrorCode, mod.StatusCode)
+	}
+}
+
+func TestOnResponse_EveryStatusValidatedWhenApplicableStatusCodesNotConfigured(t *testing.T) {
+	mockClient := newIntervenedMockClient()
+	p := newMockedResponsePolicy(t, mockClient, "")
+
+	for _, status := range []int{400, 403, 500} {
+		expectGuardrailBlock(t, status, respondWith(p, status, upstreamErrorBody))
+	}
+	expectGuardrailBlock(t, 200, respondWith(p, 200, generatedContentBody))
+	if mockClient.lastInput == nil {
+		t.Fatalf("expected ApplyGuardrail to be called for a successful response")
+	}
+}
+
+func TestOnResponse_StatusOutsideConfiguredCodesPassesThrough(t *testing.T) {
+	mockClient := newIntervenedMockClient()
+	p := newMockedResponsePolicy(t, mockClient, "200-299")
+
+	for _, status := range []int{400, 401, 403, 429, 500, 503} {
+		result := respondWith(p, status, upstreamErrorBody)
+		mod, ok := result.(policy.DownstreamResponseModifications)
+		if !ok {
+			t.Fatalf("status %d: expected DownstreamResponseModifications, got %T", status, result)
+		}
+		if mod.StatusCode != nil || mod.Body != nil {
+			t.Fatalf("status %d: expected the response to pass through unchanged, got status %v body %q", status, mod.StatusCode, string(mod.Body))
+		}
+	}
+	if mockClient.lastInput != nil {
+		t.Fatalf("expected ApplyGuardrail not to be called for statuses outside the configured codes")
+	}
+}
+
+func TestOnResponse_StatusWithinConfiguredCodesIsValidated(t *testing.T) {
+	for _, status := range []int{200, 204, 422} {
+		mockClient := newIntervenedMockClient()
+		p := newMockedResponsePolicy(t, mockClient, "200-299, 422")
+
+		expectGuardrailBlock(t, status, respondWith(p, status, generatedContentBody))
+		if mockClient.lastInput == nil {
+			t.Fatalf("status %d: expected ApplyGuardrail to be called", status)
+		}
+	}
+}
+
+func TestOnResponse_UnknownStatusIsValidatedWhenApplicableStatusCodesConfigured(t *testing.T) {
+	mockClient := newIntervenedMockClient()
+	p := newMockedResponsePolicy(t, mockClient, "200-299")
+
+	expectGuardrailBlock(t, 0, respondWith(p, 0, generatedContentBody))
+	if mockClient.lastInput == nil {
+		t.Fatalf("expected ApplyGuardrail to be called when the upstream status is unknown")
+	}
+}
+
+func TestParseStatusCodes_Valid(t *testing.T) {
+	tests := []struct {
+		value string
+		want  []statusCodeRange
+	}{
+		{"200-299", []statusCodeRange{{min: 200, max: 299}}},
+		{"422", []statusCodeRange{{min: 422, max: 422}}},
+		{"200-299,401,403", []statusCodeRange{{min: 200, max: 299}, {min: 401, max: 401}, {min: 403, max: 403}}},
+		{" 200 - 204 , 418 ", []statusCodeRange{{min: 200, max: 204}, {min: 418, max: 418}}},
+		{"100-599", []statusCodeRange{{min: 100, max: 599}}},
+	}
+	for _, tt := range tests {
+		got, err := parseStatusCodes(tt.value)
+		if err != nil {
+			t.Fatalf("parseStatusCodes(%q) returned an unexpected error: %v", tt.value, err)
+		}
+		if len(got) != len(tt.want) {
+			t.Fatalf("parseStatusCodes(%q) = %v, want %v", tt.value, got, tt.want)
+		}
+		for i := range got {
+			if got[i] != tt.want[i] {
+				t.Fatalf("parseStatusCodes(%q) = %v, want %v", tt.value, got, tt.want)
+			}
+		}
+	}
+}
+
+func TestParseStatusCodes_Invalid(t *testing.T) {
+	for _, value := range []string{"abc", "200-", "-200", "299-200", "99", "600", "200,,401", "200,", "200-299-300", "2OO"} {
+		if _, err := parseStatusCodes(value); err == nil {
+			t.Fatalf("parseStatusCodes(%q) expected an error, got none", value)
+		}
+	}
+}
+
+func TestParseRequestResponseParams_ApplicableStatusCodes(t *testing.T) {
+	params, err := parseRequestResponseParams(map[string]interface{}{"applicableStatusCodes": "200-299,422"}, true)
+	if err != nil {
+		t.Fatalf("expected applicableStatusCodes to parse, got: %v", err)
+	}
+	want := []statusCodeRange{{min: 200, max: 299}, {min: 422, max: 422}}
+	if len(params.ApplicableStatusCodes) != len(want) || params.ApplicableStatusCodes[0] != want[0] || params.ApplicableStatusCodes[1] != want[1] {
+		t.Fatalf("expected status codes %v, got %v", want, params.ApplicableStatusCodes)
+	}
+
+	params, err = parseRequestResponseParams(map[string]interface{}{}, true)
+	if err != nil {
+		t.Fatalf("expected no error without applicableStatusCodes, got: %v", err)
+	}
+	if params.ApplicableStatusCodes != nil {
+		t.Fatalf("expected no status codes when applicableStatusCodes is not set, got %v", params.ApplicableStatusCodes)
+	}
+
+	_, err = parseRequestResponseParams(map[string]interface{}{"applicableStatusCodes": 200}, true)
+	if err == nil || !strings.Contains(err.Error(), "'applicableStatusCodes' must be a string") {
+		t.Fatalf("expected applicableStatusCodes type error, got: %v", err)
+	}
+
+	_, err = parseRequestResponseParams(map[string]interface{}{"applicableStatusCodes": "299-200"}, true)
+	if err == nil || !strings.Contains(err.Error(), "applicableStatusCodes") {
+		t.Fatalf("expected applicableStatusCodes validation error, got: %v", err)
+	}
+}
+
+func TestGetPolicy_RejectsInvalidResponseApplicableStatusCodes(t *testing.T) {
+	params := baseParams()
+	params["response"] = map[string]interface{}{"enabled": true, "applicableStatusCodes": "200-299,abc"}
+
+	_, err := GetPolicy(policy.PolicyMetadata{}, params)
+	if err == nil || !strings.Contains(err.Error(), "invalid response parameters") {
+		t.Fatalf("expected invalid response parameters error, got: %v", err)
+	}
+}
+
 func TestOnResponse_WithMockedBedrockPIIRedaction(t *testing.T) {
 	mockClient := &mockBedrockClient{
 		output: makePIIIntervenedOutput("john@example.com"),
@@ -752,5 +1024,258 @@ func TestOnResponse_WithMockedBedrockPIIRedaction(t *testing.T) {
 	}
 	if mockClient.lastInput == nil {
 		t.Fatalf("expected mocked ApplyGuardrail to be called")
+	}
+}
+
+// TestAWSBedrockGuardrail_InterventionDeclaresFault covers the funnel every intervention
+func TestAWSBedrockGuardrail_InterventionDeclaresFault(t *testing.T) {
+	p := &AWSBedrockGuardrailPolicy{}
+
+	t.Run("request phase", func(t *testing.T) {
+		action := p.buildErrorResponse("blocked detail", nil, false, false, nil)
+		resp, ok := action.(policy.ImmediateResponse)
+		if !ok {
+			t.Fatalf("expected ImmediateResponse, got %T", action)
+		}
+		if !resp.IsFault {
+			t.Fatalf("expected IsFault=true on a guardrail intervention")
+		}
+		if resp.Fault == nil || resp.Fault.Code != policy.GuardrailCodeUnsafeContent {
+			t.Fatalf("expected Error.Code=%q, got %+v", policy.GuardrailCodeUnsafeContent, resp.Fault)
+		}
+		if resp.Fault.Type != policy.FaultTypeGuardrail {
+			t.Fatalf("expected Error.Type=%q, got %q", policy.FaultTypeGuardrail, resp.Fault.Type)
+		}
+		if resp.Fault.Direction != policy.DirectionRequest {
+			t.Fatalf("expected Error.Direction=%q, got %q", policy.DirectionRequest, resp.Fault.Direction)
+		}
+		if resp.Fault.Guardrail == nil || resp.Fault.Guardrail.InterveningGuardrail != guardrailName {
+			t.Fatalf("expected the guardrail envelope to name %q, got %+v", guardrailName, resp.Fault.Guardrail)
+		}
+	})
+
+	t.Run("response phase", func(t *testing.T) {
+		action := p.buildErrorResponse("blocked detail", nil, true, false, nil)
+		mods, ok := action.(policy.DownstreamResponseModifications)
+		if !ok {
+			t.Fatalf("expected DownstreamResponseModifications, got %T", action)
+		}
+		if !mods.IsFault {
+			t.Fatalf("expected IsFault=true on a response-side intervention")
+		}
+		if mods.Fault == nil || mods.Fault.Direction != policy.DirectionResponse {
+			t.Fatalf("expected Error.Direction=%q, got %+v", policy.DirectionResponse, mods.Fault)
+		}
+	})
+}
+
+// TestAWSBedrockGuardrail_FailClosedDeclaresFault pins the path that runs when Bedrock
+// cannot be used at all: the policy fails closed and refuses the call. That is a genuine
+// refusal, so it must reach the fault policies, but no guardrail produced a verdict, so it
+// is declared as the policy failing its own job rather than as an intervention. The client
+// still receives the same envelope as before.
+func TestAWSBedrockGuardrail_FailClosedDeclaresFault(t *testing.T) {
+	p := &AWSBedrockGuardrailPolicy{
+		loadAWSConfigFunc: func(_ context.Context, _ string) (aws.Config, error) {
+			return aws.Config{}, nil
+		},
+		newBedrockClientFunc: func(_ aws.Config) bedrockGuardrailClient {
+			return &mockBedrockClient{err: errors.New("bedrock unavailable")}
+		},
+	}
+	params := AWSBedrockGuardrailPolicyParams{RedactPII: false, JsonPath: "$.text"}
+
+	result := p.validatePayload([]byte(`{"text":"hello"}`), params, true, map[string]interface{}{})
+	mods, ok := result.(policy.DownstreamResponseModifications)
+	if !ok {
+		t.Fatalf("expected DownstreamResponseModifications, got %T", result)
+	}
+	if !mods.IsFault {
+		t.Fatalf("expected IsFault=true when the guardrail fails closed")
+	}
+	if mods.Fault == nil || mods.Fault.Code != policy.FaultCodeMediationFailed {
+		t.Fatalf("expected Error.Code=%q, got %+v", policy.FaultCodeMediationFailed, mods.Fault)
+	}
+	if mods.Fault.Type != policy.FaultTypeMediation {
+		t.Fatalf("expected Error.Type=%q, got %q", policy.FaultTypeMediation, mods.Fault.Type)
+	}
+	if mods.Fault.Direction != policy.DirectionResponse {
+		t.Fatalf("expected Error.Direction=%q, got %q", policy.DirectionResponse, mods.Fault.Direction)
+	}
+	if mods.Fault.Guardrail != nil {
+		t.Fatalf("a failure to run the check is not an intervention, got Guardrail=%+v", mods.Fault.Guardrail)
+	}
+	wantBody := `{"message":{"action":"GUARDRAIL_INTERVENED","actionReason":"Error calling AWS Bedrock Guardrail","direction":"RESPONSE","interveningGuardrail":"AWS Bedrock Guardrail"},"type":"AWS_BEDROCK_GUARDRAIL"}`
+	if mods.StatusCode == nil || *mods.StatusCode != 422 || string(mods.Body) != wantBody || len(mods.HeadersToSet) != 1 || mods.HeadersToSet["Content-Type"] != "application/json" {
+		t.Fatalf("expected the unchanged 422 guardrail envelope, got %v %v %s", mods.StatusCode, mods.HeadersToSet, mods.Body)
+	}
+}
+
+// TestAWSBedrockGuardrail_ExtractionFailureDeclaresFault pins the JSONPath extraction
+// failure: an unreadable request body is the caller's, an unreadable response body leaves
+// the policy unable to do its job. Neither is a guardrail verdict, and the client response
+// is the same one the policy returned before the fault was declared.
+func TestAWSBedrockGuardrail_ExtractionFailureDeclaresFault(t *testing.T) {
+	p := &AWSBedrockGuardrailPolicy{}
+	params := AWSBedrockGuardrailPolicyParams{JsonPath: "$.text"}
+	payload := []byte(`not-json`)
+
+	reqAction := p.validatePayload(payload, params, false, map[string]interface{}{})
+	resp, ok := reqAction.(policy.ImmediateResponse)
+	if !ok {
+		t.Fatalf("expected ImmediateResponse, got %T", reqAction)
+	}
+	wantBody := `{"message":{"action":"GUARDRAIL_INTERVENED","actionReason":"Error extracting value from JSONPath","direction":"REQUEST","interveningGuardrail":"AWS Bedrock Guardrail"},"type":"AWS_BEDROCK_GUARDRAIL"}`
+	if resp.StatusCode != 422 || string(resp.Body) != wantBody || len(resp.Headers) != 1 || resp.Headers["Content-Type"] != "application/json" {
+		t.Fatalf("client response changed: got %d %v %s, want 422 %s", resp.StatusCode, resp.Headers, resp.Body, wantBody)
+	}
+	if !resp.IsFault || resp.Fault == nil || resp.Fault.Code != policy.FaultCodeInvalidRequestBody ||
+		resp.Fault.Type != policy.FaultTypeValidation || resp.Fault.Direction != policy.DirectionRequest || resp.Fault.Guardrail != nil {
+		t.Fatalf("expected an invalid-request-body fault, got %+v", resp.Fault)
+	}
+
+	respAction := p.validatePayload(payload, params, true, map[string]interface{}{})
+	mods, ok := respAction.(policy.DownstreamResponseModifications)
+	if !ok {
+		t.Fatalf("expected DownstreamResponseModifications, got %T", respAction)
+	}
+	wantBody = `{"message":{"action":"GUARDRAIL_INTERVENED","actionReason":"Error extracting value from JSONPath","direction":"RESPONSE","interveningGuardrail":"AWS Bedrock Guardrail"},"type":"AWS_BEDROCK_GUARDRAIL"}`
+	if mods.StatusCode == nil || *mods.StatusCode != 422 || string(mods.Body) != wantBody || len(mods.HeadersToSet) != 1 || mods.HeadersToSet["Content-Type"] != "application/json" {
+		t.Fatalf("client response changed: got %v %v %s, want 422 %s", mods.StatusCode, mods.HeadersToSet, mods.Body, wantBody)
+	}
+	if !mods.IsFault || mods.Fault == nil || mods.Fault.Code != policy.FaultCodeMediationFailed ||
+		mods.Fault.Type != policy.FaultTypeMediation || mods.Fault.Direction != policy.DirectionResponse || mods.Fault.Guardrail != nil {
+		t.Fatalf("expected a mediation fault, got %+v", mods.Fault)
+	}
+}
+
+// guardrailCodeFor is the whole point of the specific codes, so its mapping and — more
+// importantly — its PRECEDENCE are pinned. Bedrock can trip several policies on one call
+// and a single code names one, so a change in iteration order would silently relabel
+// rejections without failing anything else.
+func TestAWSBedrockGuardrail_CodeNamesWhatBedrockReported(t *testing.T) {
+	filter := func(t types.GuardrailContentFilterType) types.GuardrailAssessment {
+		return types.GuardrailAssessment{
+			ContentPolicy: &types.GuardrailContentPolicyAssessment{
+				Filters: []types.GuardrailContentFilter{{Type: t}},
+			},
+		}
+	}
+	pii := types.GuardrailAssessment{
+		SensitiveInformationPolicy: &types.GuardrailSensitiveInformationPolicyAssessment{
+			PiiEntities: []types.GuardrailPiiEntityFilter{{}},
+		},
+	}
+	topic := types.GuardrailAssessment{
+		TopicPolicy: &types.GuardrailTopicPolicyAssessment{
+			Topics: []types.GuardrailTopic{{}},
+		},
+	}
+
+	for _, tc := range []struct {
+		name        string
+		assessments []types.GuardrailAssessment
+		want        string
+	}{
+		{"hate", []types.GuardrailAssessment{filter(types.GuardrailContentFilterTypeHate)}, policy.GuardrailCodeHate},
+		{"sexual", []types.GuardrailAssessment{filter(types.GuardrailContentFilterTypeSexual)}, policy.GuardrailCodeSexual},
+		{"violence", []types.GuardrailAssessment{filter(types.GuardrailContentFilterTypeViolence)}, policy.GuardrailCodeViolence},
+		{"insults map to harassment", []types.GuardrailAssessment{filter(types.GuardrailContentFilterTypeInsults)}, policy.GuardrailCodeHarassment},
+		{"misconduct maps to dangerous activity", []types.GuardrailAssessment{filter(types.GuardrailContentFilterTypeMisconduct)}, policy.GuardrailCodeDangerousActivity},
+		{"prompt attack", []types.GuardrailAssessment{filter(types.GuardrailContentFilterTypePromptAttack)}, policy.GuardrailCodePromptInjection},
+		{"pii", []types.GuardrailAssessment{pii}, policy.GuardrailCodePII},
+		{"a denied topic is intent, not content safety", []types.GuardrailAssessment{topic}, policy.GuardrailCodeSemanticMatch},
+		// Precedence: PII wins over a content verdict on the same call.
+		{"pii outranks a content filter", []types.GuardrailAssessment{filter(types.GuardrailContentFilterTypeHate), pii}, policy.GuardrailCodePII},
+		// And a content verdict outranks a merely-configured topic.
+		{"a content filter outranks a topic", []types.GuardrailAssessment{topic, filter(types.GuardrailContentFilterTypeHate)}, policy.GuardrailCodeHate},
+		{"nothing recognised falls back to the group generic", nil, policy.GuardrailCodeUnsafeContent},
+		// What blocked decides: a blocked prompt attack beside PII the guardrail
+		// only anonymized is a prompt attack, and blocked PII still outranks it.
+		{"a blocked filter outranks anonymized pii", []types.GuardrailAssessment{{
+			ContentPolicy: &types.GuardrailContentPolicyAssessment{Filters: []types.GuardrailContentFilter{{
+				Type: types.GuardrailContentFilterTypePromptAttack, Action: types.GuardrailContentPolicyActionBlocked}}},
+			SensitiveInformationPolicy: &types.GuardrailSensitiveInformationPolicyAssessment{PiiEntities: []types.GuardrailPiiEntityFilter{{
+				Type: types.GuardrailPiiEntityTypeEmail, Action: types.GuardrailSensitiveInformationPolicyActionAnonymized}}},
+		}}, policy.GuardrailCodePromptInjection},
+		{"blocked pii outranks a blocked filter", []types.GuardrailAssessment{{
+			ContentPolicy: &types.GuardrailContentPolicyAssessment{Filters: []types.GuardrailContentFilter{{
+				Type: types.GuardrailContentFilterTypePromptAttack, Action: types.GuardrailContentPolicyActionBlocked}}},
+			SensitiveInformationPolicy: &types.GuardrailSensitiveInformationPolicyAssessment{PiiEntities: []types.GuardrailPiiEntityFilter{{
+				Type: types.GuardrailPiiEntityTypeAwsAccessKey, Action: types.GuardrailSensitiveInformationPolicyActionBlocked}}},
+		}}, policy.GuardrailCodePII},
+		{"a blocked word outranks a filter that did not block", []types.GuardrailAssessment{{
+			ContentPolicy: &types.GuardrailContentPolicyAssessment{Filters: []types.GuardrailContentFilter{{
+				Type: types.GuardrailContentFilterTypeHate, Action: types.GuardrailContentPolicyActionNone}}},
+			WordPolicy: &types.GuardrailWordPolicyAssessment{CustomWords: []types.GuardrailCustomWord{{
+				Match: aws.String("FORBIDDENWORD"), Action: types.GuardrailWordPolicyActionBlocked}}},
+		}}, policy.GuardrailCodeProfanity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := guardrailCodeFor(&bedrockruntime.ApplyGuardrailOutput{Assessments: tc.assessments})
+			if got != tc.want {
+				t.Fatalf("expected %q, got %q", tc.want, got)
+			}
+		})
+	}
+
+	// A non-Bedrock output must not panic; it reaches the same fallback.
+	if got := guardrailCodeFor(nil); got != policy.GuardrailCodeUnsafeContent {
+		t.Fatalf("nil output: expected %q, got %q", policy.GuardrailCodeUnsafeContent, got)
+	}
+}
+
+// Requests are sent to Bedrock as INPUT and responses as OUTPUT on every path, so
+// the guardrail applies its input settings to requests and its output settings to
+// responses.
+func TestApplyGuardrailSourceMatchesTheFlow(t *testing.T) {
+	const tokenStream = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n"
+	mcpResponse := map[string]interface{}{"enabled": true, "jsonPath": "$.result.content[*].text"}
+	tests := []struct {
+		name string
+		run  func(t *testing.T, client *countingBedrockClient)
+		want types.GuardrailContentSource
+	}{
+		{"request", func(t *testing.T, c *countingBedrockClient) {
+			p := fallbackPathsAttachment(t, "request", map[string]interface{}{}, c)
+			sendRequest(p, map[string]interface{}{}, `{"messages":[{"role":"user","content":"hello"}]}`)
+		}, types.GuardrailContentSourceInput},
+		{"buffered response", func(t *testing.T, c *countingBedrockClient) {
+			p := fallbackPathsAttachment(t, "response", map[string]interface{}{"enabled": true}, c)
+			sendResponse(p, map[string]interface{}{}, `{"choices":[{"message":{"content":"hello"}}]}`)
+		}, types.GuardrailContentSourceOutput},
+		{"buffered token stream", func(t *testing.T, c *countingBedrockClient) {
+			streamingPolicy(c, nil).OnResponseBody(context.Background(),
+				bufferedResponse(map[string]interface{}{}, "text/event-stream", tokenStream), map[string]interface{}{})
+		}, types.GuardrailContentSourceOutput},
+		{"streamed token stream", func(t *testing.T, c *countingBedrockClient) {
+			feedStream(t, streamingPolicy(c, nil), streamCtxWithType("text/event-stream"), []string{sseEvent("hello"), "data: [DONE]\n\n"})
+		}, types.GuardrailContentSourceOutput},
+		{"streamed JSON document", func(t *testing.T, c *countingBedrockClient) {
+			feedStream(t, streamingPolicy(c, nil), streamCtxWithType("application/json"),
+				[]string{`{"choices":[{"message":`, `{"content":"hello"}}]}`})
+		}, types.GuardrailContentSourceOutput},
+		{"buffered MCP event stream", func(t *testing.T, c *countingBedrockClient) {
+			p := fallbackPathsAttachment(t, "response", mcpResponse, c)
+			p.OnResponseBody(context.Background(),
+				bufferedResponse(map[string]interface{}{}, "text/event-stream", mcpResultEvent), map[string]interface{}{})
+		}, types.GuardrailContentSourceOutput},
+		{"streamed MCP event stream", func(t *testing.T, c *countingBedrockClient) {
+			feedStream(t, fallbackPathsAttachment(t, "response", mcpResponse, c), streamCtxWithType("text/event-stream"), []string{mcpResultEvent})
+		}, types.GuardrailContentSourceOutput},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &countingBedrockClient{output: makeNoInterventionOutput()}
+			tt.run(t, client)
+			if len(client.sources) == 0 {
+				t.Fatal("expected a call to Bedrock")
+			}
+			for _, source := range client.sources {
+				if source != tt.want {
+					t.Fatalf("sent as %q, want %q (all calls: %v)", source, tt.want, client.sources)
+				}
+			}
+		})
 	}
 }

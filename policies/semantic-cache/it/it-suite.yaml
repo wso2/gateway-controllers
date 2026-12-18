@@ -1,0 +1,90 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# The integration suite of the semantic-cache policy. Feature paths are relative to this directory.
+# Give a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release
+# newer than the oldest one tested.
+
+suite: semantic-cache
+
+defaults:
+  parallel: 1
+  components:
+    platform-gateway:
+      db: sqlite
+      dbCompatibility:
+        sqlserver: "gateway-version>=1.2.0"
+  timeouts:
+    boot: 5m
+    propagation: 60s
+
+blocks:
+  - name: semantic-cache
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/gateway.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      - name: semantic-cache-policy
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache.feature
+      - name: semantic-cache-isolation
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_isolation.feature
+      - name: semantic-cache
+        features:
+          - features/semantic_cache_error_compatibility.feature
+
+  # A gateway with no API key, so a cache hit shows the API's Azure identity authenticated. The
+  # database plays no part in authentication, so this block runs on sqlite only.
+  - name: semantic-cache-identity
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/identity.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      # On gateway 1.1.0 only the controller's checks run: the feature says why.
+      - name: semantic-cache-identity
+        features:
+          - features/semantic_cache_identity.feature
+
+  # A gateway that allows its APIs only workload identity, and only its own embedding resource, so
+  # it needs a block of its own.
+  - name: semantic-cache-allowlist
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/allowlist.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      # Each scenario needs a cache hit, which this policy doesn't give on gateway 1.1.0 (as for
+      # semantic-cache-policy above), or a gateway newer than 1.2.0.
+      - name: semantic-cache-allowlist
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_allowlist.feature

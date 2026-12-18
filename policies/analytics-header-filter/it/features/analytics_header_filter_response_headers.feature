@@ -1,0 +1,403 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+@analytics-header-filter
+Feature: Analytics header filter precedence over backend response headers
+  As an API developer
+  I want the analytics header filter to decide which backend response headers reach analytics
+  So that response headers I filter out are never collected
+
+  # Filtering of response headers the backend actually returns: the filter's modes, header
+  # matching, headers with several values, sensitive values and many headers at once. How it
+  # applies at each attachment level, beside other policies and across the API lifecycle is in
+  # analytics_header_filter_response_headers_api_lifecycle.feature. Gateway 1.2.0, with the
+  # gateway's collector capture of response headers turned on (as the test gateway has it),
+  # publishes the raw response headers instead of the filter's result, so filtered headers
+  # reappear in analytics (wso2/api-platform#3513, fixed after 1.2.0). These run on every release
+  # except 1.2.0.
+
+  Background:
+    Given the gateway services are running
+    And I authenticate using basic auth as "admin"
+
+  # Every scenario in this feature uses http://testbench:3000/analytics-headers as its
+  # upstream. For every operation path under that prefix, the testbench's backend service
+  # returns these fixed response headers:
+  #
+  #   X-Allowed-Response: allowed   -- usually the header a scenario expects to be kept
+  #   X-Denied-Response:  denied    -- usually the header a scenario expects to be filtered out
+  #   X-Removed-Response: removed   -- usually the header a scenario removes with remove-headers
+  #   X-Multi-Response:   first     -- sent as two separate header lines, so the
+  #   X-Multi-Response:   second       header carries multiple values
+  #   Content-Type: application/json
+  #
+  # When the request carries X-Correlation-Id, the backend also returns its value as
+  # X-Correlation-Response.
+  #
+  # It also reflects the request it received as JSON, with the request headers under
+  # "headers". The "echoed header" steps read that to check what reached the upstream.
+
+  Scenario: Response header deny mode excludes a header actually returned by the backend
+    Given I generate a unique value from "ahf-response-deny-real" and store it as "apiName"
+    And I generate a unique API version from "ahf-response-deny-real" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-response-deny-real" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/response-deny-real","policies":[{"name":"analytics-header-filter","version":"v1","params":{"response":{"mode":"deny","headers":["x-denied-response"]}}}]}] |
+    Then the response should be successful
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/response-deny-real" until status 200
+    Then the response should be successful
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-deny-real" should not contain response header "x-denied-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-deny-real" should contain response header "x-allowed-response"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/response-deny-real" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+  Scenario: Response header allow mode captures only the selected response headers
+    Given I generate a unique value from "ahf-response-allow" and store it as "apiName"
+    And I generate a unique API version from "ahf-response-allow" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-response-allow" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/response-allow","policies":[{"name":"analytics-header-filter","version":"v1","params":{"response":{"mode":"allow","headers":["x-allowed-response"]}}}]}] |
+    Then the response should be successful
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/response-allow" until status 200
+    Then the response should be successful
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-allow" should contain response header "x-allowed-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-allow" should not contain response header "x-denied-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/response-allow" should not contain response header "x-removed-response"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/response-allow" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+  Scenario: Both request and response filters in deny mode
+    Given I generate a unique value from "ahf-both-deny" and store it as "apiName"
+    And I generate a unique API version from "ahf-both-deny" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-both-deny" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/both-deny","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"deny","headers":["authorization"]},"response":{"mode":"deny","headers":["x-denied-response"]}}}]}] |
+    Then the response should be successful
+
+    When I set header "Authorization" to "Bearer test-token"
+    And I set header "X-Client-Id" to "test-client"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/both-deny" until status 200
+
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-deny" should not contain request header "authorization"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-deny" should contain request header "x-client-id"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-deny" should not contain response header "x-denied-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-deny" should contain response header "x-allowed-response"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/both-deny" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+  Scenario: Both request and response filters in allow mode
+    Given I generate a unique value from "ahf-both-allow" and store it as "apiName"
+    And I generate a unique API version from "ahf-both-allow" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-both-allow" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/both-allow","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"allow","headers":["x-client-id"]},"response":{"mode":"allow","headers":["x-allowed-response"]}}}]}] |
+    Then the response should be successful
+
+    When I set header "X-Client-Id" to "test-client"
+    And I set header "Authorization" to "Bearer secret-token"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/both-allow" until status 200
+
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-allow" should contain request header "x-client-id"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-allow" should not contain request header "authorization"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-allow" should contain response header "x-allowed-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-allow" should not contain response header "x-denied-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/both-allow" should not contain response header "x-removed-response"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/both-allow" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+  Scenario: Request deny mode and response allow mode filter independently
+    Given I generate a unique value from "ahf-mixed-modes" and store it as "apiName"
+    And I generate a unique API version from "ahf-mixed-modes" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-mixed-modes" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/mixed-modes","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"deny","headers":["authorization"]},"response":{"mode":"allow","headers":["x-allowed-response"]}}}]}] |
+    Then the response should be successful
+
+    When I set header "Authorization" to "Bearer test-token"
+    And I set header "X-Client-Id" to "test-client"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" until status 200
+
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" should not contain request header "authorization"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" should contain request header "x-client-id"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" should contain response header "x-allowed-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" should not contain response header "x-denied-response"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/mixed-modes" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+  Scenario: Header matching is case-insensitive for mixed-case headers configured on both request and response
+    Given I generate a unique value from "ahf-case-both" and store it as "apiName"
+    And I generate a unique API version from "ahf-case-both" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-case-both" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/case-both-test","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"allow","headers":["X-Payload-Type","X-CUSTOM-HEADER"]},"response":{"mode":"deny","headers":["X-DENIED-Response"]}}}]}] |
+    Then the response should be successful
+
+    When I set header "X-Payload-Type" to "application/json"
+    And I set header "X-Custom-Header" to "test-value"
+    And I set header "Authorization" to "Bearer secret-token"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" until status 200
+
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" should contain request header "x-payload-type"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" should contain request header "x-custom-header"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" should not contain request header "authorization"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" should not contain response header "x-denied-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" should contain response header "x-allowed-response"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/case-both-test" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+  Scenario: Denied response headers are still returned unchanged in the actual client response
+    Given I generate a unique value from "ahf-client-unaffected" and store it as "apiName"
+    And I generate a unique API version from "ahf-client-unaffected" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-client-unaffected" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/client-unaffected","policies":[{"name":"analytics-header-filter","version":"v1","params":{"response":{"mode":"deny","headers":["x-denied-response"]}}}]}] |
+    Then the response should be successful
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/client-unaffected" until status 200
+
+    Then the response header "X-Denied-Response" should be "denied"
+    And the response header "X-Allowed-Response" should be "allowed"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/client-unaffected" should not contain response header "x-denied-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/client-unaffected" should contain response header "x-allowed-response"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/client-unaffected" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+  # The framework sends each request header as a single line, so the request header's
+  # multiple values are sent as one comma-separated field value. The backend returns the
+  # response header as two separate lines.
+  Scenario Outline: A header with multiple values is filtered as a whole (<side> headers)
+    Given I generate a unique value from "ahf-multi-value-<side>" and store it as "apiName"
+    And I generate a unique API version from "ahf-multi-value-<side>" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-multi-value-<side>" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/multi-deny","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"deny","headers":["x-multi-request"]},"response":{"mode":"deny","headers":["x-multi-response"]}}}]},{"method":"GET","path":"/multi-allow","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"allow","headers":["x-multi-request"]},"response":{"mode":"allow","headers":["x-multi-response"]}}}]}] |
+    Then the response should be successful
+
+    When I set header "X-Multi-Request" to "first, second"
+    And I set header "X-Client-Id" to "test-client"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/multi-deny" until status 200
+    Then the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/multi-deny" should not contain <side> header "<multi>"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/multi-deny" should contain <side> header "<other>"
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/multi-allow" until status 200
+    Then the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/multi-allow" should contain <side> header "<multi>" <multiValues>
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/multi-allow" should not contain <side> header "<other>"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/multi-deny" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+    Examples: response headers
+      | side     | multi            | multiValues                | other              |
+      | response | x-multi-response | with values "first,second" | x-allowed-response |
+
+  # The raw events published for the path are searched, so a sensitive value is caught wherever it appears in
+  # an event, not only under its own header name. Each example sends one sensitive value. The
+  # correlation value is also reflected by the backend as a response header, so it must be
+  # filtered from both sides of the event. The backend may also relay request headers as
+  # X-REQ-<name> response headers, so those names are denied on the response side too. Denying
+  # further request headers by name is covered by the request header deny mode scenarios.
+  Scenario Outline: Filtered sensitive values are absent from the published analytics events (<case>)
+    Given I generate a unique value from "ahf-sensitive-<case>" and store it as "apiName"
+    And I generate a unique API version from "ahf-sensitive-<case>" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-sensitive-<case>" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | [{"method":"GET","path":"/sensitive-values","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"deny","headers":["authorization","x-correlation-id"]},"response":{"mode":"deny","headers":["x-correlation-response","x-req-authorization","x-req-x-correlation-id"]}}}]}] |
+    Then the response should be successful
+
+    When I clear all headers
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" until status 200
+    And I wait for an analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" with response status 200 and set aside the path's events
+    And I set header "<header>" to "<value>"
+    And I set header "X-Visible" to "visible-header-value"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values"
+    Then the response status code should be 200
+    And the response <delivered>
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" should contain request header "x-visible" with value "visible-header-value"
+    And the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" should contain "visible-header-value"
+    And the analytics events for path "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" should not contain "<sensitiveValue>"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/sensitive-values" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+    Examples: response headers
+      | case        | header           | value                       | sensitiveValue              | delivered                                                         |
+      | correlation | X-Correlation-Id | sensitive-correlation-value | sensitive-correlation-value | header "X-Correlation-Response" should be "sensitive-correlation-value" |
+
+  # The client-visible assertions are the backend's normal response, so the case shows the
+  # filter leaves traffic unchanged. The case that configures only the request side is in
+  # analytics_header_filter_capture_without_filter.feature.
+  Scenario Outline: Filtering many headers leaves the API response unchanged (<case>)
+    Given I generate a unique value from "ahf-many-<case>" and store it as "apiName"
+    And I generate a unique API version from "ahf-many-<case>" and store it as "apiVersion"
+    And I generate a unique API context from "/ahf-many-<case>" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3000/analytics-headers |
+      | spec.operations        | <operations> |
+    Then the response should be successful
+
+    When I clear all headers
+    And I set header "Authorization" to "Bearer many-token"
+    And I set header "X-API-Key" to "many-key"
+    And I set header "X-Request-ID" to "req-many"
+    And I set header "X-Client-Version" to "3.1.4"
+    And I set header "X-Tenant-ID" to "tenant-many"
+    And I set header "X-Trace-ID" to "trace-many"
+    And I set header "X-Session-ID" to "session-many"
+    And I set header "X-Correlation-Id" to "corr-many"
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/many-headers" until status 200 with body:
+      """
+      {"order":"12345","items":[1,2,3]}
+      """
+    Then the response header "Content-Type" should be "application/json"
+    And the JSON response field "method" should be "POST"
+    And the JSON response field "body" should be:
+      """
+      {"order":"12345","items":[1,2,3]}
+      """
+    And the response should contain echoed header "Authorization" with value "Bearer many-token"
+    And the response should contain echoed header "X-API-Key" with value "many-key"
+    And the response should contain echoed header "X-Request-ID" with value "req-many"
+    And the response should contain echoed header "X-Client-Version" with value "3.1.4"
+    And the response should contain echoed header "X-Tenant-ID" with value "tenant-many"
+    And the response should contain echoed header "X-Trace-ID" with value "trace-many"
+    And the response should contain echoed header "X-Session-ID" with value "session-many"
+    And the response should contain echoed header "X-Correlation-Id" with value "corr-many"
+    And the response header "X-Allowed-Response" should be "allowed"
+    And the response header "X-Denied-Response" should be "denied"
+    And the response header "X-Removed-Response" should be "removed"
+    And the response header "X-Correlation-Response" should be "corr-many"
+    And the response header "X-Multi-Response" should exist
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/many-headers" should <requestAnalytics> request header "authorization"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/many-headers" should <requestAnalytics> request header "x-session-id"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/many-headers" should <responseAnalytics> response header "x-removed-response"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}/many-headers" should <responseAnalytics> response header "x-correlation-response"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/many-headers" until status 404
+    And I wait for the config dump to stop containing a route with base path "${CTX:apiContext}"
+
+    Examples: request and response headers filtered
+      | case     | requestAnalytics | responseAnalytics | operations |
+      | filtered | not contain      | not contain       | [{"method":"POST","path":"/many-headers","policies":[{"name":"analytics-header-filter","version":"v1","params":{"request":{"mode":"deny","headers":["authorization","x-api-key","x-request-id","x-client-version","x-tenant-id","x-trace-id","x-session-id","x-correlation-id"]},"response":{"mode":"allow","headers":["content-type"]}}}]}] |

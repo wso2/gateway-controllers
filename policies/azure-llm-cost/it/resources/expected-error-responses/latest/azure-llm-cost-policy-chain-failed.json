@@ -1,0 +1,15 @@
+{
+  "body": {
+    "error": {
+      "code": "905005",
+      "error_id": "\u003cuuid\u003e",
+      "message": "Internal Server Error",
+      "param": null,
+      "type": "server_error"
+    }
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 500
+}

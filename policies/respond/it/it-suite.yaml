@@ -1,0 +1,73 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+# The integration suite of the respond policy. Feature paths are relative to this directory. Give a
+# runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release newer
+# than the oldest one tested.
+
+suite: respond
+
+defaults:
+  parallel: 1
+  components:
+    platform-gateway:
+      db: sqlite
+      dbCompatibility:
+        sqlserver: "gateway-version>=1.2.0"
+  timeouts:
+    boot: 5m
+    propagation: 60s
+
+blocks:
+  - name: respond
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      - name: respond-response
+        features:
+          - features/respond_response.feature
+      - name: respond-request
+        features:
+          - features/respond_request.feature
+      - name: respond-scope
+        features:
+          - features/respond_scope.feature
+      - name: respond-security
+        features:
+          - features/respond_security.feature
+      - name: respond-lifecycle
+        features:
+          - features/respond_lifecycle.feature
+      - name: respond-validation
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/respond_validation.feature
+      # Gateway 1.1.0 does not convert a numeric string policy parameter to its schema type
+      # (added in 1.2.0 by wso2/api-platform#2934), so scenarios tagged @requires-gw-1.2.0 are
+      # skipped there.
+      - name: respond-validation-gw-1.1.0
+        tags: "gateway-version<1.2.0;~@requires-gw-1.2.0"
+        features:
+          - features/respond_validation.feature
+      - name: respond-restart
+        features:
+          - features/respond_restart.feature

@@ -1,0 +1,15 @@
+{
+  "body": {
+    "message": {
+      "action": "GUARDRAIL_INTERVENED",
+      "actionReason": "Request failed one or more Jev content safety checks.",
+      "direction": "REQUEST",
+      "interveningGuardrail": "TypesafeJevContentSafety"
+    },
+    "type": "TYPESAFE_JEV_CONTENT_SAFETY"
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 422
+}

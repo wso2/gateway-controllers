@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package semanticcache
 
 import (
@@ -9,9 +27,9 @@ import (
 	"testing"
 	"time"
 
-	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	embeddingproviders "github.com/wso2/api-platform/sdk/ai/embeddings"
 	vectordbproviders "github.com/wso2/api-platform/sdk/ai/vectordb"
+	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
 type mockEmbeddingProvider struct {
@@ -314,6 +332,7 @@ func TestSemanticCachePolicy_OnRequest(t *testing.T) {
 		wantStatus       int
 		wantCacheStatus  string
 		wantMetadataSave bool
+		wantFault        bool
 	}{
 		{
 			name: "empty body passes through",
@@ -342,6 +361,7 @@ func TestSemanticCachePolicy_OnRequest(t *testing.T) {
 			},
 			wantImmediate: true,
 			wantStatus:    400,
+			wantFault:     true,
 		},
 		{
 			name: "embedding provider error passes through",
@@ -447,9 +467,39 @@ func TestSemanticCachePolicy_OnRequest(t *testing.T) {
 			if resp.StatusCode != tt.wantStatus {
 				t.Fatalf("unexpected status: got %d, want %d", resp.StatusCode, tt.wantStatus)
 			}
+			if tt.wantFault {
+				if !resp.IsFault || resp.Fault == nil {
+					t.Fatalf("expected IsFault=true and Fault set on a rejection")
+				}
+				if resp.Fault.Code != policy.FaultCodeInvalidRequestBody ||
+					resp.Fault.Type != policy.FaultTypeValidation ||
+					resp.Fault.Direction != policy.DirectionRequest {
+					t.Fatalf("unexpected fault code/type/direction: %q/%q/%q",
+						resp.Fault.Code, resp.Fault.Type, resp.Fault.Direction)
+				}
+				// The client body is unchanged by the fault declaration.
+				var body map[string]interface{}
+				if err := json.Unmarshal(resp.Body, &body); err != nil {
+					t.Fatalf("invalid JSON body: %v", err)
+				}
+				message, _ := body["message"].(string)
+				if body["type"] != "SEMANTIC_CACHE" || !strings.HasPrefix(message, "Error extracting value from JSONPath") ||
+					resp.Headers["Content-Type"] != "application/json" {
+					t.Fatalf("client response changed: headers %v, body %s", resp.Headers, resp.Body)
+				}
+			}
 			if tt.wantCacheStatus != "" {
 				if resp.Headers["X-Cache-Status"] != tt.wantCacheStatus {
 					t.Fatalf("unexpected cache status: %q", resp.Headers["X-Cache-Status"])
+				}
+				// A cache hit ends the request successfully. It must never be a fault:
+				// doing so would page on-call for every hit, which is the exact mistake
+				// the zero value of IsFault exists to prevent.
+				if resp.IsFault {
+					t.Fatalf("a cache hit must not be a fault")
+				}
+				if resp.Fault != nil {
+					t.Fatalf("a cache hit must not describe an error")
 				}
 				var body map[string]interface{}
 				if err := json.Unmarshal(resp.Body, &body); err != nil {
@@ -809,5 +859,98 @@ func assertUpstreamResponseMods(t *testing.T, action policy.ResponseAction) {
 	t.Helper()
 	if _, ok := action.(policy.DownstreamResponseModifications); !ok {
 		t.Fatalf("expected DownstreamResponseModifications, got %T", action)
+	}
+}
+
+func azureBaseParams(extra map[string]interface{}) map[string]interface{} {
+	params := map[string]interface{}{
+		"embeddingProvider":   "AZURE_OPENAI",
+		"embeddingEndpoint":   "https://res.openai.azure.com/openai/deployments/d/embeddings?api-version=2024-10-21",
+		"vectorStoreProvider": "REDIS",
+		"similarityThreshold": 0.9,
+		"dbHost":              "localhost",
+		"dbPort":              6379,
+		"embeddingDimension":  1536,
+	}
+	for k, v := range extra {
+		params[k] = v
+	}
+	return params
+}
+
+func workloadIdentityParams() map[string]interface{} {
+	return map[string]interface{}{"azureAuth": map[string]interface{}{
+		"authenticationType": "workload-identity",
+		"clientId":           testClientID,
+		"scope":              "https://example.test/.default",
+	}}
+}
+
+func TestParseParamsIdentityModeNeedsNoKey(t *testing.T) {
+	p := &SemanticCachePolicy{}
+	if err := parseParams(azureBaseParams(workloadIdentityParams()), p); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	c := p.embeddingConfig
+	if c.AuthenticationType != "workload-identity" || c.ClientID != testClientID || c.TokenScope != "https://example.test/.default" {
+		t.Fatalf("unexpected config: %+v", c)
+	}
+	if p.auth.typ != "workload-identity" {
+		t.Fatalf("unexpected auth: %+v", p.auth)
+	}
+}
+
+func TestParseParamsIdentityModeDropsTheKey(t *testing.T) {
+	extra := workloadIdentityParams()
+	extra["apiKey"] = "gateway-key"
+	p := &SemanticCachePolicy{}
+	if err := parseParams(azureBaseParams(extra), p); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if p.embeddingConfig.APIKey != "" {
+		t.Fatalf("the key must not be passed on, got %q", p.embeddingConfig.APIKey)
+	}
+}
+
+func TestParseParamsAPIKeyModeStillNeedsAKey(t *testing.T) {
+	err := parseParams(azureBaseParams(nil), &SemanticCachePolicy{})
+	if err == nil || !strings.Contains(err.Error(), "'apiKey' is required") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestParseParamsRefusesAnUnlistedType(t *testing.T) {
+	err := parseParams(azureBaseParams(map[string]interface{}{
+		"apiKey":                    "k",
+		"embeddingAllowedAuthTypes": []interface{}{"workload-identity"},
+	}), &SemanticCachePolicy{})
+	if err == nil || !strings.Contains(err.Error(), `"api-key" is not allowed`) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestParseParamsRefusesAnUnlistedEndpoint(t *testing.T) {
+	err := parseParams(azureBaseParams(map[string]interface{}{
+		"apiKey":                    "k",
+		"embeddingAllowedEndpoints": []interface{}{"https://other.openai.azure.com"},
+	}), &SemanticCachePolicy{})
+	if err == nil || !strings.Contains(err.Error(), "is not allowed on this gateway") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestGetPolicyRejectsAnIdentityWithANonAzureProvider(t *testing.T) {
+	params := workloadIdentityParams()
+	params["embeddingProvider"] = "OPENAI"
+	params["embeddingEndpoint"] = "https://api.openai.com/v1/embeddings"
+	params["embeddingModel"] = "text-embedding-3-small"
+	params["vectorStoreProvider"] = "REDIS"
+	params["similarityThreshold"] = 0.9
+	params["dbHost"] = "localhost"
+	params["dbPort"] = 6379
+	params["embeddingDimension"] = 1536
+	_, err := GetPolicy(policy.PolicyMetadata{}, params)
+	if err == nil || !strings.Contains(err.Error(), "only supported for the AZURE_OPENAI embedding provider") {
+		t.Fatalf("error = %v", err)
 	}
 }

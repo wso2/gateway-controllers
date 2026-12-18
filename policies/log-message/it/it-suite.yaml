@@ -1,0 +1,82 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+# The integration suite of the log-message policy. Feature paths are relative to this directory.
+# Give a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release
+# newer than the oldest one tested.
+
+suite: log-message
+
+defaults:
+  parallel: 1
+  components:
+    platform-gateway:
+      db: sqlite
+      dbCompatibility:
+        sqlserver: "gateway-version>=1.2.0"
+  timeouts:
+    boot: 5m
+    propagation: 60s
+
+blocks:
+  - name: log-message
+    # Each scenario checks the records of its own unique path, so the runners share no state.
+    parallel: 5
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      - name: log-message
+        tags: "~@known-issue"
+        features:
+          - features/log_message.feature
+      - name: log-message-headers
+        features:
+          - features/log_message_headers.feature
+      - name: log-message-payloads
+        features:
+          - features/log_message_payloads.feature
+      - name: log-message-api-lifecycle
+        features:
+          - features/log_message_api_lifecycle.feature
+      - name: log-message-fault
+        tags: "gateway-version>1.2.0;~@known-issue"
+        features:
+          - features/log_message_fault.feature
+
+  # Restarting the gateway runtime would interrupt the other runners, so the restart runner has a
+  # gateway of its own. So does the large payloads runner: Docker can splice another line of the
+  # container log into a record of that size, so no other traffic may reach its gateway. The runners
+  # of this block run one after another.
+  - name: log-message-restart
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      - name: log-message-large-payloads
+        tags: "~@known-issue"
+        features:
+          - features/log_message_large_payloads.feature
+      - name: log-message-restart
+        features:
+          - features/log_message_restart.feature

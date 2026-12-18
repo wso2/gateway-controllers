@@ -1,0 +1,78 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+# The integration suite of the prompt-template policy. Feature paths are relative to this directory.
+# Give a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release
+# newer than the oldest one tested.
+
+suite: prompt-template
+
+defaults:
+  parallel: 1
+  components:
+    platform-gateway:
+      db: sqlite
+      dbCompatibility:
+        sqlserver: "gateway-version>=1.2.0"
+  timeouts:
+    boot: 5m
+    propagation: 60s
+
+blocks:
+  - name: prompt-template
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      - name: prompt-template-resolution
+        features:
+          - features/prompt_template_resolution.feature
+      # Skips the @known-issue scenarios, which fail on 1.1.0, 1.2.0 and latest:
+      # https://github.com/wso2/api-platform/issues/4565 (PT60, a malformed query is ignored)
+      # https://github.com/wso2/api-platform/issues/4568 (PT27, an escaped double quote breaks the JSON)
+      - name: prompt-template-parameters
+        tags: "~@known-issue"
+        features:
+          - features/prompt_template_parameters.feature
+      - name: prompt-template-missing
+        features:
+          - features/prompt_template_missing.feature
+      - name: prompt-template-jsonpath
+        features:
+          - features/prompt_template_jsonpath.feature
+      # Skips the @known-issue scenarios, which fail on 1.1.0, 1.2.0 and latest:
+      # https://github.com/wso2/api-platform/issues/4571 (PT09, PT10, configurations the schema lets through)
+      - name: prompt-template-validation
+        tags: "~@known-issue"
+        features:
+          - features/prompt_template_validation.feature
+      - name: prompt-template-scope
+        features:
+          - features/prompt_template_scope.feature
+      # Skips the @known-issue scenario, which fails on every gateway version (seen on 1.2.0):
+      # https://github.com/wso2/api-platform/issues/4577 (PT53, a reference that starts with an earlier one is broken)
+      - name: prompt-template-lifecycle
+        tags: "~@known-issue"
+        features:
+          - features/prompt_template_lifecycle.feature
+      - name: prompt-template-chains
+        features:
+          - features/prompt_template_chains.feature
