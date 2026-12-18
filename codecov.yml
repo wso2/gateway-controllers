@@ -109,6 +109,10 @@ component_management:
       name: basic-ratelimit
       paths:
         - policies/basic-ratelimit/**
+    - component_id: consent-enforcement
+      name: consent-enforcement
+      paths:
+        - policies/consent-enforcement/**
     - component_id: content-length-guardrail
       name: content-length-guardrail
       paths:
