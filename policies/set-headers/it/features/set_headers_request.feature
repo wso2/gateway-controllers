@@ -30,14 +30,16 @@ Feature: Set headers policy on the request flow
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  # SH01, SH06, SH14: The policy sets X-Gateway-Tenant, a header the client does not send, on a
-  # POST that has a path parameter, a query string and a body. The backend must receive the new
-  # header with the configured value, X-Client-Id unchanged, and the same method, path, query string
-  # and body the client sent.
-  Scenario: Set a new request header and keep the rest of the request unchanged
-    Given I generate a unique value from "sh-req-new" and store it as "apiName"
-    And I generate a unique API version from "sh-req-new" and store it as "apiVersion"
-    And I generate a unique API context from "/sh-req-new" and store it as "apiContext"
+  # SH01, SH06, SH14: The policy sets X-Gateway-Tenant, a header the client does not send, on
+  # a POST that has a path parameter, a query string and a body, in each request phase. In the body
+  # phase the gateway buffers the request body before the policy applies the header. The backend
+  # must receive the new header with the configured value, X-Client-Id unchanged, and the same
+  # method, path, query string and body the client sent. That the body phase applies the header
+  # after the other policies' header phase is checked with remove-headers in the scope feature.
+  Scenario Outline: Set a new request header and keep the rest of the request unchanged (<phase> phase)
+    Given I generate a unique value from "sh-req-new-<phase>" and store it as "apiName"
+    And I generate a unique API version from "sh-req-new-<phase>" and store it as "apiVersion"
+    And I generate a unique API context from "/sh-req-new-<phase>" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}  |
       | name                   | ${CTX:apiName}             |
@@ -45,7 +47,7 @@ Feature: Set headers policy on the request flow
       | spec.version           | ${CTX:apiVersion}          |
       | spec.context           | ${CTX:apiContext}/$version |
       | spec.upstream.main.url | http://testbench:3000      |
-      | spec.operations        | [{"method":"GET","path":"/probe"},{"method":"POST","path":"/orders/{orderId}","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}]}}}]}] |
+      | spec.operations        | [{"method":"GET","path":"/probe"},{"method":"POST","path":"/orders/{orderId}","policies":[{"name":"set-headers","version":"v1","params":{"request":{"phase":"<phase>","headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}]}}}]}] |
     Then the resource creation response should indicate successful deployment
 
     When I clear all headers
@@ -71,6 +73,11 @@ Feature: Set headers policy on the request flow
     And I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/probe" until status 404
+
+    Examples:
+      | phase  |
+      | header |
+      | body   |
 
   # SH02: The policy sets three request headers at once. Each must reach the backend with its
   # configured value, and X-Client-Id and X-Request-Source, which the policy does not name, must
@@ -152,12 +159,14 @@ Feature: Set headers policy on the request flow
       | identity header | identity | X-Authenticated-User | service-account |
       | routing header  | routing  | X-Backend-Route      | primary         |
 
-  # SH13: The policy sets X-Gateway-Tenant on requests sent with each HTTP method. Every method
-  # must reach the backend with the header and with the method unchanged.
-  Scenario Outline: Set a request header for each HTTP method (<method>)
-    Given I generate a unique value from "sh-req-method-<key>" and store it as "apiName"
-    And I generate a unique API version from "sh-req-method-<key>" and store it as "apiVersion"
-    And I generate a unique API context from "/sh-req-method-<key>" and store it as "apiContext"
+  # SH13: The policy sets X-Gateway-Tenant on requests sent with each HTTP method, in each
+  # request phase. The requests carry no body, so in the body phase the policy applies the header
+  # to a request whose body is empty. Every method must reach the backend with the header and with
+  # the method unchanged.
+  Scenario Outline: Set a request header for each HTTP method (<method>, <phase> phase)
+    Given I generate a unique value from "sh-req-method-<key>-<phase>" and store it as "apiName"
+    And I generate a unique API version from "sh-req-method-<key>-<phase>" and store it as "apiVersion"
+    And I generate a unique API context from "/sh-req-method-<key>-<phase>" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}  |
       | name                   | ${CTX:apiName}             |
@@ -165,7 +174,7 @@ Feature: Set headers policy on the request flow
       | spec.version           | ${CTX:apiVersion}          |
       | spec.context           | ${CTX:apiContext}/$version |
       | spec.upstream.main.url | http://testbench:3000      |
-      | spec.operations        | [{"method":"GET","path":"/probe"},{"method":"<method>","path":"/orders","policies":[{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}]}}}]}] |
+      | spec.operations        | [{"method":"GET","path":"/probe"},{"method":"<method>","path":"/orders","policies":[{"name":"set-headers","version":"v1","params":{"request":{"phase":"<phase>","headers":[{"name":"X-Gateway-Tenant","value":"tenant-a"}]}}}]}] |
     Then the resource creation response should indicate successful deployment
 
     When I clear all headers
@@ -184,9 +193,14 @@ Feature: Set headers policy on the request flow
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/probe" until status 404
 
     Examples:
-      | method | key    |
-      | GET    | get    |
-      | POST   | post   |
-      | PUT    | put    |
-      | PATCH  | patch  |
-      | DELETE | delete |
+      | method | key    | phase  |
+      | GET    | get    | header |
+      | POST   | post   | header |
+      | PUT    | put    | header |
+      | PATCH  | patch  | header |
+      | DELETE | delete | header |
+      | GET    | get    | body   |
+      | POST   | post   | body   |
+      | PUT    | put    | body   |
+      | PATCH  | patch  | body   |
+      | DELETE | delete | body   |

@@ -49,6 +49,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I clear all headers
     And I set header "Authorization" to "Basic YmEtdXNlcjpiYS1zZWNyZXQ/MQ=="
@@ -370,6 +371,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I clear all headers
     And I set header "Authorization" to "Basic <credentials>"
@@ -440,6 +442,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I send a raw "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" with headers:
       | <header> | Basic YmEtdXNlcjpiYS1zZWNyZXQ/MQ== |
@@ -553,6 +556,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/items" to its upstream
 
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items"
@@ -596,6 +600,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/team-a" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/open" to its upstream
 
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open"
@@ -715,6 +720,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/limited" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/limited" to its upstream
 
     When I clear all headers
     And I set header "Authorization" to "Basic YmEtdXNlcjp3cm9uZy1zZWNyZXQ="
@@ -754,6 +760,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
@@ -840,6 +847,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I clear all headers
     And I set header "Authorization" to "Basic YmEtdXNlcjpiYS1zZWNyZXQ/MQ=="
@@ -957,6 +965,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I clear all headers
     And I send 50 concurrent "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/protected" alternating the "Authorization" header:
@@ -1030,6 +1039,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I send a raw "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" with headers:
       | Authorization | Basic <value> |
@@ -1074,6 +1084,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I generate a value of <size> KiB of "QUFB" and store it as "padding"
     And I send a raw "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" with headers:
@@ -1157,6 +1168,7 @@ Feature: Basic auth policy
     Then the resource creation response should indicate successful deployment
     When I clear all headers
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
 
     When I clear all headers
     And I set header "Authorization" to "Basic YmEtdXNlcjpiYS1zZWNyZXQ/MQ=="

@@ -25,9 +25,17 @@ import (
 	"github.com/cucumber/godog"
 
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
+
+	sharedsteps "github.com/wso2/gateway-controllers/tests/it/common/steps"
 )
 
 // Register binds the policy's own steps to the scenario.
 func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology) {
 	newPolicySteps(topo).register(sc)
+}
+
+// RegisterWithBase binds the policy's steps that send requests through the shared steps' base:
+// the repeated requests of the token cache scenarios.
+func RegisterWithBase(sc *godog.ScenarioContext, base *sharedsteps.Base, _ *frameworkruntime.Topology) {
+	newTokenCacheSteps(base).register(sc)
 }

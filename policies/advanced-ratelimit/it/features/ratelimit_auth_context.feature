@@ -194,3 +194,52 @@ Feature: Advanced rate limit combined with jwt-auth
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
+
+  Scenario: A match on one claim filters the quota while the bucket counts by another claim
+    Given I generate a unique value from "arl-jwt-filter-count" and store it as "apiName"
+    And I generate a unique API version from "arl-jwt-filter-count" and store it as "apiVersion"
+    And I generate a unique API context from "/arl-jwt-filter-count" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:apiName}                   |
+      | spec.displayName       | ${CTX:apiName}                   |
+      | spec.version           | ${CTX:apiVersion}                |
+      | spec.context           | ${CTX:apiContext}/$version       |
+      | spec.upstream.main.url | http://testbench:3000            |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks"]}},{"name":"advanced-ratelimit","version":"v1","params":{"quotas":[{"name":"app-per-user","limits":[{"limit":3,"duration":"1h"}],"keyExtraction":[{"type":"authproperty","key":"app_id","match":{"type":"regex","value":"^123$"}},{"type":"authproperty","key":"user_id"}]}]}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=alice,app_id=123,user_id=alice" and store it as "aliceToken"
+    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=bob,app_id=123,user_id=bob" and store it as "bobToken"
+    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=alice,app_id=456,user_id=alice" and store it as "otherAppToken"
+
+    # app_id 123 matches, so alice's requests are counted in her own bucket.
+    When I set header "Authorization" to "Bearer ${CTX:aliceToken}"
+    And I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should be "3"
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 429
+
+    # bob has the same app_id but a bucket of his own.
+    When I set header "Authorization" to "Bearer ${CTX:bobToken}"
+    And I send 3 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 200
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 429
+
+    # app_id 456 does not match, so alice bypasses the quota there.
+    When I set header "Authorization" to "Bearer ${CTX:otherAppToken}"
+    And I send 4 "GET" requests to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 200
+    And the response header "X-RateLimit-Limit" should not exist
+
+    # Neither bob's nor the non-matching traffic refilled alice's app_id 123 bucket.
+    When I set header "Authorization" to "Bearer ${CTX:aliceToken}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 429
+    And I clear all headers
+    And I authenticate using basic auth as "admin"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful

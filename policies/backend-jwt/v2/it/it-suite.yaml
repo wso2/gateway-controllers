@@ -31,13 +31,17 @@ defaults:
     boot: 5m
     propagation: 60s
 
-# Both a gateway signing key and a policy-level key are configured, so the scenarios verify the
-# backend JWT against either public key (resources/keys/signing-keys.jwks.json). The caller tokens
-# are signed by the scenarios themselves, trusted through the suite-caller-key key manager. The
-# signing choice and the claim types do not depend on the database, so one engine runs.
 blocks:
+  # Both a gateway signing key and a policy-level key are configured, so the scenarios verify the
+  # backend JWT against either public key (resources/keys/signing-keys.jwks.json). The claim-types
+  # caller tokens are signed by the scenarios themselves, trusted through the suite-caller-key key
+  # manager. Which key signs depends on the gateway release, so the policy-key and precedence
+  # runners each cover one side of the 1.2.0 boundary. The signing choice and the claims do not
+  # depend on the database, so one engine runs.
   - name: backend-jwt-v2-claim-types
-    parallel: 1
+    # All runners at once: every scenario uses an API of its own, and no check reads another
+    # runner's state. The gates leave three of the four runners on any gateway version.
+    parallel: 4
     components:
       - name: platform-gateway
         db: sqlite
@@ -50,3 +54,96 @@ blocks:
       - name: backend-jwt-v2-claim-types
         features:
           - features/backend_jwt_claim_types.feature
+      - name: backend-jwt-v2-policy-key
+        tags: "gateway-version<=1.2.0"
+        features:
+          - features/backend_jwt_policy_key.feature
+      - name: backend-jwt-v2-gateway-key-precedence
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/backend_jwt_gateway_key_precedence.feature
+      - name: backend-jwt-v2-claims
+        features:
+          - features/backend_jwt_claims.feature
+
+  # Neither a gateway signing key nor a policy-level key is configured.
+  - name: backend-jwt-v2
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+      - name: testbench
+    runners:
+      - name: backend-jwt-v2
+        features:
+          - features/backend_jwt.feature
+
+  # Gateway signing ([signing], published at /.well-known/jwks) exists only in gateways newer than
+  # 1.2.0, so this block has its own gateway configuration and its runner is gated to them.
+  - name: backend-jwt-v2-gateway-signing
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/gateway-signing.toml
+      - name: testbench
+    wiring:
+      platform-gateway:
+        signingKeys: true
+    runners:
+      - name: backend-jwt-v2-gateway-signing
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/backend_jwt_gateway_signing.feature
+
+  # backend-jwt sends unsigned JWTs (algorithm NONE), and the gateway has no signing key. The
+  # algorithm is gateway configuration, so it needs a block of its own.
+  - name: backend-jwt-v2-unsigned
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/unsigned.toml
+      - name: testbench
+    runners:
+      - name: backend-jwt-v2-unsigned
+        features:
+          - features/backend_jwt_unsigned.feature
+
+  # A policy-level ES256 key signs, with no gateway signing key, and the token cache holds one token
+  # (overlays/ec-policy-key.toml).
+  - name: backend-jwt-v2-ec-policy-key
+    # One runner at a time: the scenarios read the one-token cache, which another scenario's token
+    # would replace.
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/ec-policy-key.toml
+      - name: testbench
+    wiring:
+      platform-gateway:
+        signingKeys: true
+    runners:
+      - name: backend-jwt-v2-token-cache
+        features:
+          - features/backend_jwt_token_cache.feature
+      - name: backend-jwt-v2-cache-size
+        features:
+          - features/backend_jwt_cache_size.feature
+
+  # Token caching is off, and a policy-level ES256 key signs (overlays/no-token-cache.toml).
+  - name: backend-jwt-v2-no-token-cache
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/no-token-cache.toml
+      - name: testbench
+    wiring:
+      platform-gateway:
+        signingKeys: true
+    runners:
+      - name: backend-jwt-v2-no-token-cache
+        features:
+          - features/backend_jwt_no_token_cache.feature

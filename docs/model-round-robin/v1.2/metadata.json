@@ -4,7 +4,20 @@
   "version": "1.2",
   "provider": "Choreo Labs",
   "categories": [
-    "AI"
+    "AI",
+    "Routing"
   ],
-  "description": "Implements round-robin load balancing for AI models. Distributes requests evenly\nacross multiple configured AI models in a cyclic manner, ensuring equal request\nallocation over time and preventing overloading of any single model."
+  "description": "Implements round-robin load balancing for AI models. Distributes requests evenly\nacross multiple configured AI models in a cyclic manner, ensuring equal request\nallocation over time and preventing overloading of any single model.",
+  "flows": {
+    "request": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    },
+    "response": {
+      "supported": true,
+      "configurable": false,
+      "defaultEnabled": true
+    }
+  }
 }

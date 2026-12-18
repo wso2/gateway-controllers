@@ -631,7 +631,9 @@ Feature: Host rewrite routing
       | spec.upstream.main.hostRewrite | manual |
       | spec.operations                | [{"method":"GET","path":"/probe","policies":[{"name":"host-rewrite","version":"v1","params":{"host":"hr-down-22.example"}}]}] |
     Then the resource creation response should indicate successful deployment
-    And I send a "GET" request to "${CTX:apiContext}/v1.0/probe" until status 503
+    # The wait also needs the router's text: while the upstream cluster warms, the router answers a
+    # 503 with an empty body, which ends a wait on the status alone.
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/probe" until status 503 and the response body contains "upstream connect error"
 
     When I send a "GET" request to "${CTX:apiContext}/v1.0/probe"
     Then the response status code should be 503

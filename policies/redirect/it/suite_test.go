@@ -27,7 +27,12 @@ import (
 	"github.com/wso2/gateway-controllers/policies/redirect/it/steps"
 )
 
-var config = suite.Config{Register: steps.Register}
+// The scenarios chain redirect with these policies, which the gateway controller does not require,
+// so a direct run builds them in.
+var config = suite.Config{
+	Register:   steps.Register,
+	Companions: []string{"basic-auth", "basic-ratelimit", "request-rewrite"},
+}
 
 func TestMain(m *testing.M) {
 	suite.Main(m, config)

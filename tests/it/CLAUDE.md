@@ -22,7 +22,8 @@ tests needs only that policy's folder and the shared code in `tests/it/common`.
 | The code that builds the gateway the suites boot | `tests/it/common/gateway/`, `tests/it/cmd/build-gateway/` |
 | The code that runs the blocks of the selected suites, several at a time | `tests/it/common/runsuites/`, `tests/it/cmd/run-suites/` |
 | Selecting the policies a pull request runs | `scripts/it/changed-policies.py` |
-| The run summary of the time each suite took | `scripts/it/render-timeline.py` |
+| The run summary's time graph of the blocks, CPU and RAM | `scripts/it/render-timeline.py` |
+| The annotations that name the failed scenarios of a run | `scripts/it/annotate-failures.py` |
 | The pull request workflow | `.github/workflows/it.yml` |
 
 A suite has one block, named for the policy. It names no policy tree: the gateway it boots is not
@@ -91,7 +92,7 @@ module, which the workspace does not list. Run `make it-workspace` again after a
 | `GATEWAY_POLICIES` | Comma-separated policies to build into the shared gateway. Defaults to every policy of the repository. |
 | `DB` | Limit the run to `sqlite`, `postgres` or `sqlserver`. All three run by default. |
 | `BLOCK_PARALLEL` | How many blocks run at the same time across all selected suites; a block starts as soon as another ends. Each block boots its own gateway, testbench and database, so size it to the machine. Default `12`, at least `1`. `make it` ignores the `parallel` of the suite files; a suite run directly with `go test` still uses it. |
-| `IT_TIMELINE` | A file path. When set, the run writes how long each block took, when it started, which lane ran it, and the machine's CPU and RAM during the run, to that file as JSON. The workflow sets it and renders it into the run summary. |
+| `IT_TIMELINE` | A file path. When set, the run writes how long each block took, when it started, which lane ran it, and the machine's CPU and RAM during the run, to that file as JSON. The workflow sets it and renders it into the run summary as a time graph. |
 
 - `latest` is the gateway built from api-platform `main`; it can change between two runs, and its
   `main-<sha>` tag identifies what a run used. It is pulled again on every run.
@@ -101,23 +102,99 @@ module, which the workspace does not list. Run `make it-workspace` again after a
   suite file against the framework standards; `make it-unit` runs the unit tests of the shared
   steps and of each policy's own steps. Both take `POLICIES` too.
 
+## Policy code coverage
+
+```bash
+make it-coverage POLICIES=<name> DB=sqlite     # run the suites with coverage, write coverage/coverage.txt
+make coverage-summary                          # the policy-wise percentages and the global figure
+```
+
+The coverage of a policy is the part of its code that its own integration scenarios run. Every suite
+runs on a gateway that carries all the policies, so the counters of a run also record policies the
+suite merely uses (set-headers on another policy's API) and code that runs when the gateway starts.
+The report does not credit those: it takes a policy's counters from the runs its own suite started,
+and a policy without `it/it-suite.yaml` reports 0%. `make it-coverage`
+is `make it` on the latest gateway with three additions, none of which touch the framework:
+
+- `build-gateway -coverage` has the gateway-builder compile the policy engine with every policy's
+  code instrumented (`COVERAGE` and `COVERPKG`, see `tests/it/common/gateway/build.go`). The
+  runtime image also declares `/coverage` a volume. Only the builder of the latest gateway can do
+  this, so a coverage run needs `GATEWAY_VERSION=latest`.
+- `run-suites -coverage-out` sets `IT_COLLECT_COVERAGE`, which makes each suite give the gateway
+  `GOCOVERDIR=/coverage` (`gateway.EnableCoverageCollection`). The policy engine writes its counters
+  there when it stops, at the end of the block.
+- The framework removes a block's containers at its end, and its own coverage collector works only
+  for gateways it builds from source. So `run-suites` starts, beside each runtime container, a small
+  helper that mounts the runtime's `/coverage` volume (`tests/it/common/itcoverage`). The volume
+  outlives the runtime, and the counters are copied out of the helpers when the run ends. The helper
+  also finds which block the runtime belongs to, from the block label on its network, and so which
+  policy's suite started it; the counters are copied into `<raw>/<policy>/<n>/`.
+  `scripts/coverage/it-coverage-report.sh` merges each policy's runs and `own-suite-profile.py` takes
+  every policy's lines from its own suite's merge alone, with 0 for a policy that has no suite, into
+  `coverage/coverage.txt`. Block names must therefore be unique across the suites of a run, and
+  `run-suites` refuses a name that two suites share.
+
+In CI the latest-gateway leg of `.github/workflows/it.yml` is the coverage run: it builds the gateway with
+coverage (`IT_COVERAGE_DIR=coverage/raw`), runs every suite on every database as it does for the gate,
+and then merges the counters, summarises them and uploads them to Codecov. The `unit-test` job of the same
+workflow measures the policies' unit tests (`make unit-coverage`), and the `coverage-report` job writes
+one pull request comment with the unit and integration coverage of every policy the pull request
+touches, compared with `main`. `.github/workflows/coverage-comment.yml` posts it once the workflow ends;
+it runs from `main`, so a pull request from a fork gets the comment too, and it holds the write
+permission but runs no code of the pull request. The reporting steps never fail the job, but a run whose
+counters could not all be collected does. `.github/workflows/coverage.yml` runs the same on `main`
+only, on SQLite, to keep the baseline the comment and Codecov compare pull requests with.
+
+The folder given to `run-suites -coverage-out` (`IT_COVERAGE_DIR`) must be missing or empty, because the
+report merges everything beneath it: the run refuses a folder that holds counters of an earlier run
+instead of counting them again. `make it-coverage` empties `coverage/raw` for you. A run whose counters
+could not all be collected (a helper that could not start, a copy that failed, a `docker events`
+stream that ended early) exits non-zero even when every block passed, so a partial report is never
+mistaken for a complete one.
+
+If the report says there are no counters, look for `coverage:` lines in the run output: a runtime
+without the volume, a helper that could not start, or a block that never booted its gateway leave
+none. A block that fails still writes its counters when its gateway stops cleanly. The helpers carry
+the label `gateway-controllers.it-coverage=helper`; `docker ps -a --filter label=gateway-controllers.it-coverage=helper`
+lists any a killed run left behind.
+
 ## How long the suites took
 
 `BLOCK_PARALLEL` is a number of lanes. Each lane runs one block at a time and takes the next waiting
 block when it ends the last one. Every workflow leg, one per gateway version, adds an "Integration
-suites on gateway <version>: execution map" section to its run summary. It draws every lane with the
-blocks the lane ran, in order, each with its name (and so its policy), its time, its start and end
-counted from the start of the run, and the machine's CPU and RAM while it ran. A lane ends with its
-completion time, its busy time and its CPU and RAM, and the diagram ends with the completion time of
-the whole run and its CPU and RAM. CPU and RAM are those of the whole machine, sampled every 5 seconds
-on Linux; the lanes share the machine, so each cannot be measured alone, and a local run on another
-system shows no CPU or RAM. Below the diagram are a table of the machine's load, a table of the lanes
-and, collapsed, a table of every policy's suite: wall time from its first block's start to its last
-block's end, the added-up time of its blocks, its slowest block and the time to compile it. The same
+suites on gateway <version>: time graph" section to its run summary. It is a Gantt chart (Mermaid) with
+one section per lane and one bar per block, under a `Run` section whose two markers are the start and
+the end of the whole run (so every chart of a split run shares one time axis, the one of the machine
+charts): a bar starts where its block started, counted from the start
+of the run, and is as long as the block ran, labelled with the block's name (and so its policy) and its
+time. A passed block has a green border and a failed one is red; empty space after a lane's last bar is
+time the lane had nothing left to run. Under the chart, two line charts on the same time show the
+machine's CPU and RAM, each point the peak of its window. CPU and RAM are those of the whole machine,
+sampled every 5 seconds on Linux; the lanes share the machine, so each cannot be measured alone, and a
+local run on another system shows no CPU or RAM and no charts. The chart has one-second resolution, so a
+block under a second is drawn a second long, and a run too large for one chart is split by lanes.
+Below are a table of the machine's load, a table of the lanes and, collapsed, a table of every block
+(lane, start, end, time, CPU average and RAM peak while it ran) and a table of every policy's suite: wall
+time from its first block's start to its last block's end, the added-up time of its blocks, its slowest
+block and the time to compile it. The same
 data is the `it-timeline-<version>.json` file in the leg's test output artifact, next to
 `resource-usage-<version>.log`, which samples the runner's memory and load.
 To get the summary for a local run, `make it ... IT_TIMELINE=/tmp/timeline.json`, then
 `python3 scripts/it/render-timeline.py --input /tmp/timeline.json`.
+
+## Which scenarios failed
+
+Every workflow leg, after its suites ran, turns the failures in the log of `make it` into annotations
+of its job, which the run page lists under "Annotations". Each failed scenario is one annotation titled
+`<block> / <runner>: <scenario>`, with the step that failed and the error, and it is tied to the
+scenario's line in its feature file. A scenario that fails in every database variant of its block
+(`sqlite`, `postgres`, `sqlserver`) is one annotation that names the blocks, so the variants do not
+use up the 10 annotations. A block or runner that failed without a failed scenario (it did
+not compile, boot or finish, or whose suite could not list its blocks) gets one annotation with the lines of its output that say why. GitHub
+shows 10 error annotations a step, so past 10 distinct failures the first 9 are shown and the tenth names the others.
+The log is the source: godog's "Failed steps" section gives the scenario, step, error and feature line,
+and the `--- FAIL:` tree of go test gives the runner. To get them for a local run,
+`make it ... 2>&1 | tee /tmp/it.log`, then `python3 scripts/it/annotate-failures.py --log /tmp/it.log`.
 
 ## Add tests to a policy that has none
 
@@ -228,8 +305,8 @@ unknown policy and skips a policy that has no `it/it-suite.yaml`.
   (nowhere else), then run the suites. The testbench image,
   `ghcr.io/wso2/api-platform/testbench:<version>`, follows that version: `tests/it/common/suite`
   asks Go for the version the workspace resolves and sets it, and the image is pulled on the first
-  run. When the image cannot be pulled, build it from the pinned module's source, as the workflow's
-  "Provide the testbench image" step does:
+  run. The workflow's "Provide the testbench image" step only pulls it, and fails when it cannot.
+  On your machine, when the image cannot be pulled, build it from the pinned module's source:
   `dir=$(cd tests/it && go list -m -f '{{.Dir}}' github.com/wso2/api-platform/tests/framework)`
   then `docker build -f "$dir/testbench/Dockerfile" -t ghcr.io/wso2/api-platform/testbench:<version> "$dir"`.
   Set `APIP_IT_IMAGE_TESTBENCH` to use any other image.

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -264,6 +264,7 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.generateUniqueResourceName)
 	sc.Step(`^I generate a unique API context from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueContext)
+	sc.Step(`^I generate a UUID and store it as "([^"]*)"$`, stepscommon.GenerateUUIDAndStore)
 	sc.Step(`^I send a "([^"]*)" request( over HTTPS)? to "([^"]*)"$`, b.sendRequestOnListener)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" over HTTP/2$`, b.sendRequestOverHTTP2)
 	sc.Step(`^I send (\d+) "([^"]*)" requests to "([^"]*)"$`, b.sendRepeated)
@@ -277,6 +278,7 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.sendConcurrentCycling)
 	newConcurrentIdentifiedSteps(b, b.funnel.Client()).register(sc)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with body:$`, b.sendRequestWithBody)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the base64 body "([^"]*)"$`, b.sendRequestWithBase64Body)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+)$`, b.sendUntilStatus)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) or (\d+)$`, b.sendUntilStatusOneOf)
 	sc.Step(`^I send a "([^"]*)" request to the (first|second) gateway "([^"]*)" until status (\d+)$`,
@@ -305,6 +307,8 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.sendUntilBodyContains)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) and the response body contains "([^"]*)"$`,
 		b.sendUntilStatusAndBodyContains)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) and the response body contains "([^"]*)" with body:$`,
+		b.sendUntilStatusAndBodyContainsWithBody)
 }
 
 func (b *Base) responseSuccessful(ctx context.Context) error {
@@ -433,6 +437,58 @@ func (b *Base) sendRequestWithBody(
 	ctx context.Context, method, path string, body *godog.DocString,
 ) error {
 	return b.sendRequestWithHeaders(ctx, method, path, body, nil)
+}
+
+// sendRequestWithBase64Body invokes a data-plane path with a body given in standard base64, so a
+// scenario can send bytes a doc string cannot hold: invalid UTF-8, NUL or a bare carriage return.
+// The Content-Type defaults to application/octet-stream when the scenario set none.
+func (b *Base) sendRequestWithBase64Body(ctx context.Context, method, path, encoded string) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	url, err := b.gatewayURL(resolved)
+	if err != nil {
+		return err
+	}
+	headers := b.scenarioHeaders(ctx)
+	payload, err := base64Body(ctx, encoded, headers)
+	if err != nil {
+		return err
+	}
+	return b.invokeWith(ctx, strings.ToUpper(method), url, headers, payload)
+}
+
+// base64Body decodes a step's base64 body and sets the binary Content-Type when none is set.
+func base64Body(ctx context.Context, encoded string, headers map[string]string) ([]byte, error) {
+	resolved, err := stepscommon.Expand(ctx, encoded)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := base64.StdEncoding.DecodeString(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("the body %q is not standard base64: %w", resolved, err)
+	}
+	// The scenario may have set the header under several spellings. Send one Content-Type: the
+	// non-empty value, or the binary default when none is set; two different values are an error.
+	contentType := ""
+	for name, value := range headers {
+		if !strings.EqualFold(name, "Content-Type") {
+			continue
+		}
+		if value != "" && contentType != "" && value != contentType {
+			return nil, fmt.Errorf("the scenario sets two Content-Type values, %q and %q", contentType, value)
+		}
+		if value != "" {
+			contentType = value
+		}
+		delete(headers, name)
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	headers["Content-Type"] = contentType
+	return payload, nil
 }
 
 // sendRequestWithHeaders invokes a data-plane path with scenario and request-specific headers.
@@ -1259,6 +1315,17 @@ func (b *Base) sendUntilBodyContains(ctx context.Context, method, path, want str
 // cluster is still converging, and the same 503 later carries the upstream error text the
 // scenario asserts on. Waiting for both lets the assertion that follows read a settled response.
 func (b *Base) sendUntilStatusAndBodyContains(ctx context.Context, method, path string, wantStatus int, want string) error {
+	return b.sendUntilStatusAndBodyContainsWithBody(ctx, method, path, wantStatus, want, nil)
+}
+
+// sendUntilStatusAndBodyContainsWithBody polls until the answer has wantStatus and a body that
+// contains want, sending body with every request (none when body is nil). Waiting for an error
+// status by the status alone can stop at the gateway's own answer of that status while a route is
+// still being deployed, such as the policy engine's 500 before it holds the route's policy chain;
+// the body text tells the expected answer apart.
+func (b *Base) sendUntilStatusAndBodyContainsWithBody(
+	ctx context.Context, method, path string, wantStatus int, want string, body *godog.DocString,
+) error {
 	resolved, err := stepscommon.Expand(ctx, path)
 	if err != nil {
 		return err
@@ -1272,11 +1339,15 @@ func (b *Base) sendUntilStatusAndBodyContains(ctx context.Context, method, path 
 		return err
 	}
 	headers := b.scenarioHeaders(ctx)
+	payload, err := b.expandBody(ctx, body, headers)
+	if err != nil {
+		return err
+	}
 
 	return stepscommon.AwaitResponse(ctx,
 		func(ctx context.Context) (*httpx.Response, error) {
 			response, sendErr := b.funnel.Send(ctx, httpx.Request{
-				Method: strings.ToUpper(method), URL: url, Headers: headers,
+				Method: strings.ToUpper(method), URL: url, Body: payload, Headers: headers,
 				Host: b.requestHost(ctx),
 			})
 			if sendErr != nil {

@@ -1,0 +1,14 @@
+{
+  "body": {
+    "error": {
+      "code": "900806",
+      "message": "requested model has no available budget or the fallback budget is missing or exhausted",
+      "param": null,
+      "type": "rate_limit_error"
+    }
+  },
+  "headers": {
+    "content-type": "application/json"
+  },
+  "status": 429
+}

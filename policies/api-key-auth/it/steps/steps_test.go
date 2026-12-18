@@ -46,9 +46,26 @@ type fakeBase struct {
 	url     string
 	headers map[string]string
 	host    string
+	// replicas maps an ordinal word to the base URL of that gateway replica.
+	replicas map[string]string
+	// unaddressed, when set, is the error GatewayURL returns, as for a block with replicas.
+	unaddressed error
 }
 
-func (f fakeBase) GatewayURL(path string) (string, error) { return f.url + path, nil }
+func (f fakeBase) GatewayURLAt(ordinal, path string) (string, error) {
+	base, ok := f.replicas[ordinal]
+	if !ok {
+		return "", fmt.Errorf("no gateway %q", ordinal)
+	}
+	return base + path, nil
+}
+
+func (f fakeBase) GatewayURL(path string) (string, error) {
+	if f.unaddressed != nil {
+		return "", f.unaddressed
+	}
+	return f.url + path, nil
+}
 
 func (f fakeBase) ScenarioHeaders(context.Context) map[string]string { return f.headers }
 
@@ -288,6 +305,53 @@ func TestRememberAndForgetStoppedProcess(t *testing.T) {
 	require.Len(t, list, 1)
 }
 
+// The errors mirror the framework's ComposeStack.Exec report for a non-zero exit status
+// ("runtime: exec in service %q exited %d: %s").
+func TestKilledWithItsContainerAcceptsOnlyAKillWhoseExecWasKilled(t *testing.T) {
+	execExited := func(code int, out string) error {
+		return fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", code, out)
+	}
+	require.True(t, killedWithItsContainer("KILL", execExited(137, "")))
+	require.True(t, killedWithItsContainer("KILL",
+		fmt.Errorf("sending: %w", execExited(137, ""))), "a wrapped report still counts")
+
+	require.False(t, killedWithItsContainer("STOP", execExited(137, "")), "STOP never stops the container")
+	require.False(t, killedWithItsContainer("CONT", execExited(137, "")))
+	require.False(t, killedWithItsContainer("KILL", execExited(1, "no process named policy-engine found")),
+		"a script failure is still a failure")
+	require.False(t, killedWithItsContainer("KILL", execExited(1370, "")))
+	require.False(t, killedWithItsContainer("KILL",
+		fmt.Errorf("runtime: locating service %q: %w", "gateway-runtime", errors.New("exited 137"))))
+	require.False(t, killedWithItsContainer("KILL", nil))
+}
+
+func TestRunSignalScriptAcceptsAKillThatTookItsContainerDown(t *testing.T) {
+	var ran []string
+	execReturning := func(err error) func(context.Context, []string) (string, error) {
+		return func(_ context.Context, cmd []string) (string, error) {
+			ran = append(ran, strings.Join(cmd, " "))
+			return "", err
+		}
+	}
+	killed := fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", 137, "")
+	failed := fmt.Errorf("runtime: exec in service %q exited %d: %s", "gateway-runtime", 1,
+		"process 42 of policy-engine did not react to KILL")
+
+	require.NoError(t, runSignalScript(context.Background(), execReturning(killed), "KILL", "policy-engine",
+		"gateway-runtime"))
+	require.NoError(t, runSignalScript(context.Background(), execReturning(nil), "STOP", "policy-engine",
+		"gateway-runtime"))
+	require.Equal(t, []string{
+		"bash -c " + processSignalScript("KILL", "policy-engine"),
+		"bash -c " + processSignalScript("STOP", "policy-engine"),
+	}, ran, "each call runs the script for its own signal, once")
+
+	err := runSignalScript(context.Background(), execReturning(killed), "STOP", "policy-engine", "gateway-runtime")
+	require.ErrorContains(t, err, `sending STOP to process "policy-engine" in service "gateway-runtime"`)
+	err = runSignalScript(context.Background(), execReturning(failed), "KILL", "policy-engine", "gateway-runtime")
+	require.ErrorContains(t, err, "did not react to KILL")
+}
+
 func TestProcessSignalScriptTargetsTheCommandSuffixWithoutPkill(t *testing.T) {
 	script := processSignalScript("STOP", "policy-engine")
 	require.Contains(t, script, `grep -q '/policy-engine$'`)
@@ -373,4 +437,318 @@ func TestIsLastProjectValidation(t *testing.T) {
 	require.False(t, isLastProjectValidation(&httpx.Response{StatusCode: http.StatusNotFound, Body: retained.Body}))
 	require.False(t, isLastProjectValidation(&httpx.Response{StatusCode: http.StatusBadRequest, Body: []byte(`{"code":"OTHER"}`)}))
 	require.False(t, isLastProjectValidation(&httpx.Response{StatusCode: http.StatusBadRequest, Body: []byte("not json")}))
+}
+
+func TestWaitForWindowRoom(t *testing.T) {
+	tests := []struct {
+		name     string
+		now      string
+		duration string
+		minLeft  int
+		// overshoot is extra time the fake sleep lets pass beyond the requested wait.
+		overshoot time.Duration
+		wantWait  time.Duration
+		wantErr   string
+	}{
+		{name: "plenty of the window left", now: "2026-11-26T10:30:00Z", duration: "1h", minLeft: 30},
+		{name: "exactly the minimum left", now: "2026-11-26T10:59:30Z", duration: "1h", minLeft: 30},
+		{name: "waits for the boundary", now: "2026-11-26T10:59:55Z", duration: "1h", minLeft: 30, wantWait: 5*time.Second + 100*time.Millisecond},
+		{name: "just after a boundary", now: "2026-11-26T11:00:01Z", duration: "1h", minLeft: 30},
+		{name: "short window", now: "2026-11-26T11:00:04Z", duration: "6s", minLeft: 3, wantWait: 2*time.Second + 100*time.Millisecond},
+		{name: "bad duration", now: "2026-11-26T11:00:04Z", duration: "an hour", minLeft: 3, wantErr: "not a positive Go duration"},
+		{name: "minimum not below the window", now: "2026-11-26T11:00:04Z", duration: "1m", minLeft: 60, wantErr: "cannot ask for"},
+		{name: "minimum leaves no room for the margin", now: "2026-11-26T11:00:00.010Z", duration: "1050ms", minLeft: 1, wantErr: "cannot ask for"},
+		{name: "wait overshoots into the next window", now: "2026-11-26T10:59:55Z", duration: "1h", minLeft: 30, overshoot: 59*time.Minute + 50*time.Second, wantWait: 5*time.Second + 100*time.Millisecond, wantErr: "is left after waiting"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			current, err := time.Parse(time.RFC3339, tt.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var slept time.Duration
+			s := &Steps{
+				now: func() time.Time { return current },
+				sleep: func(_ context.Context, d time.Duration) error {
+					slept = d
+					current = current.Add(d + tt.overshoot)
+					return nil
+				},
+			}
+			err = s.waitForWindowRoom(context.Background(), formCurrent, tt.duration, tt.minLeft)
+			if slept != tt.wantWait {
+				t.Fatalf("slept %s, want %s", slept, tt.wantWait)
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want one containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if left := timeLeftInWindow(current, mustParseDuration(t, tt.duration)); left < time.Duration(tt.minLeft)*time.Second {
+				t.Fatalf("step returned with %s left, want at least %ds", left, tt.minLeft)
+			}
+		})
+	}
+}
+
+func mustParseDuration(t *testing.T, s string) time.Duration {
+	t.Helper()
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestWaitForWindowRoomStopsWhenTheContextEnds(t *testing.T) {
+	s := &Steps{now: func() time.Time { return time.Date(2026, 11, 26, 10, 59, 59, 0, time.UTC) }}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.waitForWindowRoom(ctx, formCurrent, "1h", 30); err == nil {
+		t.Fatal("expected the cancelled context to end the wait")
+	}
+}
+
+// fakeGateway is a host clock and a gateway whose clock runs offset ahead of it. Its Date header
+// names the second of the gateway time minus lag, as Envoy's cached Date does. Each probe takes
+// latency of host time, and the date is stamped halfway through.
+type fakeGateway struct {
+	host    time.Time
+	offset  time.Duration
+	lag     time.Duration
+	latency time.Duration
+	probes  int
+}
+
+func (g *fakeGateway) now() time.Time { return g.host }
+
+func (g *fakeGateway) sleep(_ context.Context, d time.Duration) error {
+	g.host = g.host.Add(d)
+	return nil
+}
+
+func (g *fakeGateway) date(context.Context) (string, error) {
+	g.probes++
+	g.host = g.host.Add(g.latency / 2)
+	stamped := g.host.Add(g.offset - g.lag).UTC().Truncate(time.Second)
+	g.host = g.host.Add(g.latency / 2)
+	return stamped.Format(http.TimeFormat), nil
+}
+
+func (g *fakeGateway) steps() *Steps {
+	return &Steps{now: g.now, sleep: g.sleep, gatewayDate: g.date}
+}
+
+func mustTime(t *testing.T, value string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
+}
+
+func TestClockFromChange(t *testing.T) {
+	prevSent := mustTime(t, "2026-11-26T10:00:00.990Z")
+	received := mustTime(t, "2026-11-26T10:00:01.010Z")
+	date := mustTime(t, "2026-11-26T10:00:04Z")
+	clock := clockFromChange(prevSent, received, date)
+	// The offset lies between date-received (2.99 s) and date+500ms-prevSent (3.51 s).
+	if !clock.measured || clock.offset != 3250*time.Millisecond || clock.uncertainty != 260*time.Millisecond {
+		t.Fatalf("clock = %+v, want offset 3.25s ±260ms", clock)
+	}
+}
+
+func TestMeasureGatewayClockBracketsTheGatewayClock(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+		lag    time.Duration
+	}{
+		{name: "gateway ahead, Date refreshed at once", offset: 3*time.Second + 300*time.Millisecond},
+		{name: "gateway behind, Date refreshed late", offset: -1*time.Second - 700*time.Millisecond, lag: 499 * time.Millisecond},
+		{name: "same clock, Date refreshed midway", lag: 250 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &fakeGateway{host: mustTime(t, "2026-11-26T10:00:00.400Z"), offset: tc.offset, lag: tc.lag, latency: 4 * time.Millisecond}
+			clock, reason, err := g.steps().measureGatewayClock(context.Background())
+			if err != nil || !clock.measured {
+				t.Fatalf("clock = %+v, reason %q, err %v; want a measured clock", clock, reason, err)
+			}
+			if clock.offset-clock.uncertainty > tc.offset || clock.offset+clock.uncertainty < tc.offset {
+				t.Fatalf("offset %s ±%s does not contain the gateway's %s", clock.offset, clock.uncertainty, tc.offset)
+			}
+			if clock.uncertainty > 270*time.Millisecond {
+				t.Fatalf("uncertainty %s, want at most 270ms with a 10ms poll", clock.uncertainty)
+			}
+		})
+	}
+}
+
+func TestMeasureGatewayClockFallsBackToTheHostClock(t *testing.T) {
+	frozen := func(context.Context) (string, error) { return "Thu, 26 Nov 2026 10:00:00 GMT", nil }
+	for _, tc := range []struct {
+		name       string
+		probe      func(context.Context) (string, error)
+		wantReason string
+	}{
+		{name: "no Date header", probe: func(context.Context) (string, error) { return "", nil }, wantReason: "no Date header"},
+		{name: "transport error", probe: func(context.Context) (string, error) { return "", fmt.Errorf("connection refused") }, wantReason: "connection refused"},
+		{name: "not an HTTP date", probe: func(context.Context) (string, error) { return "yesterday", nil }, wantReason: "not an HTTP date"},
+		{name: "Date never changes", probe: frozen, wantReason: "stayed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &fakeGateway{host: mustTime(t, "2026-11-26T10:00:00Z")}
+			s := &Steps{now: g.now, sleep: g.sleep, gatewayDate: tc.probe}
+			clock, reason, err := s.measureGatewayClock(context.Background())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if clock != (gatewayClock{}) || !strings.Contains(reason, tc.wantReason) {
+				t.Fatalf("clock %+v, reason %q; want the host clock and a reason containing %q", clock, reason, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestMeasureGatewayClockStopsWhenTheContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	g := &fakeGateway{host: mustTime(t, "2026-11-26T10:00:00Z")}
+	if _, _, err := g.steps().measureGatewayClock(ctx); err == nil {
+		t.Fatal("expected the cancelled context to end the measurement")
+	}
+}
+
+func TestWindowWait(t *testing.T) {
+	clock := gatewayClock{offset: 3 * time.Second, uncertainty: 250 * time.Millisecond, measured: true}
+	for _, tc := range []struct {
+		name     string
+		host     string
+		window   time.Duration
+		minLeft  time.Duration
+		fresh    bool
+		wantOK   bool
+		wantWait time.Duration
+	}{
+		// Gateway time is 10:59:23 ±250ms, so between 36.75 s and 37.25 s of the hour are left.
+		{name: "room on the gateway clock", host: "2026-11-26T10:59:20Z", window: time.Hour, minLeft: 30 * time.Second, wantOK: true},
+		{name: "room on the host clock only", host: "2026-11-26T10:59:20Z", window: time.Hour, minLeft: 37 * time.Second,
+			wantWait: 37*time.Second + 250*time.Millisecond + boundaryMargin},
+		// Readings 10:59:59.85 to 11:00:00.35 straddle the hour: the gateway may be at its very end.
+		{name: "readings straddle a boundary", host: "2026-11-26T10:59:57.1Z", window: time.Hour, minLeft: 30 * time.Second,
+			wantWait: 150*time.Millisecond + boundaryMargin},
+		{name: "a new window although there is room", host: "2026-11-26T10:59:20Z", window: time.Hour, minLeft: 30 * time.Second, fresh: true,
+			wantWait: 37*time.Second + 250*time.Millisecond + boundaryMargin},
+		// The latest reading is already in the next window, which may have begun before the step:
+		// "a new" waits for the one after it.
+		{name: "a new window when the readings straddle", host: "2026-11-26T10:59:57.1Z", window: time.Hour, minLeft: 30 * time.Second, fresh: true,
+			wantWait: time.Hour + 150*time.Millisecond + boundaryMargin},
+		// Gateway time 11:00:03.25 to 11:00:03.75: the window ends at 11:00:04 on every reading.
+		{name: "a new short window", host: "2026-11-26T11:00:00.5Z", window: 2 * time.Second, minLeft: time.Second, fresh: true,
+			wantWait: 750*time.Millisecond + boundaryMargin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wait, ok := windowWait(mustTime(t, tc.host), clock, tc.window, tc.minLeft, tc.fresh)
+			if ok != tc.wantOK || wait != tc.wantWait {
+				t.Fatalf("windowWait = %s, %v; want %s, %v", wait, ok, tc.wantWait, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestWaitForWindowRoomOnTheGatewayClock(t *testing.T) {
+	// The gateway runs 2.3 s ahead of the host; on the host clock alone the 2 s window would look
+	// fresh when it is nearly over.
+	g := &fakeGateway{host: mustTime(t, "2026-11-26T11:00:00.050Z"), offset: 2300 * time.Millisecond, lag: 120 * time.Millisecond, latency: 4 * time.Millisecond}
+	s := g.steps()
+	gatewayStart := g.host.Add(g.offset).Truncate(2 * time.Second)
+	if err := s.waitForWindowRoom(context.Background(), formNew, "2s", 1); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	gatewayNow := g.host.Add(g.offset)
+	if gatewayNow.Truncate(2*time.Second).Equal(gatewayStart) || timeLeftInWindow(gatewayNow, 2*time.Second) < time.Second {
+		t.Fatalf("returned at gateway time %s: want a later window than the one at %s, with at least 1s left", gatewayNow, gatewayStart)
+	}
+
+	// The clock is measured once per scenario.
+	probes := g.probes
+	if err := s.waitForWindowRoom(context.Background(), formCurrent, "1h", 1); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if g.probes != probes {
+		t.Fatalf("the second call probed the gateway %d more times, want 0", g.probes-probes)
+	}
+}
+
+func TestWaitForWindowRoomRefusesARoomTheClockCannotPromise(t *testing.T) {
+	g := &fakeGateway{host: mustTime(t, "2026-11-26T11:00:00.050Z"), lag: 400 * time.Millisecond, latency: 4 * time.Millisecond}
+	err := g.steps().waitForWindowRoom(context.Background(), formNew, "1500ms", 1)
+	if err == nil || !strings.Contains(err.Error(), "known only to within") {
+		t.Fatalf("error = %v, want one about the clock's uncertainty", err)
+	}
+}
+
+func TestWaitForWindowRoomRejectsAnUnknownForm(t *testing.T) {
+	if err := (&Steps{}).waitForWindowRoom(context.Background(), "the next", "1h", 1); err == nil {
+		t.Fatal("expected an unknown form to be rejected")
+	}
+}
+
+func TestRequestGatewayDateAsksTheRouterWithoutPublishing(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Date", "Thu, 26 Nov 2026 10:00:00 GMT")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	s := newSteps(fakeBase{replicas: map[string]string{"first": server.URL}}, nil)
+	ctx := newScenarioContext()
+	got, err := s.requestGatewayDate(ctx)
+	if err != nil || got != "Thu, 26 Nov 2026 10:00:00 GMT" {
+		t.Fatalf("requestGatewayDate = %q, %v", got, err)
+	}
+	if len(paths) != 1 || paths[0] != "/__rate-limit-window-clock" {
+		t.Fatalf("paths = %v, want one request to the unrouted clock path", paths)
+	}
+	if published, err := httpx.Published(ctx); err == nil {
+		t.Fatalf("the clock probe published its response: %s", published.Describe())
+	}
+}
+
+// With gateway replicas the block refuses an address without an ordinal; the probe asks the first
+// gateway and never the second.
+func TestRequestGatewayDateAsksTheFirstReplica(t *testing.T) {
+	var first, second int
+	firstServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first++
+		w.Header().Set("Date", "Thu, 26 Nov 2026 10:00:00 GMT")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer firstServer.Close()
+	secondServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		second++
+		w.Header().Set("Date", "Thu, 26 Nov 2026 11:00:00 GMT")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer secondServer.Close()
+
+	base := fakeBase{
+		unaddressed: fmt.Errorf("component %q has 2 replicas in this block, so it must be addressed by ordinal", "platform-gateway"),
+		replicas:    map[string]string{"first": firstServer.URL, "second": secondServer.URL},
+	}
+	s := newSteps(base, nil)
+	got, err := s.requestGatewayDate(newScenarioContext())
+	if err != nil || got != "Thu, 26 Nov 2026 10:00:00 GMT" {
+		t.Fatalf("requestGatewayDate = %q, %v; want the first replica's Date", got, err)
+	}
+	if first != 1 || second != 0 {
+		t.Fatalf("requests: first %d, second %d; want only the first replica asked once", first, second)
+	}
 }

@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,11 +13,10 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # The integration suite of the mcp-acl-list policy. Feature paths are relative to this directory.
-# Give a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release
-# newer than the oldest one tested.
+# Give a runner a tags entry, such as "gateway-version>1.2.0", only when its scenarios apply to some
+# of the gateway releases tested, not to all of them.
 
 suite: mcp-acl-list
 
@@ -42,10 +40,16 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
+      # Handshake-style requests and a version-neutral upstream path, so no version tag.
       - name: mcp-acl-list-policy
-        tags: "gateway-version>1.2.0"
         features:
           - features/mcp_acl_list.feature
+      # Gateways 1.1.0 and 1.2.0 refuse an MCP proxy with specVersion 2026-07-28 and have no MCP
+      # resolver, so the 2026-07-28 scenario needs a newer gateway.
+      - name: mcp-acl-list-latest-gateway
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_acl_list_latest_gateway.feature
       - name: mcp-acl-list
         features:
           - features/mcp_acl_list_error_compatibility.feature
@@ -58,3 +62,8 @@ blocks:
       - name: mcp-acl-list-validation
         features:
           - features/mcp_acl_list_validation.feature
+      # A real MCP SDK client chooses its own handshake; the proxy declares 2025-11-25 and the
+      # upstream path is version-neutral, so no version tag.
+      - name: mcp-acl-list-sdk-client
+        features:
+          - features/mcp_acl_list_sdk_client.feature

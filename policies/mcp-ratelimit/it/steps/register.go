@@ -22,10 +22,39 @@
 package steps
 
 import (
+	"context"
+	"time"
+
 	"github.com/cucumber/godog"
 
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
+	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
+
+	sharedsteps "github.com/wso2/gateway-controllers/tests/it/common/steps"
 )
 
-// Register binds the policy's own steps to the scenario.
-func Register(_ *godog.ScenarioContext, _ *frameworkruntime.Topology) {}
+// requestTimeout bounds one request a step here sends.
+const requestTimeout = 30 * time.Second
+
+// requestBase is the part of the shared steps' base these steps use; tests replace it.
+type requestBase interface {
+	GatewayURL(path string) (string, error)
+	ScenarioHeaders(ctx context.Context) map[string]string
+	RequestHost(ctx context.Context) string
+}
+
+// Steps carries what the policy's own steps share.
+type Steps struct {
+	base   requestBase
+	client *httpx.Client
+}
+
+func newSteps(base requestBase) *Steps {
+	return &Steps{base: base, client: httpx.NewClient(httpx.Options{Timeout: requestTimeout})}
+}
+
+// Register binds the policy's own steps to the scenario. They build on the shared request steps, so
+// suite_test.go hands this to the suite as RegisterWithBase.
+func Register(sc *godog.ScenarioContext, base *sharedsteps.Base, _ *frameworkruntime.Topology) {
+	newSteps(base).registerConcurrent(sc)
+}

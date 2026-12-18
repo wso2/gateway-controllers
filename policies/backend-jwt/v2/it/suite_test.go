@@ -27,9 +27,14 @@ import (
 	"github.com/wso2/gateway-controllers/policies/backend-jwt/v2/it/steps"
 )
 
-// jwt-auth authenticates the caller whose identity backend-jwt forwards. backend-jwt (v1) is built
+// jwt-auth, api-key-auth and basic-auth authenticate the caller whose identity backend-jwt
+// forwards. request-rewrite changes the path before backend-jwt runs. backend-jwt (v1) is built
 // in too, because the negative scenario attaches v1 beside v2 to show that v1 still forwards strings.
-var config = suite.Config{Register: steps.Register, Companions: []string{"jwt-auth", "backend-jwt"}}
+var config = suite.Config{
+	Register:         steps.Register,
+	RegisterWithBase: steps.RegisterWithBase,
+	Companions:       []string{"jwt-auth", "api-key-auth", "basic-auth", "request-rewrite", "backend-jwt"},
+}
 
 func TestMain(m *testing.M) {
 	suite.Main(m, config)
