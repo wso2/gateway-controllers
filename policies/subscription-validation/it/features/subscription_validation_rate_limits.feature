@@ -570,3 +570,71 @@ Feature: Subscription validation policy rate limits
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/probe" until status 404
     When I send a "DELETE" request to the "gateway-controller" service at "/subscription-plans/${CTX:planId}"
     Then the response should be successful
+
+  # A change of the plan's unit starts a new window. The plan of 1 request per Hour is used up;
+  # once it is updated to 2 per Month, the count made under the Hour unit does not carry over, so
+  # two requests are accepted in the new Month window and the third is rejected.
+  Scenario: Start a new quota window when the plan's unit changes
+    Given I generate a unique value from "sv-plan-unit" and store it as "apiName"
+    And I generate a unique API version from "sv-plan-unit" and store it as "apiVersion"
+    And I generate a unique API context from "/sv-plan-unit" and store it as "apiContext"
+    And I generate a unique value from "sv-plan-unit-token" and store it as "subscriptionToken"
+    And I generate a unique value from "sv-plan" and store it as "planIdName"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000      |
+      | spec.operations        | [{"method":"GET","path":"/probe"},{"method":"GET","path":"/protected","policies":[{"name":"subscription-validation","version":"v1","params":{"subscriptionKeyHeader":"Subscription-Key"}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to the "gateway-controller" service at "/subscription-plans" with body:
+      """
+      {"planName":"${CTX:planIdName}","throttleLimitCount":1,"throttleLimitUnit":"Hour","stopOnQuotaReach":true,"status":"ACTIVE"}
+      """
+    Then the response status should be 201
+    And I store the JSON response field "id" as "planId"
+    And I register the "subscription-plan" "${CTX:planId}" for cleanup
+
+    When I send a "POST" request to the "gateway-controller" service at "/subscriptions" with body:
+      """
+      {"apiId":"${CTX:apiName}","subscriptionToken":"${CTX:subscriptionToken}","subscriptionPlanId":"${CTX:planId}","status":"ACTIVE"}
+      """
+    Then the response status should be 201
+
+    When I clear all headers
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/probe" until status 200
+    And I set header "Subscription-Key" to "${CTX:subscriptionToken}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 200
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 429
+    And the JSON response field "message" should be "Subscription quota exceeded: 1 requests per Hour"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I send a "PUT" request to the "gateway-controller" service at "/subscription-plans/${CTX:planId}" with body:
+      """
+      {"planName":"${CTX:planIdName}","throttleLimitCount":2,"throttleLimitUnit":"Month","stopOnQuotaReach":true,"status":"ACTIVE"}
+      """
+    Then the response status should be 200
+
+    # The request polled until it is accepted is the first of the new Month window.
+    When I clear all headers
+    And I set header "Subscription-Key" to "${CTX:subscriptionToken}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 200
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 200
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 429
+    And the JSON response field "message" should be "Subscription quota exceeded: 2 requests per Month"
+    And the response header "RateLimit-Policy" should be "2;w=2592000"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/probe" until status 404
+    When I send a "DELETE" request to the "gateway-controller" service at "/subscription-plans/${CTX:planId}"
+    Then the response should be successful
