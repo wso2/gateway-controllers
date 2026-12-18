@@ -288,13 +288,14 @@ func (p *BYOGuardrailPolicy) check(ctx context.Context, shared *policy.SharedCon
 		}
 		setMetadata(shared, metaKeyPrefix+phase, record)
 		slog.Warn("BYOGuardrail: guardrail check failed",
-			"phase", phase, "errorType", gerr.kind, "statusCode", gerr.statusCode, "error", gerr.err,
+			"phase", phase, "errorType", gerr.kind, "statusCode", gerr.statusCode, "error", gerr.logText(),
 			"timeout", p.timeout, "mode", p.mode, "onError", p.onError, "outcome", outcome,
 			"requestId", requestID(shared))
 		if !blocks {
 			return passthrough(nil, nil)
 		}
-		return p.buildBlockResponse(isResponse, actionReasonError, errorReasons[gerr.kind], params.ShowAssessment)
+		return p.buildBlockResponse(isResponse, actionReasonError, errorReasons[gerr.kind], params.ShowAssessment,
+			errorFault(gerr, isResponse))
 	}
 
 	// An empty body has nothing to check.
@@ -324,18 +325,22 @@ func (p *BYOGuardrailPolicy) check(ctx context.Context, shared *policy.SharedCon
 		return passthrough(nil, nil)
 
 	case actionModify:
+		if !enforced {
+			// Monitor mode never changes or blocks anything, so a modification it
+			// would have made is recorded and not applied. This comes first: a
+			// streamed response has no writer, but that only matters when a
+			// change must be applied.
+			setMetadata(shared, metaKeyPrefix+phase, map[string]interface{}{"decision": actionModify, "outcome": "passed"})
+			slog.Info("BYOGuardrail: guardrail would modify (monitor mode, not modifying)",
+				"phase", phase, "requestId", requestID(shared))
+			return passthrough(nil, nil)
+		}
 		if ext.apply == nil {
 			// The checked text was reassembled from a streamed response, which has
 			// no single location to write a replacement to. Passing the original
 			// would deliver what the guardrail asked to remove, so it is blocked.
 			return p.intervene(shared, phase, actionModify, isResponse, params,
 				"Guardrail modification cannot be applied to a streamed response")
-		}
-		if !enforced {
-			setMetadata(shared, metaKeyPrefix+phase, map[string]interface{}{"decision": actionModify, "outcome": "passed"})
-			slog.Info("BYOGuardrail: guardrail would modify (monitor mode, not modifying)",
-				"phase", phase, "requestId", requestID(shared))
-			return passthrough(nil, nil)
 		}
 		body, err := ext.apply(d.texts)
 		if err != nil {
@@ -369,13 +374,15 @@ func (p *BYOGuardrailPolicy) intervene(shared *policy.SharedContext, phase, deci
 	}
 	setMetadata(shared, metaKeyPrefix+phase, map[string]interface{}{"decision": decision, "outcome": "blocked"})
 	slog.Debug("BYOGuardrail: Guardrail blocked", "phase", phase, "decision", decision)
-	return p.buildBlockResponse(isResponse, actionReasonViolation, assessment, params.ShowAssessment)
+	return p.buildBlockResponse(isResponse, actionReasonViolation, assessment, params.ShowAssessment,
+		violationFault(decision, isResponse, assessment, params.ShowAssessment))
 }
 
 // buildBlockResponse builds the 422 returned for a block or a fail-closed
 // error, in the same shape as the other guardrail policies. assessment is
-// shown only when showAssessment is on.
-func (p *BYOGuardrailPolicy) buildBlockResponse(isResponse bool, actionReason, assessment string, showAssessment bool) interface{} {
+// shown only when showAssessment is on. fault describes the rejection for the
+// gateway; it does not change the status, headers or body the client receives.
+func (p *BYOGuardrailPolicy) buildBlockResponse(isResponse bool, actionReason, assessment string, showAssessment bool, fault *policy.FaultDetails) interface{} {
 	message := map[string]interface{}{
 		"action":               "GUARDRAIL_INTERVENED",
 		"interveningGuardrail": guardrailName,
@@ -407,6 +414,8 @@ func (p *BYOGuardrailPolicy) buildBlockResponse(isResponse bool, actionReason, a
 			Body:              bodyBytes,
 			AnalyticsMetadata: analyticsMetadata,
 			HeadersToSet:      headers,
+			IsFault:           true,
+			Fault:             fault,
 		}
 	}
 	return policy.ImmediateResponse{
@@ -414,7 +423,63 @@ func (p *BYOGuardrailPolicy) buildBlockResponse(isResponse bool, actionReason, a
 		Body:              bodyBytes,
 		AnalyticsMetadata: analyticsMetadata,
 		Headers:           headers,
+		IsFault:           true,
+		Fault:             fault,
 	}
+}
+
+// violationFault describes a rejection made because the guardrail service said
+// to block, or asked for a change that cannot be applied. Assessments can hold
+// the content the guardrail existed to stop, so they are included only where
+// the operator opted in through showAssessment, the same gate the response
+// body uses.
+func violationFault(decision string, isResponse bool, assessment string, showAssessment bool) *policy.FaultDetails {
+	guardrail := &policy.GuardrailDetails{
+		InterveningGuardrail: guardrailName,
+		Action:               policy.GuardrailActionIntervened,
+		ActionReason:         actionReasonViolation,
+	}
+	if showAssessment && assessment != "" {
+		guardrail.Assessments = map[string]any{"assessments": assessment}
+	}
+	return &policy.FaultDetails{
+		Code:        policy.GuardrailCodeIntervened,
+		Type:        policy.FaultTypeGuardrail,
+		Direction:   faultDirection(isResponse),
+		Message:     actionReasonViolation,
+		Description: "the guardrail service decided to " + decision,
+		Guardrail:   guardrail,
+	}
+}
+
+// errorFault describes a fail-closed rejection: no verdict was obtained, so
+// there is no guardrail finding to report. A request body the text cannot be
+// read from is the caller's fault; everything else means the policy could not
+// do its job. Description holds only the fixed, content-free reason.
+func errorFault(gerr *guardrailError, isResponse bool) *policy.FaultDetails {
+	if gerr.kind == errKindExtraction && !isResponse {
+		return &policy.FaultDetails{
+			Code:        policy.FaultCodeInvalidRequestBody,
+			Type:        policy.FaultTypeValidation,
+			Direction:   policy.DirectionRequest,
+			Message:     "The request body could not be read for the guardrail check",
+			Description: errorReasons[gerr.kind],
+		}
+	}
+	return &policy.FaultDetails{
+		Code:        policy.FaultCodeMediationFailed,
+		Type:        policy.FaultTypeMediation,
+		Direction:   faultDirection(isResponse),
+		Message:     actionReasonError,
+		Description: errorReasons[gerr.kind],
+	}
+}
+
+func faultDirection(isResponse bool) string {
+	if isResponse {
+		return policy.DirectionResponse
+	}
+	return policy.DirectionRequest
 }
 
 // --- Guardrail service contract ---
@@ -451,6 +516,20 @@ type guardrailError struct {
 	kind       string
 	statusCode int
 	err        error
+}
+
+// logText is what may be logged about the error. An invalid-response error is
+// derived from what the service sent, which can echo the checked text, so only
+// its fixed description is logged; every other error is built by this policy
+// from content-free parts.
+func (e *guardrailError) logText() string {
+	if e.kind == errKindInvalidResponse {
+		return errorReasons[errKindInvalidResponse]
+	}
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Error()
 }
 
 // evaluate calls the guardrail service and validates its decision against the
@@ -550,7 +629,7 @@ func parseDecision(body []byte, wantTexts int) (*decision, error) {
 			}
 		}
 	default:
-		return nil, fmt.Errorf("guardrail response has unknown action %q", d.action)
+		return nil, errors.New("guardrail response has an unknown action")
 	}
 	return d, nil
 }
@@ -700,10 +779,31 @@ func hasText(texts []string) bool {
 	return false
 }
 
-// isSSE reports whether payload looks like a server-sent event stream.
+// isSSE reports whether payload looks like a server-sent event stream: its
+// first line that is neither blank nor a comment is a field the format defines.
+// A stream may open with comments (keep-alives) or with id and retry fields
+// before its first event, so the first line alone cannot decide.
 func isSSE(payload []byte) bool {
-	trimmed := bytes.TrimLeft(payload, " \t\r\n")
-	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))
+	rest := payload
+	for len(rest) > 0 {
+		line := rest
+		if end := bytes.IndexByte(rest, '\n'); end >= 0 {
+			line, rest = rest[:end], rest[end+1:]
+		} else {
+			rest = nil
+		}
+		line = bytes.TrimLeft(bytes.TrimRight(line, "\r"), " \t")
+		if len(line) == 0 || line[0] == ':' {
+			continue
+		}
+		for _, field := range [][]byte{[]byte("data:"), []byte("event:"), []byte("id:"), []byte("retry:")} {
+			if bytes.HasPrefix(line, field) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
 
 // extractSSEText concatenates the streamingJsonPath fragment of every SSE data

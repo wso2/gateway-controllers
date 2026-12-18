@@ -895,6 +895,8 @@ func TestLogsDoNotExposeSecretsOrContent(t *testing.T) {
 		reply(`{"action":"block","reason":"` + serviceSecret + `"}`),
 		reply(`{"action":"modify","texts":["` + serviceSecret + `"]}`),
 		reply(`{"action":"bogus","echo":"` + scanned + `"}`),
+		// The action value is the service's own text: a validation error must not repeat it.
+		reply(`{"action":"` + serviceSecret + `"}`),
 		func(w http.ResponseWriter, _ evaluateRequest) {
 			w.WriteHeader(500)
 			_, _ = io.WriteString(w, serviceSecret+" "+scanned)
@@ -1037,4 +1039,224 @@ func TestMalformedStreamedResponse(t *testing.T) {
 			t.Fatalf("a partially parsed stream must not be sent for checking")
 		}
 	})
+}
+
+// --- Fault declarations ---
+
+func requestFault(t *testing.T, resp policy.ImmediateResponse) *policy.FaultDetails {
+	t.Helper()
+	if !resp.IsFault || resp.Fault == nil {
+		t.Fatalf("a rejection must declare a fault: %+v", resp)
+	}
+	return resp.Fault
+}
+
+func responseFault(t *testing.T, action policy.ResponseAction) (policy.DownstreamResponseModifications, *policy.FaultDetails) {
+	t.Helper()
+	mods, ok := action.(policy.DownstreamResponseModifications)
+	if !ok {
+		t.Fatalf("expected DownstreamResponseModifications, got %T", action)
+	}
+	if mods.StatusCode == nil || *mods.StatusCode != GuardrailErrorCode {
+		t.Fatalf("expected a rejection, got %+v", mods)
+	}
+	if !mods.IsFault || mods.Fault == nil {
+		t.Fatalf("a rejection must declare a fault: %+v", mods)
+	}
+	return mods, mods.Fault
+}
+
+func TestBlockDeclaresGuardrailFault(t *testing.T) {
+	gs := newGuardrailServer(t, reply(`{"action":"block","reason":"Restricted content"}`))
+
+	t.Run("request", func(t *testing.T) {
+		resp := mustImmediate(t, runRequest(newPolicy(t, baseParams(gs.URL)), shared(), chatRequest("bad")))
+		fault := requestFault(t, resp)
+		if fault.Code != policy.GuardrailCodeIntervened || fault.Type != policy.FaultTypeGuardrail ||
+			fault.Direction != policy.DirectionRequest {
+			t.Fatalf("unexpected fault: %+v", fault)
+		}
+		if fault.Guardrail == nil || fault.Guardrail.InterveningGuardrail != guardrailName ||
+			fault.Guardrail.Action != policy.GuardrailActionIntervened ||
+			fault.Guardrail.ActionReason != actionReasonViolation {
+			t.Fatalf("unexpected guardrail details: %+v", fault.Guardrail)
+		}
+		if fault.Guardrail.Assessments != nil {
+			t.Fatalf("assessments are opt-in, got %v", fault.Guardrail.Assessments)
+		}
+		// The client sees what it saw before the fault was declared.
+		if msg := decodeMessage(t, resp.Body); msg["actionReason"] != actionReasonViolation {
+			t.Fatalf("response body changed: %v", msg)
+		}
+		if resp.Headers["Content-Type"] != "application/json" {
+			t.Fatalf("response headers changed: %v", resp.Headers)
+		}
+	})
+
+	t.Run("assessments only when showAssessment is on", func(t *testing.T) {
+		params := baseParams(gs.URL)
+		params["request"] = map[string]interface{}{"showAssessment": true}
+		fault := requestFault(t, mustImmediate(t, runRequest(newPolicy(t, params), shared(), chatRequest("bad"))))
+		if fault.Guardrail == nil || fault.Guardrail.Assessments == nil {
+			t.Fatalf("expected assessments with showAssessment, got %+v", fault.Guardrail)
+		}
+	})
+
+	t.Run("response", func(t *testing.T) {
+		mods, fault := responseFault(t, runResponse(newPolicy(t, responseParams(gs.URL)), shared(), 200,
+			[]byte(`{"choices":[{"message":{"role":"assistant","content":"leak"}}]}`)))
+		if fault.Code != policy.GuardrailCodeIntervened || fault.Type != policy.FaultTypeGuardrail ||
+			fault.Direction != policy.DirectionResponse {
+			t.Fatalf("unexpected fault: %+v", fault)
+		}
+		if msg := decodeMessage(t, mods.Body); msg["direction"] != "RESPONSE" {
+			t.Fatalf("response body changed: %v", msg)
+		}
+	})
+
+	t.Run("a modification that cannot be applied to a stream", func(t *testing.T) {
+		modify := newGuardrailServer(t, reply(`{"action":"modify","texts":["Hi"]}`))
+		_, fault := responseFault(t, runResponse(newPolicy(t, responseParams(modify.URL)), shared(), 200, []byte(sseStream)))
+		if fault.Code != policy.GuardrailCodeIntervened || fault.Type != policy.FaultTypeGuardrail {
+			t.Fatalf("unexpected fault: %+v", fault)
+		}
+	})
+}
+
+func TestFailClosedErrorsDeclareFaults(t *testing.T) {
+	t.Run("the service fails on a request", func(t *testing.T) {
+		gs := newGuardrailServer(t, func(w http.ResponseWriter, _ evaluateRequest) { w.WriteHeader(500) })
+		fault := requestFault(t, mustImmediate(t, runRequest(newPolicy(t, baseParams(gs.URL)), shared(), chatRequest("hi"))))
+		if fault.Code != policy.FaultCodeMediationFailed || fault.Type != policy.FaultTypeMediation ||
+			fault.Direction != policy.DirectionRequest {
+			t.Fatalf("unexpected fault: %+v", fault)
+		}
+		if fault.Description == "" || strings.Contains(fault.Message, "500") {
+			t.Fatalf("unexpected message or description: %+v", fault)
+		}
+	})
+
+	t.Run("the service fails on a response", func(t *testing.T) {
+		gs := newGuardrailServer(t, func(w http.ResponseWriter, _ evaluateRequest) { w.WriteHeader(500) })
+		_, fault := responseFault(t, runResponse(newPolicy(t, responseParams(gs.URL)), shared(), 200,
+			[]byte(`{"choices":[{"message":{"role":"assistant","content":"hi"}}]}`)))
+		if fault.Code != policy.FaultCodeMediationFailed || fault.Direction != policy.DirectionResponse {
+			t.Fatalf("unexpected fault: %+v", fault)
+		}
+	})
+
+	t.Run("a request body the text cannot be read from", func(t *testing.T) {
+		gs := newGuardrailServer(t, reply(`{"action":"allow"}`))
+		fault := requestFault(t, mustImmediate(t, runRequest(newPolicy(t, baseParams(gs.URL)), shared(), []byte(`{"prompt":"none"}`))))
+		if fault.Code != policy.FaultCodeInvalidRequestBody || fault.Type != policy.FaultTypeValidation ||
+			fault.Direction != policy.DirectionRequest {
+			t.Fatalf("unexpected fault: %+v", fault)
+		}
+	})
+
+	t.Run("a response body the text cannot be read from", func(t *testing.T) {
+		gs := newGuardrailServer(t, reply(`{"action":"allow"}`))
+		_, fault := responseFault(t, runResponse(newPolicy(t, responseParams(gs.URL)), shared(), 200, []byte(`{"no":"choices"}`)))
+		if fault.Code != policy.FaultCodeMediationFailed || fault.Type != policy.FaultTypeMediation ||
+			fault.Direction != policy.DirectionResponse {
+			t.Fatalf("unexpected fault: %+v", fault)
+		}
+	})
+}
+
+func TestPassesDeclareNoFault(t *testing.T) {
+	allow := newGuardrailServer(t, reply(`{"action":"allow"}`))
+	if mods := mustPass(t, runRequest(newPolicy(t, baseParams(allow.URL)), shared(), chatRequest("hi"))); mods.AnalyticsMetadata["isGuardrailHit"] == true {
+		t.Fatalf("an allow is not a hit: %+v", mods)
+	}
+
+	block := newGuardrailServer(t, reply(`{"action":"block","reason":"x"}`))
+	monitor := baseParams(block.URL)
+	monitor["mode"] = "monitor"
+	mods := mustPass(t, runRequest(newPolicy(t, monitor), shared(), chatRequest("hi")))
+	if mods.Body != nil {
+		t.Fatalf("monitor mode must not modify the request: %+v", mods)
+	}
+
+	onError := baseParams("http://127.0.0.1:1/evaluate")
+	onError["onError"] = onErrorAllow
+	mustPass(t, runRequest(newPolicy(t, onError), shared(), chatRequest("hi")))
+}
+
+// --- Monitor mode on a streamed response ---
+
+func TestStreamedMonitorModifyIsNotAGuardrailHit(t *testing.T) {
+	gs := newGuardrailServer(t, reply(`{"action":"modify","texts":["Hi"]}`))
+	params := responseParams(gs.URL)
+	params["mode"] = "monitor"
+	sc := shared()
+	mods, ok := runResponse(newPolicy(t, params), sc, 200, []byte(sseStream)).(policy.DownstreamResponseModifications)
+	if !ok {
+		t.Fatalf("expected DownstreamResponseModifications")
+	}
+	if mods.StatusCode != nil || mods.Body != nil || mods.IsFault {
+		t.Fatalf("monitor mode must deliver the stream untouched: %+v", mods)
+	}
+	// A monitored modify is not a hit, the same as for a buffered body.
+	if mods.AnalyticsMetadata["isGuardrailHit"] == true {
+		t.Fatalf("a monitored modify must not be recorded as a guardrail hit: %v", mods.AnalyticsMetadata)
+	}
+	if rec := metaRecord(t, sc, "response"); rec["decision"] != "modify" || rec["outcome"] != "passed" {
+		t.Fatalf("unexpected metadata: %v", rec)
+	}
+
+	// A monitored block still is one.
+	blocking := newGuardrailServer(t, reply(`{"action":"block"}`))
+	params = responseParams(blocking.URL)
+	params["mode"] = "monitor"
+	hit := runResponse(newPolicy(t, params), shared(), 200, []byte(sseStream)).(policy.DownstreamResponseModifications)
+	if hit.AnalyticsMetadata["isGuardrailHit"] != true || hit.StatusCode != nil {
+		t.Fatalf("a monitored block is recorded but not enforced: %+v", hit)
+	}
+}
+
+// --- Event streams that open with a comment or a control field ---
+
+func TestStreamedResponseWithLeadingControlFields(t *testing.T) {
+	openers := map[string]string{
+		"comment":          ": keep-alive comment\n",
+		"comment and CRLF": ":\r\n",
+		"id":               "id: 1\n",
+		"retry":            "retry: 3000\n",
+		"several":          ": ping\nretry: 3000\nid: 7\n",
+		"blank lines":      "\n\n: ping\n",
+	}
+	for name, opener := range openers {
+		t.Run(name, func(t *testing.T) {
+			gs := newGuardrailServer(t, reply(`{"action":"allow"}`))
+			action := runResponse(newPolicy(t, responseParams(gs.URL)), shared(), 200, []byte(opener+sseStream))
+			mods, ok := action.(policy.DownstreamResponseModifications)
+			if !ok || mods.StatusCode != nil {
+				t.Fatalf("a valid stream must be delivered, got %+v", action)
+			}
+			if len(gs.lastReq.Texts) != 1 || gs.lastReq.Texts[0] != "Hello world" {
+				t.Fatalf("stream not reassembled: %q", gs.lastReq.Texts)
+			}
+		})
+	}
+}
+
+func TestIsSSE(t *testing.T) {
+	for payload, want := range map[string]bool{
+		"data: {}\n\n":                 true,
+		"event: message\ndata: {}\n\n": true,
+		": ping\ndata: {}\n\n":         true,
+		"id: 1\ndata: {}\n\n":          true,
+		"retry: 5\ndata: {}\n\n":       true,
+		"  \n: ping\n: pong\ndata: x":  true,
+		`{"choices":[]}`:               false,
+		"plain text reply":             false,
+		"":                             false,
+		": a comment only\n":           false,
+		"idle: not a field\n":          false,
+	} {
+		if got := isSSE([]byte(payload)); got != want {
+			t.Errorf("isSSE(%q) = %v, want %v", payload, got, want)
+		}
+	}
 }
