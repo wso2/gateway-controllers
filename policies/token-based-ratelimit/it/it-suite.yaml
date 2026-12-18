@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,11 +13,10 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
-# The integration suite of the token-based-ratelimit policy. Feature paths are relative to this directory. Give a
-# runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release
-# newer than the oldest one tested.
+# The integration suite of the token-based-ratelimit policy. Feature paths are relative to this
+# directory. Give a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a
+# gateway release newer than the oldest one tested.
 
 suite: token-based-ratelimit
 
@@ -34,8 +32,11 @@ defaults:
     propagation: 60s
 
 blocks:
+  # Every scenario creates its own uniquely named templates, providers and proxies, and the rate
+  # limit counters are keyed by those resources, so the runners never share a counter and can run
+  # side by side on one gateway.
   - name: token-based-ratelimit
-    parallel: 1
+    parallel: 7
     components:
       - name: platform-gateway
         db:
@@ -49,3 +50,47 @@ blocks:
         tags: "gateway-version>=1.2.0"
         features:
           - features/token_based_ratelimit_provider_templates.feature
+      - name: token-based-ratelimit-accounting
+        features:
+          - features/token_based_ratelimit_accounting.feature
+      - name: token-based-ratelimit-streaming
+        features:
+          - features/token_based_ratelimit_streaming.feature
+      - name: token-based-ratelimit-scope
+        features:
+          - features/token_based_ratelimit_scope.feature
+      - name: token-based-ratelimit-policy-chains
+        features:
+          - features/token_based_ratelimit_policy_chains.feature
+      - name: token-based-ratelimit-enforcement
+        features:
+          - features/token_based_ratelimit_enforcement.feature
+
+  # Restarts the gateway runtime, which would disturb any runner beside it, so it has its own block.
+  - name: token-based-ratelimit-restart
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      - name: token-based-ratelimit-restart
+        features:
+          - features/token_based_ratelimit_restart.feature
+
+  # The overlay points the Redis TLS settings at a CA file that does not exist, so the policy fails
+  # whenever it is created. It runs in a block of its own; no Redis runs, as the policy fails before
+  # it would connect.
+  - name: token-based-ratelimit-redis-tls
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/redis-tls-misconfigured.toml
+      - name: testbench
+    runners:
+      - name: token-based-ratelimit-redis-tls
+        features:
+          - features/token_based_ratelimit_redis_tls.feature
