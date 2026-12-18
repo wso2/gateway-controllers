@@ -221,6 +221,10 @@ component_management:
       name: mtls-auth
       paths:
         - policies/mtls-auth/**
+    - component_id: nvidia-switchyard-router
+      name: nvidia-switchyard-router
+      paths:
+        - policies/nvidia-switchyard-router/**
     - component_id: oauth2-generator
       name: oauth2-generator
       paths:
