@@ -705,14 +705,13 @@ func TestAPIKeyPolicy_OnRequestHeaders_RecordsKeyIdentity(t *testing.T) {
 		t.Fatal("expected an authenticated AuthContext")
 	}
 	props := ctx.SharedContext.AuthContext.Properties
-	want := map[string]string{
-		authPropertyAPIKeyID:    "id-" + sanitizeTestName(t.Name()),
-		authPropertyAPIKeyName:  "name-" + sanitizeTestName(t.Name()),
-		authPropertyAPIKeyOwner: "test-owner",
+	if got, want := props[authPropertyAPIKeyID], "id-"+sanitizeTestName(t.Name()); got != want {
+		t.Errorf("expected auth property %q=%q, got %q", authPropertyAPIKeyID, want, got)
 	}
-	for k, v := range want {
-		if got := props[k]; got != v {
-			t.Errorf("expected auth property %q=%q, got %q", k, v, got)
+	// Only the key's ID is exposed: not its name or the user who created it.
+	for _, k := range []string{"APIKeyName", "APIKeyOwner"} {
+		if _, ok := props[k]; ok {
+			t.Errorf("expected auth property %q to be absent", k)
 		}
 	}
 	// The key value itself must never be exposed through the auth properties.
@@ -738,9 +737,7 @@ func TestAPIKeyPolicy_OnRequestHeaders_NoKeyIdentityOnFailure(t *testing.T) {
 	if ctx.SharedContext.AuthContext == nil || ctx.SharedContext.AuthContext.Authenticated {
 		t.Fatal("expected an unauthenticated AuthContext")
 	}
-	for _, k := range []string{authPropertyAPIKeyID, authPropertyAPIKeyName, authPropertyAPIKeyOwner} {
-		if _, ok := ctx.SharedContext.AuthContext.Properties[k]; ok {
-			t.Errorf("expected auth property %q to be absent on failure", k)
-		}
+	if _, ok := ctx.SharedContext.AuthContext.Properties[authPropertyAPIKeyID]; ok {
+		t.Errorf("expected auth property %q to be absent on failure", authPropertyAPIKeyID)
 	}
 }

@@ -43,9 +43,7 @@ const (
 	// Auth properties that identify the API key that authenticated the request without
 	// carrying its value, so a later policy (for example advanced-ratelimit with
 	// authproperty key extraction) can tell keys apart.
-	authPropertyAPIKeyID    = "APIKeyID"    // key UUID, unchanged when the key is regenerated
-	authPropertyAPIKeyName  = "APIKeyName"  // key name, unique within an API
-	authPropertyAPIKeyOwner = "APIKeyOwner" // user who created the key
+	authPropertyAPIKeyID = "APIKeyID" // key UUID, unchanged when the key is regenerated
 
 	applicationIDMetadataKey   = "x-wso2-application-id"
 	applicationNameMetadataKey = "x-wso2-application-name"
@@ -281,8 +279,6 @@ func (p *APIKeyPolicy) authenticate(
 			// lists only the Models a scoped key reaches.
 			authPropertyAPIKeyOperations: resolvedKey.Operations,
 			authPropertyAPIKeyID:         resolvedKey.ID,
-			authPropertyAPIKeyName:       resolvedKey.Name,
-			authPropertyAPIKeyOwner:      resolvedKey.CreatedBy,
 		},
 		TokenId: generateTokenID(providedKey),
 	}
