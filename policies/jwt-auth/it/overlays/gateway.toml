@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -16,6 +16,10 @@
 # under the License.
 # --------------------------------------------------------------------
 
+# The gateway of the jwt-auth block. Every scenario names the key managers it trusts with the
+# issuers parameter, except the one that shows a token from an unknown issuer is refused, which
+# relies on no key manager here having an empty issuer.
+
 [[policy_configurations.jwtauth_v1.keymanagers]]
 name = "mock-jwks"
 issuer = "http://testbench:3001/token"
@@ -29,3 +33,18 @@ issuer = "http://expected-issuer.com"
 
 [policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
 uri = "http://testbench:3001/jwks"
+
+# Reads scopes from the "permissions" claim, a comma-separated string, instead of scope and scp.
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "mock-jwks-permissions"
+issuer = "http://testbench:3001/token"
+scopeClaim = "permissions"
+scopeClaimSeparator = ","
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3001/jwks"
+
+# Sends each analytics event to the collector as soon as the gateway hands it over, so the
+# userIdClaim scenario reads its own event while the block's other runners keep sending traffic.
+[analytics.publishers.moesif]
+batch_size = 1

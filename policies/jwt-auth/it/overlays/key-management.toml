@@ -1,0 +1,97 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+# The gateway of the jwt-auth-key-management block. The testbench capture and fault-injection
+# services are partitioned by block: the first path segment of their URIs is the block's partition
+# key, its name, so this overlay serves only that block, which runs on one database so its name
+# has no matrix suffix.
+
+# JWKS and verdicts expire quickly, so a key rotation or a JWKS outage shows within a scenario.
+# The JWKS fetch gives up after two retries half a second apart. A failed authentication
+# answers with a custom message in the default json format.
+[policy_configurations.jwtauth_v1]
+jwkscachettl = "2s"
+tokencachettl = "10s"
+jwksfetchtimeout = "2s"
+jwksfetchretrycount = 2
+jwksfetchretryinterval = "500ms"
+cachemaxsize = 1000
+errormessage = "Access token rejected"
+
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "mock-jwks"
+issuer = "http://testbench:3001/token"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3001/jwks"
+
+# The testbench OIDC provider mints a token with any claims and lifetime. It serves its key over
+# HTTPS with a self-signed certificate, hence skipTlsVerify.
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "oidc"
+issuer = "https://testbench:3015/oauth2/token"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "https://testbench:3015/oauth2/jwks"
+skipTlsVerify = true
+
+# The provider signs an organization's token with the organization's own key, which its main
+# JWKS does not publish, so a token of this issuer names a key id this key manager does not know.
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "oidc-org-keys"
+issuer = "https://testbench:3015/o/jwt-auth-it/oauth2/token"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "https://testbench:3015/oauth2/jwks"
+skipTlsVerify = true
+
+# The keys a scenario creates and publishes at the capture path /jwks.
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "scenario-keys"
+issuer = "http://jwt-auth-it/scenario-keys"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3010/jwt-auth-key-management/jwks"
+
+# The JWKS mock's keys behind the fault-injection proxy, which the outage scenario makes answer 503.
+# The JWKS cache is per endpoint, so a token of outage-b has never had its JWKS fetched when the
+# outage starts.
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "outage-a"
+issuer = "http://jwt-auth-it/outage-a"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3026/jwt-auth-key-management/outage-a/jwks"
+
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "outage-b"
+issuer = "http://jwt-auth-it/outage-b"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3026/jwt-auth-key-management/outage-b/jwks"
+
+# No issuer: tried for a token whose issuer no other key manager names.
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "any-issuer"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3001/jwks"
+
+# The verdict cache scenarios read the policy's debug lines.
+[policy_engine.logging]
+level = "debug"
