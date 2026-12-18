@@ -24,10 +24,13 @@ Feature: mcp-authz with a real MCP SDK client
   # MCP Go SDK (go-sdk v1.7.0, through the framework's mcpx), which runs the protocol itself: it
   # chooses the handshake, carries the session id, unwraps event-stream answers and numbers the
   # requests. It first sends server/discover (MCP 2026-07-28) and falls back to initialize
-  # (2025-11-25) only when the upstream answers "Method not found", so each scenario runs once per
-  # handshake. The proxy declares 2025-11-25, the newest version gateway 1.2.0 accepts, and the
-  # upstream path comes from ${CTX:gatewayMCPUpstreamPath}, so the file runs on gateways 1.1.0, 1.2.0
-  # and latest.
+  # (2025-11-25) after any error from it, not only after "Method not found"; the one exception, an
+  # "unsupported protocol version" error that lists 2026-07-28, makes it try server/discover once
+  # more first, and neither mock sends one. The upstream's answer decides the
+  # handshake, so each scenario runs once per handshake, and waits for the route first,
+  # because the gateway's own error before the route is ready would cause the fallback too. The
+  # proxy declares 2025-11-25, the newest version gateway 1.2.0 accepts, and the upstream path
+  # comes from ${CTX:gatewayMCPUpstreamPath}, so the file runs on gateways 1.1.0, 1.2.0 and latest.
   #
   # Not from the MAZ sheet: no row drives the policy with a real MCP SDK client. This happy path
   # was added with the shared SDK client steps.
@@ -62,7 +65,17 @@ Feature: mcp-authz with a real MCP SDK client
 
     When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and scope "add-scope" and store it as "token"
     And I set header "Authorization" to "Bearer ${CTX:token}"
-    When I connect an MCP SDK client to "${CTX:mcpContext}/mcp" until successful
+    # The deployment call returns before the gateway applies the proxy. Until it does, the gateway
+    # answers by itself: 404 while the router has no route, 500 while the policy engine has no
+    # policy chain for it, and 503 while the upstream cluster warms. The SDK would fall back to
+    # initialize on any of those answers to server/discover, so first wait until a GET reaches the
+    # upstream. A GET opens no session: mcp-legacy answers it with 400 and mcp, which takes only
+    # POST, with 405. The wait also matches the body: mcp-legacy's 400 text is go-sdk's own, so
+    # no other 400 can end that row, and no part of the gateway answers 405.
+    # mcp-auth checks the token on a GET too, so the GET goes after the token is set;
+    # mcp-authz checks only POST requests.
+    And I send a "GET" request to "${CTX:mcpContext}/mcp" until status <readyStatus> and the response body contains "<readyBody>"
+    And I connect an MCP SDK client to "${CTX:mcpContext}/mcp" until successful
     Then the MCP SDK client should have opened the session with "<handshake>"
     And the MCP SDK session should have protocol version "<protocolVersion>"
     And the MCP SDK session should have <session> session id
@@ -81,8 +94,8 @@ Feature: mcp-authz with a real MCP SDK client
     Then the response should be successful
 
     Examples: handshakes
-      | case               | upstream                                                            | handshake       | protocolVersion | session |
+      | case               | upstream                                                            | handshake       | protocolVersion | session | readyStatus | readyBody                                                |
       # The upstream refuses server/discover, so the client falls back to initialize and a session.
-      | with initialize    | http://testbench:3014/${CTX:partition}${CTX:gatewayMCPUpstreamPath} | initialize      | 2025-11-25      | a       |
+      | with initialize    | http://testbench:3014/${CTX:partition}${CTX:gatewayMCPUpstreamPath} | initialize      | 2025-11-25      | a       | 400         | Accept must contain 'text/event-stream' for GET requests |
       # The upstream answers server/discover, so the client skips initialize and has no session.
-      | without initialize | http://testbench:3009${CTX:gatewayMCPUpstreamPath}                  | server/discover | 2026-07-28      | no      |
+      | without initialize | http://testbench:3009${CTX:gatewayMCPUpstreamPath}                  | server/discover | 2026-07-28      | no      | 405         | Method Not Allowed                                       |
