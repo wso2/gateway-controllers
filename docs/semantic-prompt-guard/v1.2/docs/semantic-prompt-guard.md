@@ -90,7 +90,8 @@ The guardrail supports JSONPath expressions to extract specific text from reques
 - `$.messages[-1].content` - Last message's content
 - `$.prompt` - Extract prompt field from completions API
 - `$.input` - Extract input field from embeddings API
-- `$` - Entire request body (default if jsonPath is not specified)
+
+If `jsonPath` is not specified, `$.messages[-1].content` is used. If it is empty, the entire request body is used as the prompt.
 
 **Note:**
 
@@ -514,7 +515,7 @@ operationPolicies:
 
 #### Request Phase
 
-1. **Text Extraction**: Extracts prompt text from the request body using JSONPath (if configured) or uses the entire request body.
+1. **Text Extraction**: Extracts prompt text from the request body at `jsonPath` (`$.messages[-1].content` by default), or uses the entire request body if `jsonPath` is empty.
 2. **Embedding Generation**: Generates a vector embedding from the extracted prompt using the configured embedding provider.
 3. **Validation Strategy**: Applies deny-list checks, allow-list checks, or both, depending on configured phrase lists and thresholds.
 4. **Decision Enforcement**: Blocks with HTTP `422` when validation fails; otherwise, request proceeds upstream.
@@ -552,7 +553,7 @@ operationPolicies:
 
 - Similarity thresholds are independent for allow and deny lists. You can use different thresholds for each list based on your requirements.
 
-- JSONPath extraction is optional. If not specified, the entire request body (as string) is used for embedding generation.
+- JSONPath extraction is optional. If `jsonPath` is not specified, `$.messages[-1].content` is used; if it is empty, the entire request body (as string) is used for embedding generation.
 
 - The `embeddingModel` parameter is required for `OPENAI` and `MISTRAL` providers, but not for `AZURE_OPENAI` (the deployment name is included in the endpoint URL).
 
