@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -37,9 +37,10 @@ it-coverage: ## Run the integration suites with coverage and write coverage/cove
 	$(MAKE) it GATEWAY_VERSION=latest IT_COVERAGE_DIR=coverage/raw
 	scripts/coverage/it-coverage-report.sh coverage/raw coverage
 
-# Unit coverage: `make unit-coverage` runs the unit tests of every Go policy module (or of POLICIES)
-# with coverage and writes coverage/unit.txt and coverage/unit-results.json. It needs Go, not Docker,
-# and fails when a test fails, after printing the coverage.
+# Unit coverage: `make unit-coverage` runs the unit tests of every policy, Go and Python (or of
+# POLICIES), with coverage and writes coverage/unit.txt and coverage/unit-results.json. It needs Go
+# and, for the Python policies, coverage.py; not Docker. It fails when a test fails, after printing
+# the coverage.
 unit-coverage: ## Run the policies' unit tests with coverage and write coverage/unit.txt
 	@python3 scripts/coverage/unit-coverage.py coverage $(if $(POLICIES),--policies $(POLICIES)); status=$$?; \
 	python3 scripts/coverage/summarize-coverage.py --unit coverage/unit.txt; exit $$status

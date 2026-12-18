@@ -1,8 +1,26 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Codecov configuration for the gateway-controllers (policy hub) repository.
 #
-# Every policy is a Go module of its own, so coverage is reported per policy: one Codecov
-# component per policy (and one per major version released beside v1). Codecov rolls the
-# components up into the repository-wide figure it reports as the global coverage.
+# Every policy is a module of its own (a Go module, or a Python policy package), so coverage is
+# reported per policy: one Codecov component per policy (and one per major version released beside
+# v1). Codecov rolls the components up into the repository-wide figure it reports as the global
+# coverage. The Python policies' coverage comes from the gateway's Python executor, converted into
+# lines of the same profile (scripts/coverage/python-coverage-profile.py).
 #
 # Two reports are uploaded, each under its own flag:
 # - `unit`: the unit tests of every policy module (`go test`, scripts/coverage/unit-coverage.py).
@@ -137,6 +155,10 @@ component_management:
       name: error-response-formatter
       paths:
         - policies/error-response-formatter/**
+    - component_id: granite-guardian-prompt-injection
+      name: granite-guardian-prompt-injection
+      paths:
+        - policies/granite-guardian-prompt-injection/**
     - component_id: host-rewrite
       name: host-rewrite
       paths:
@@ -221,6 +243,10 @@ component_management:
       name: mtls-auth
       paths:
         - policies/mtls-auth/**
+    - component_id: nvidia-nemoguard-content-safety
+      name: nvidia-nemoguard-content-safety
+      paths:
+        - policies/nvidia-nemoguard-content-safety/**
     - component_id: oauth2-generator
       name: oauth2-generator
       paths:
@@ -261,6 +287,10 @@ component_management:
       name: pii-masking-regex
       paths:
         - policies/pii-masking-regex/**
+    - component_id: prompt-compressor
+      name: prompt-compressor
+      paths:
+        - policies/prompt-compressor/**
     - component_id: prompt-decorator
       name: prompt-decorator
       paths:
