@@ -1942,6 +1942,8 @@ var adminResourceKinds = map[string]struct {
 }{
 	"certificate": {cleanup.KindCertificate, "/certificates"},
 	"secret":      {cleanup.KindSecret, "/secrets"},
+	// A plan is not deleted with the API that uses it, unlike the API's subscriptions.
+	"subscription-plan": {cleanup.KindSubscriptionPlan, "/subscription-plans"},
 }
 
 // registerAdminResourceForCleanup registers a resource managed through the gateway-controller

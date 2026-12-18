@@ -16,7 +16,7 @@
 # under the License.
 # --------------------------------------------------------------------
 
-.PHONY: generate-catalog validate-catalog it-coverage coverage-summary generate-codecov-config validate-codecov-config itit-unit it-standards it-scaffold it-framework-pin it-workspace
+.PHONY: generate-catalog validate-catalog it-coverage unit-coverage coverage-summary generate-codecov-config validate-codecov-config itit-unit it-standards it-scaffold it-framework-pin it-workspace
 
 generate-catalog: ## Generate docs/README.md policy catalog from metadata.json files
 	python3 scripts/generate-policy-catalog.py
@@ -24,7 +24,8 @@ generate-catalog: ## Generate docs/README.md policy catalog from metadata.json f
 validate-catalog: ## Verify docs/README.md is up to date (used in CI)
 	python3 scripts/generate-policy-catalog.py --validate
 
-# Policy coverage comes from the integration suites, not from unit tests: `make it-coverage` builds the
+# Policy coverage is reported twice, and each policy needs 80% in both. Integration coverage:
+# `make it-coverage` builds the
 # gateway with every policy's code instrumented, runs the suites against it, and writes the coverage
 # of each policy to coverage/coverage.txt, the report Codecov uploads. A policy is credited with what
 # its own suite runs, not with what other suites run of it. The instrumented policy engine
@@ -35,6 +36,13 @@ it-coverage: ## Run the integration suites with coverage and write coverage/cove
 	rm -rf coverage/raw
 	$(MAKE) it GATEWAY_VERSION=latest IT_COVERAGE_DIR=coverage/raw
 	scripts/coverage/it-coverage-report.sh coverage/raw coverage
+
+# Unit coverage: `make unit-coverage` runs the unit tests of every Go policy module (or of POLICIES)
+# with coverage and writes coverage/unit.txt and coverage/unit-results.json. It needs Go, not Docker,
+# and fails when a test fails, after printing the coverage.
+unit-coverage: ## Run the policies' unit tests with coverage and write coverage/unit.txt
+	@python3 scripts/coverage/unit-coverage.py coverage $(if $(POLICIES),--policies $(POLICIES)); status=$$?; \
+	python3 scripts/coverage/summarize-coverage.py --unit coverage/unit.txt; exit $$status
 
 coverage-summary: ## Print policy-wise and global coverage from coverage/coverage.txt
 	python3 scripts/coverage/summarize-coverage.py coverage/coverage.txt

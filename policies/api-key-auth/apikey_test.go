@@ -625,6 +625,7 @@ func seedExternalAPIKey(t *testing.T, apiID, plainKey, operations string) {
 		ID:              "id-" + sanitizeTestName(t.Name()),
 		Name:            "name-" + sanitizeTestName(t.Name()),
 		DisplayName:     "test-key",
+		CreatedBy:       "test-owner",
 		ApplicationID:   "test-app-id",
 		ApplicationName: "test-app-name",
 		APIKey:          apikeycommon.ComputeAPIKeyHash(plainKey),
@@ -686,5 +687,57 @@ func TestAPIKeyPolicy_OnRequestHeaders_RecordsKeyOperations(t *testing.T) {
 	}
 	if got := ctx.SharedContext.AuthContext.Properties[authPropertyAPIKeyOperations]; got != `["GET /orders"]` {
 		t.Fatalf("expected the key's operations to be recorded, got %q", got)
+	}
+}
+
+func TestAPIKeyPolicy_OnRequestHeaders_RecordsKeyIdentity(t *testing.T) {
+	resetAPIKeyStore(t)
+	seedExternalAPIKey(t, "api-1", "header-secret", `["GET /orders"]`)
+
+	p := &APIKeyPolicy{}
+	ctx := newRequestHeaderContext(t, "GET", "/orders", map[string][]string{
+		http.CanonicalHeaderKey("x-api-key"): {"header-secret"},
+	}, "api-1", "OrdersAPI", "v1", "/orders")
+
+	p.OnRequestHeaders(context.Background(), ctx, map[string]interface{}{"key": "x-api-key", "in": "header"})
+
+	if ctx.SharedContext.AuthContext == nil || !ctx.SharedContext.AuthContext.Authenticated {
+		t.Fatal("expected an authenticated AuthContext")
+	}
+	props := ctx.SharedContext.AuthContext.Properties
+	if got, want := props[authPropertyAPIKeyID], "id-"+sanitizeTestName(t.Name()); got != want {
+		t.Errorf("expected auth property %q=%q, got %q", authPropertyAPIKeyID, want, got)
+	}
+	// Only the key's ID is exposed: not its name or the user who created it.
+	for _, k := range []string{"APIKeyName", "APIKeyOwner"} {
+		if _, ok := props[k]; ok {
+			t.Errorf("expected auth property %q to be absent", k)
+		}
+	}
+	// The key value itself must never be exposed through the auth properties.
+	for k, v := range props {
+		if strings.Contains(v, "header-secret") {
+			t.Errorf("auth property %q carries the API key value", k)
+		}
+	}
+}
+
+func TestAPIKeyPolicy_OnRequestHeaders_NoKeyIdentityOnFailure(t *testing.T) {
+	resetAPIKeyStore(t)
+	seedExternalAPIKey(t, "api-1", "header-secret", `["GET /orders"]`)
+
+	p := &APIKeyPolicy{}
+	ctx := newRequestHeaderContext(t, "GET", "/orders", map[string][]string{
+		http.CanonicalHeaderKey("x-api-key"): {"wrong-secret"},
+	}, "api-1", "OrdersAPI", "v1", "/orders")
+
+	action := p.OnRequestHeaders(context.Background(), ctx, map[string]interface{}{"key": "x-api-key", "in": "header"})
+
+	assertUnauthorizedJSON(t, action)
+	if ctx.SharedContext.AuthContext == nil || ctx.SharedContext.AuthContext.Authenticated {
+		t.Fatal("expected an unauthenticated AuthContext")
+	}
+	if _, ok := ctx.SharedContext.AuthContext.Properties[authPropertyAPIKeyID]; ok {
+		t.Errorf("expected auth property %q to be absent on failure", authPropertyAPIKeyID)
 	}
 }

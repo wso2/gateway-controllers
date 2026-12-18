@@ -37,6 +37,7 @@ const requestTimeout = 30 * time.Second
 
 type requestBase interface {
 	GatewayURL(path string) (string, error)
+	GatewayURLAt(ordinalWord, path string) (string, error)
 	ScenarioHeaders(ctx context.Context) map[string]string
 	RequestHost(ctx context.Context) string
 }
@@ -47,6 +48,14 @@ type Steps struct {
 	funnel *httpx.Funnel
 
 	controlPlane controlPlane
+
+	// now and sleep stand in for the clock in the window step; tests replace them.
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration) error
+	// gatewayDate returns the gateway's Date header; tests replace it. Nil asks the gateway.
+	gatewayDate func(ctx context.Context) (string, error)
+	// clock is the gateway clock once the window step has measured it in this scenario.
+	clock *gatewayClock
 }
 
 func newSteps(base requestBase, topo *frameworkruntime.Topology) *Steps {
@@ -65,4 +74,5 @@ func Register(sc *godog.ScenarioContext, base *sharedsteps.Base, topo *framework
 	s.registerBackgroundTraffic(sc)
 	s.registerProcessSignals(sc)
 	s.registerControlPlane(sc)
+	s.registerWindow(sc)
 }

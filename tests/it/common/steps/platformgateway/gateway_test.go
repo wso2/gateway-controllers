@@ -1581,6 +1581,19 @@ func TestControllerResourceKindsHaveCleanupKinds(t *testing.T) {
 	require.False(t, ok)
 }
 
+// Every kind the register-for-cleanup step accepts has a deleter for the sweep, on the same
+// collection the step's own compensating delete uses.
+func TestAdminResourceKindsHaveDeleters(t *testing.T) {
+	for name, entry := range adminResourceKinds {
+		collection, ok := managementCollections[entry.kind]
+		require.Truef(t, ok, "cleanup kind %q has no deleter", name)
+		require.Equalf(t, entry.collection, collection, "cleanup kind %q", name)
+	}
+	plan, ok := adminResourceKinds["subscription-plan"]
+	require.True(t, ok, "subscription plans can be registered for cleanup")
+	require.Equal(t, cleanup.KindSubscriptionPlan, plan.kind)
+}
+
 // agentTestBase is a Base whose data plane is one test server.
 type agentTestBase struct {
 	url     string
