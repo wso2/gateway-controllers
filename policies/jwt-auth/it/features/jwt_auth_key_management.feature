@@ -130,7 +130,7 @@ Feature: JWT authentication verifies signatures, lifetimes and keys
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  # JA14: nbf is checked with the same 30 second leeway. A token valid from 40 seconds on is
+  # JA14: nbf is checked with the same 30 second leeway. A token valid from 60 seconds on is
   # rejected now and accepted once less than the leeway remains.
   Scenario: A token is rejected until its not-before time comes within the leeway
     Given I generate a unique value from "jwt-auth-not-before" and store it as "apiName"
@@ -156,7 +156,7 @@ Feature: JWT authentication verifies signatures, lifetimes and keys
     And I set header "Authorization" to "Bearer ${CTX:validToken}"
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 200
 
-    When I store the Unix time 40 seconds from now as "notBefore"
+    When I store the Unix time 60 seconds from now as "notBefore"
     When I mint a JWT token from the testbench OIDC provider expiring in 300 seconds and store it as "futureToken" with claims:
       """
       {"sub":"test-user","nbf":${CTX:notBefore}}
