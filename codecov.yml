@@ -221,6 +221,10 @@ component_management:
       name: mtls-auth
       paths:
         - policies/mtls-auth/**
+    - component_id: mtls-enforcement
+      name: mtls-enforcement
+      paths:
+        - policies/mtls-enforcement/**
     - component_id: oauth2-generator
       name: oauth2-generator
       paths:
