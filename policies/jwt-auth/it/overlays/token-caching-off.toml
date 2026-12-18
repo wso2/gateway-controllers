@@ -1,0 +1,84 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+# The gateway of the jwt-auth-token-caching-off block: every request verifies its token in full,
+# and a failed authentication answers with the minimal body. Every duration setting is a value
+# that does not parse, so the policy falls back to its default for each (leeway 30s, JWKS cache
+# 5m, JWKS fetch timeout 5s, retry interval 2s, token and negative cache TTLs); the block's other
+# scenarios depend on none of them.
+[policy_configurations.jwtauth_v1]
+tokencaching = false
+errormessageformat = "minimal"
+leeway = "not-a-duration"
+jwkscachettl = "not-a-duration"
+jwksfetchtimeout = "not-a-duration"
+jwksfetchretryinterval = "not-a-duration"
+tokencachettl = "not-a-duration"
+negativecachettl = "not-a-duration"
+
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "mock-jwks"
+issuer = "http://testbench:3001/token"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.remote]
+uri = "http://testbench:3001/jwks"
+
+# Key managers that verify signatures with a key configured inline instead of fetching a JWKS:
+# an ES256 public key, and a self-signed certificate holding an RSA key. Both are throwaway keys
+# whose private halves were discarded once the scenario's tokens were signed.
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "local-public-key"
+issuer = "http://jwt-auth-it/local-public-key"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.local]
+inline = '''
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmDOO5nfmYtQA3eo5A/mKuYDZ/8hB
+Mot9NKXplE0FAsS3sUQY1OUDgGHoIN9tpVTH1L0QZvPOTuUupqy92CLNng==
+-----END PUBLIC KEY-----
+'''
+
+[[policy_configurations.jwtauth_v1.keymanagers]]
+name = "local-certificate"
+issuer = "http://jwt-auth-it/local-certificate"
+
+[policy_configurations.jwtauth_v1.keymanagers.jwks.local]
+inline = '''
+-----BEGIN CERTIFICATE-----
+MIIC3zCCAcegAwIBAgIBATANBgkqhkiG9w0BAQsFADAoMSYwJAYDVQQDEx1qd3Qt
+YXV0aC1pdCBsb2NhbCBjZXJ0aWZpY2F0ZTAgFw0yNjAxMDEwMDAwMDBaGA8yMTAw
+MDEwMTAwMDAwMFowKDEmMCQGA1UEAxMdand0LWF1dGgtaXQgbG9jYWwgY2VydGlm
+aWNhdGUwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDqiRT0ruL3Z2HP
+XgfSdGSczf9+f5LyIqBeD55avjcJU6y2dZIcLKHVofWJMC+vcvjgbjzKPdIiBfhh
+uYh62bLqiWbDfQsvsjoUz/5KVGpUsWcRvgKZG0IXoDU2ZPe9ydNlwbfH7XuE58xq
+mOGMNpXqzZJQogS1m+ydRGzZfDKgNbnaOpB8NheJz8I4WFthQsB84WYqHKnFDF2p
+aOuKT8KaKrcs3iQrd20Xk2m6/luxqryHoREZOqzWcC1mucTMMBLFcJCBC/DHvCFT
+s5xr7JlIS6x+rfSHQ6h3WBbcF9IcfVz6jucqimtRcdV/XUwgC0HlwD/QOLdsZzbc
+TxG81H2JAgMBAAGjEjAQMA4GA1UdDwEB/wQEAwIHgDANBgkqhkiG9w0BAQsFAAOC
+AQEAt0OzhaUOO3tc1J79g6nZ6FNVxNgl7/jr0vVxXhu+lF98XvcwehkYQbtfb7VM
+v+V+Li/pdnEUDj6biOm5YQQm6p/k9KWfwPUjfrgX7PNReDCHUfY0QET9fk1+wHKp
+CEI/pzvc3gSXbB/6mV4/PjWZ4h4O0BpmH4ltzNbzT6Xk+1Xv9fz34kWlt1D6PyKc
+v8+LXTd+ek+WzvU7GCitO08PSiuMpMoCtCbIooVjRWQEeb2v26l9xHvW5iMrSxf/
+hkFv59XTLrTF5sTagbruL4CQuyCAW7lqC8xbtHTxRkFwUAmPwbnZdAmXtDFmMAHd
+9yilYtjA8xAZmN4lGIyup6Vuqg==
+-----END CERTIFICATE-----
+'''
+
+# The scenarios read the policy's debug lines.
+[policy_engine.logging]
+level = "debug"

@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # The integration suite of the jwt-auth policy. Feature paths are relative to this directory. Give a
 # runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release newer
@@ -34,8 +32,10 @@ defaults:
     propagation: 60s
 
 blocks:
+  # Runners on the default jwt-auth gateway. Every scenario creates its own APIs and reads only
+  # its own responses and analytics events, so the runners run at the same time.
   - name: jwt-auth
-    parallel: 1
+    parallel: 3
     components:
       - name: platform-gateway
         db:
@@ -46,8 +46,10 @@ blocks:
       - name: jwt-auth
         features:
           - features/jwt_auth.feature
+      - name: jwt-auth-token-forwarding
+        features:
+          - features/jwt_auth_token_forwarding.feature
       - name: jwt-auth-scope-claim-rules
-        tags: "gateway-version>=1.2.0"
         features:
           - features/jwt_auth_scope_claim_rules.feature
 
@@ -71,3 +73,71 @@ blocks:
         tags: "~@known-issue"
         features:
           - features/jwt_auth_application_identity_policies.feature
+
+  # The next three blocks each change gateway-wide jwt-auth settings in their overlay, so each
+  # gets a gateway of its own. The settings do not depend on the database, so each runs on SQLite
+  # only. They run their runners one at a time: the key-management scenarios share the JWKS the
+  # block publishes, and the verdict cache scenarios read the policy's log since their latest
+  # request, which another runner's requests would add to.
+
+  # Short JWKS and verdict caches, key managers on the testbench OIDC provider, on keys the
+  # scenarios publish through the testbench capture service and behind the fault-injection proxy,
+  # a key manager with no issuer, and a custom json error message. The overlay addresses the
+  # capture and fault-injection services by this block's name, so the name and the overlay change
+  # together, and the block must not become a database matrix (which would suffix its name).
+  - name: jwt-auth-key-management
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/key-management.toml
+      - name: testbench
+    runners:
+      - name: jwt-auth-key-management
+        features:
+          - features/jwt_auth_key_management.feature
+      - name: jwt-auth-verdict-cache-on
+        features:
+          - features/jwt_auth_verdict_cache.feature
+      - name: jwt-auth-error-format-json
+        features:
+          - features/jwt_auth_error_format_json.feature
+
+  # Issuer validation off, failed verdicts not cached, and plain error messages.
+  - name: jwt-auth-lenient-validation
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/lenient-validation.toml
+      - name: testbench
+    runners:
+      - name: jwt-auth-issuer-validation-off
+        features:
+          - features/jwt_auth_issuer_validation_off.feature
+      - name: jwt-auth-negative-cache-off
+        features:
+          - features/jwt_auth_negative_cache_off.feature
+      - name: jwt-auth-error-format-plain
+        features:
+          - features/jwt_auth_error_format_plain.feature
+
+  # Token caching off, minimal error messages, key managers with an inline key, and duration
+  # settings that do not parse.
+  - name: jwt-auth-token-caching-off
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db: sqlite
+        overlay: overlays/token-caching-off.toml
+      - name: testbench
+    runners:
+      - name: jwt-auth-verdict-cache-off
+        features:
+          - features/jwt_auth_verdict_cache_off.feature
+      - name: jwt-auth-error-format-minimal
+        features:
+          - features/jwt_auth_error_format_minimal.feature
+      - name: jwt-auth-inline-keys
+        features:
+          - features/jwt_auth_inline_keys.feature
