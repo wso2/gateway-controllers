@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -25,7 +25,6 @@ Feature: JWT scope and claim authorization rules
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  @gateway-v1.2
   Scenario: scopes allOf requires every listed scope
     Given I generate a unique value from "jwt-auth-scopes-allof" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-scopes-allof" and store it as "apiVersion"
@@ -62,7 +61,6 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  @gateway-v1.2
   Scenario: scopes allOf and anyOf are combined
     Given I generate a unique value from "jwt-auth-scopes-combined" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-scopes-combined" and store it as "apiVersion"
@@ -98,7 +96,6 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  @gateway-v1.2
   Scenario: scopes takes precedence over deprecated requiredScopes
     Given I generate a unique value from "jwt-auth-scopes-prec" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-scopes-prec" and store it as "apiVersion"
@@ -128,7 +125,6 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  @gateway-v1.2
   Scenario: claims allOf and anyOf are combined
     Given I generate a unique value from "jwt-auth-claims" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-claims" and store it as "apiVersion"
@@ -171,7 +167,6 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  @gateway-v1.2
   Scenario: claims takes precedence over deprecated requiredClaims
     Given I generate a unique value from "jwt-auth-claims-prec" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-claims-prec" and store it as "apiVersion"
@@ -201,7 +196,6 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  @gateway-v1.2
   Scenario: scopes and claims (both new params, allOf and anyOf) are enforced together
     Given I generate a unique value from "jwt-auth-scopes-claims" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-scopes-claims" and store it as "apiVersion"
@@ -255,7 +249,6 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  @gateway-v1.2
   Scenario: Mixed old and new params across two operations on one API
     Given I generate a unique value from "jwt-auth-mixed-ops" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-mixed-ops" and store it as "apiVersion"
@@ -302,7 +295,6 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
 
-  @gateway-v1.2
   Scenario: New params win over deprecated formats on one operation
     Given I generate a unique value from "jwt-auth-both-formats" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-both-formats" and store it as "apiVersion"
@@ -355,7 +347,6 @@ Feature: JWT scope and claim authorization rules
   # Token verdict cache: a token's signature verdict is shared by every API with the same key
   # manager and issuer configuration, since scope requirements are not part of the cache key.
   # Each API must still enforce its own scope requirement on every request.
-  @gateway-v1.2
   Scenario: The shared verdict cache still enforces each API's own scope requirement
     Given I generate a unique value from "jwt-auth-cache-noscope" and store it as "apiNameA"
     And I generate a unique API version from "jwt-auth-cache-noscope" and store it as "apiVersionA"
@@ -410,7 +401,6 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContextB}/${CTX:apiVersionB}/health" until status 404
 
-  @gateway-v1.2
   Scenario: Updating an API's scope requirement applies to a token it already accepted
     Given I generate a unique value from "jwt-auth-update-scope" and store it as "apiName"
     And I generate a unique API version from "jwt-auth-update-scope" and store it as "apiVersion"
@@ -464,6 +454,122 @@ Feature: JWT scope and claim authorization rules
     Then the response should be successful
     When I set header "Authorization" to "Bearer ${CTX:token}"
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 200
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # JA24: Without scopes and claims, the deprecated requiredScopes and requiredClaims are still
+  # enforced, and the gateway logs that each is deprecated when it loads the route.
+  Scenario: Deprecated requiredScopes and requiredClaims alone are enforced and logged as deprecated
+    Given I generate a unique value from "jwt-auth-deprecated-alone" and store it as "apiName"
+    And I generate a unique API version from "jwt-auth-deprecated-alone" and store it as "apiVersion"
+    And I generate a unique API context from "/jwt-auth-deprecated-alone" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3002              |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks"],"requiredScopes":["api:read"],"requiredClaims":{"role":"admin"}}}]}] |
+    Then the response should be successful
+    And the "gateway-runtime" log since the latest request should contain "'requiredScopes' is deprecated; migrate to 'scopes'"
+    And the "gateway-runtime" log since the latest request should contain "'requiredClaims' is deprecated; migrate to 'claims'"
+
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
+
+    # The token has the scope and the claim -> authorized.
+    When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token", scope "api:read" and claims "role=admin" and store it as "token"
+    And I set header "Authorization" to "Bearer ${CTX:token}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 200
+
+    # The scope is there but the claim does not match -> rejected.
+    When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token", scope "api:read" and claims "role=user" and store it as "token"
+    And I set header "Authorization" to "Bearer ${CTX:token}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 403
+
+    # The claim matches but the scope is missing -> rejected.
+    When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token", scope "api:write" and claims "role=admin" and store it as "token"
+    And I set header "Authorization" to "Bearer ${CTX:token}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 403
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # JA26: scopes.anyOf alone is satisfied by any one of the listed scopes.
+  Scenario: scopes anyOf is satisfied by one listed scope
+    Given I generate a unique value from "jwt-auth-scopes-anyof" and store it as "apiName"
+    And I generate a unique API version from "jwt-auth-scopes-anyof" and store it as "apiVersion"
+    And I generate a unique API context from "/jwt-auth-scopes-anyof" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3002              |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks"],"scopes":{"anyOf":["api:write","api:admin"]}}}]}] |
+    Then the response should be successful
+
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
+
+    When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and scope "api:read api:write" and store it as "token"
+    And I set header "Authorization" to "Bearer ${CTX:token}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 200
+
+    When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and scope "api:read" and store it as "token"
+    And I set header "Authorization" to "Bearer ${CTX:token}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 403
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+  # JA29: The mock-jwks-permissions key manager reads scopes from the "permissions" claim and
+  # splits it on commas. The value is stored first because the claims step itself splits on commas.
+  Scenario: Scopes are read from a key manager's custom scope claim and separator
+    Given I generate a unique value from "jwt-auth-scope-claim" and store it as "apiName"
+    And I generate a unique API version from "jwt-auth-scope-claim" and store it as "apiVersion"
+    And I generate a unique API context from "/jwt-auth-scope-claim" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName}                    |
+      | spec.displayName       | ${CTX:apiName}                    |
+      | spec.version           | ${CTX:apiVersion}                 |
+      | spec.context           | ${CTX:apiContext}/$version        |
+      | spec.upstream.main.url | http://testbench:3002              |
+      | spec.operations        | [{"method":"GET","path":"/health"},{"method":"GET","path":"/protected","policies":[{"name":"jwt-auth","version":"v1","params":{"issuers":["mock-jwks-permissions"],"scopes":{"allOf":["api:read","api:write"]}}}]}] |
+    Then the response should be successful
+
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected" until status 401
+    And I wait until the router can forward "${CTX:apiContext}/${CTX:apiVersion}/protected" to its upstream
+
+    When I store the value "api:read,api:write" as "permissions"
+    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "permissions=${CTX:permissions}" and store it as "token"
+    And I set header "Authorization" to "Bearer ${CTX:token}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 200
+
+    # The same scopes in the standard scope claim are not read for this key manager.
+    When I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and scope "api:read api:write" and store it as "token"
+    And I set header "Authorization" to "Bearer ${CTX:token}"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/protected"
+    Then the response status code should be 403
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
