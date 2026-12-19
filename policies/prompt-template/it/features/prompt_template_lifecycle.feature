@@ -187,10 +187,6 @@ Feature: Prompt template lifecycle and load
 
   # PT53: One body holds 50 references to the same template, v=1 to v=50, and each must be
   # resolved with its own value.
-  # Known issue: https://github.com/wso2/api-platform/issues/4577 (today: a reference that starts
-  # with an earlier one is broken by it, so v=10 arrives as "Value 1.0", and v=10 to v=50 all
-  # arrive wrong)
-  @known-issue
   Scenario: Resolve 50 references in one body, each with its own value
     Given I generate a unique value from "pt-fifty-refs" and store it as "apiName"
     And I generate a unique API version from "pt-fifty-refs" and store it as "apiVersion"

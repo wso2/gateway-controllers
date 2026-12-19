@@ -223,14 +223,16 @@ func parseParams(params map[string]interface{}) (PromptTemplatePolicyParams, err
 }
 
 func (p *PromptTemplatePolicy) resolveTemplatesInText(content string, escapeForJSON bool) (string, error) {
-	matches := promptTemplateRegex.FindAllString(content, -1)
+	matches := promptTemplateRegex.FindAllStringIndex(content, -1)
 	if len(matches) == 0 {
 		return content, nil
 	}
 
-	updatedContent := content
-	for _, matched := range matches {
-		resolvedPrompt, shouldReplace, err := p.resolveTemplateReference(matched)
+	var updatedContent strings.Builder
+	lastEnd := 0
+	for _, match := range matches {
+		start, end := match[0], match[1]
+		resolvedPrompt, shouldReplace, err := p.resolveTemplateReference(content[start:end])
 		if err != nil {
 			return "", err
 		}
@@ -246,10 +248,13 @@ func (p *PromptTemplatePolicy) resolveTemplatesInText(content string, escapeForJ
 			}
 			replacement = escaped
 		}
-		updatedContent = strings.ReplaceAll(updatedContent, matched, replacement)
+		updatedContent.WriteString(content[lastEnd:start])
+		updatedContent.WriteString(replacement)
+		lastEnd = end
 	}
+	updatedContent.WriteString(content[lastEnd:])
 
-	return updatedContent, nil
+	return updatedContent.String(), nil
 }
 
 func (p *PromptTemplatePolicy) resolveTemplateReference(reference string) (string, bool, error) {

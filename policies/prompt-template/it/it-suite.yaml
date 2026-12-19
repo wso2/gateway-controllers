@@ -67,10 +67,7 @@ blocks:
       - name: prompt-template-scope
         features:
           - features/prompt_template_scope.feature
-      # Skips the @known-issue scenario, which fails on every gateway version (seen on 1.2.0):
-      # https://github.com/wso2/api-platform/issues/4577 (PT53, a reference that starts with an earlier one is broken)
       - name: prompt-template-lifecycle
-        tags: "~@known-issue"
         features:
           - features/prompt_template_lifecycle.feature
       - name: prompt-template-chains
