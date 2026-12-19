@@ -2076,3 +2076,63 @@ func TestReuseTokenSource_JoiningCallerContextCancellation_ReturnsEarlyWithoutBl
 		t.Errorf("expected a later caller to reuse the token the owner's fetch populated, got tok=%+v err=%v", cached, err)
 	}
 }
+
+// ─── defaultTokenTTL bounds reuse when the IdP omits expires_in ──────────────
+
+// defaultTokenTTL is documented as the lifetime a token gets when the token response omits
+// expires_in. It has to bound reuse as well: once that lifetime has passed, the next request must
+// fetch a new token rather than keep serving the first one for the life of the gateway.
+func TestClientCredentials_MissingExpiresIn_RefetchesAfterDefaultTokenTTL(t *testing.T) {
+	var fetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := fetches.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"access_token": fmt.Sprintf("no-expiry-token-%d", n),
+			"token_type":   "Bearer",
+			// expires_in deliberately omitted - the IdP leaves the lifetime to the client.
+		})
+	}))
+	defer server.Close()
+
+	params := validParams()
+	params["tokenEndpoint"] = server.URL
+	params["defaultTokenTTL"] = "60ms"
+	params["expiryBuffer"] = "0s"
+	// Redis pinned unreachable - see TestPasswordGrant_EndToEnd.
+	params["redis"] = map[string]interface{}{"host": "127.0.0.1", "port": 1}
+
+	p, err := GetPolicy(policy.PolicyMetadata{}, params)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	pol := p.(*Policy)
+
+	first := requestAuthorizationHeader(t, pol)
+	if want := "Bearer no-expiry-token-1"; first != want {
+		t.Fatalf("expected %q on the first request, got %q", want, first)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+
+	second := requestAuthorizationHeader(t, pol)
+	if second == first {
+		t.Errorf("expected a new token once defaultTokenTTL elapsed, still got %q after %d token endpoint call(s)",
+			second, fetches.Load())
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Errorf("expected 2 token endpoint calls, one per defaultTokenTTL lifetime, got %d", got)
+	}
+}
+
+// requestAuthorizationHeader drives one request through the policy and returns the Authorization
+// header value the policy set on the upstream request.
+func requestAuthorizationHeader(t *testing.T, pol *Policy) string {
+	t.Helper()
+	action := pol.OnRequestHeaders(context.Background(), newRequestHeaderCtx(), nil)
+	mods, ok := action.(policy.UpstreamRequestHeaderModifications)
+	if !ok {
+		t.Fatalf("expected UpstreamRequestHeaderModifications, got %T", action)
+	}
+	return mods.HeadersToSet["Authorization"]
+}
