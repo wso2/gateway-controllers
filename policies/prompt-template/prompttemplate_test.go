@@ -281,6 +281,75 @@ func TestPromptTemplatePolicy_OnRequestBody_FullPayloadMultipleReplacements(t *t
 	}
 }
 
+func TestPromptTemplatePolicy_OnRequestBody_ReferencesThatShareAPrefix(t *testing.T) {
+	params := map[string]interface{}{
+		"templates": []interface{}{
+			map[string]interface{}{"name": "n", "template": "Value [[v]]."},
+		},
+	}
+	p := mustGetPromptTemplatePolicy(t, params)
+
+	tests := []struct {
+		name   string
+		prompt string
+		want   string
+	}{
+		{
+			name:   "shorter reference first",
+			prompt: "template://n?v=1 template://n?v=10",
+			want:   "Value 1. Value 10.",
+		},
+		{
+			name:   "longer reference first",
+			prompt: "template://n?v=10 template://n?v=1",
+			want:   "Value 10. Value 1.",
+		},
+		{
+			name:   "same reference twice",
+			prompt: "template://n?v=1 and template://n?v=1",
+			want:   "Value 1. and Value 1.",
+		},
+		{
+			name:   "three references sharing a prefix",
+			prompt: "template://n?v=1 template://n?v=12 template://n?v=123",
+			want:   "Value 1. Value 12. Value 123.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := newRequestContextWithBody(`{"prompt":"` + tt.prompt + `"}`)
+			action := p.OnRequestBody(context.Background(), ctx, nil)
+			mods := mustRequestMods(t, action)
+			body := decodeJSONMap(t, mods.Body)
+
+			if got := body["prompt"]; got != tt.want {
+				t.Fatalf("unexpected prompt: got %v, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPromptTemplatePolicy_OnRequestBody_MissingTemplate_PassthroughKeepsOrder(t *testing.T) {
+	params := map[string]interface{}{
+		"templates": []interface{}{
+			map[string]interface{}{"name": "greet", "template": "Hello [[name]]"},
+		},
+		"onMissingTemplate": "passthrough",
+	}
+	p := mustGetPromptTemplatePolicy(t, params)
+
+	ctx := newRequestContextWithBody(`{"prompt":"template://greetings?name=Ann template://greet?name=Ann"}`)
+	action := p.OnRequestBody(context.Background(), ctx, nil)
+	mods := mustRequestMods(t, action)
+	body := decodeJSONMap(t, mods.Body)
+
+	want := "template://greetings?name=Ann Hello Ann"
+	if got := body["prompt"]; got != want {
+		t.Fatalf("unexpected prompt: got %v, want %q", got, want)
+	}
+}
+
 func TestPromptTemplatePolicy_OnRequestBody_URLQueryDecoding(t *testing.T) {
 	params := map[string]interface{}{
 		"templates": []interface{}{
