@@ -18,9 +18,11 @@
 package jsonschemaguardrail
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -192,9 +194,18 @@ func parseParams(params map[string]interface{}, defaultJSONPath string, defaultE
 
 // extractValueFromJSONPathForSchema extracts a value from JSON using JSONPath and returns as JSON bytes
 func extractValueFromJSONPathForSchema(payload []byte, jsonPath string) ([]byte, error) {
+	// Decode numbers as json.Number so their original digits survive the round trip.
+	// Decoding into float64 would round a value such as 100.000000000000001 to 100
+	// before the schema's maximum, minimum or type checks see it.
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
 	var any interface{}
-	if err := json.Unmarshal(payload, &any); err != nil {
+	if err := decoder.Decode(&any); err != nil {
 		return nil, fmt.Errorf("error unmarshaling JSON: %w", err)
+	}
+	// json.Unmarshal rejects trailing data after the first value; keep that behaviour.
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, fmt.Errorf("error unmarshaling JSON: unexpected data after top-level value")
 	}
 	jsonData, ok := any.(map[string]interface{})
 	if !ok {
