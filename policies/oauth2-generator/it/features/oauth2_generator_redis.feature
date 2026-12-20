@@ -98,6 +98,49 @@ Feature: OAuth2 generator shared token cache in Redis
       | Redis                     | shared | redis    | 1      |
       | memory, the default cache | memory | memory   | 2      |
 
+  # OG44: the token endpoint leaves out expires_in (omitExpiresIn=true), so the policy gives the
+  # token the life set by defaultTokenTTL before it saves it to Redis. /first and /second have
+  # the same settings, and /second can only get /first's token from Redis. With 1h, /second
+  # reuses token 1: the entry was saved and is still valid. With 1m, shorter than the 5-minute
+  # expiry buffer, /second must not trust the entry and fetches token 2: the entry carries the
+  # 1-minute life. An entry saved with no expiry would count as never expiring, and /second
+  # would take token 1 in both examples. Only the 1h example can show that the entry reached
+  # Redis, because no operation trusts a 1-minute entry.
+  Scenario Outline: Save a token without expires_in to Redis with the life set by defaultTokenTTL (<case>)
+    Given I generate a unique resource name from "og-redis-ttl-<key>" and store it as "apiName"
+    And I generate a unique API version from "og-redis-ttl-<key>" and store it as "apiVersion"
+    And I generate a unique API context from "/og-redis-ttl-<key>" and store it as "apiContext"
+    And I generate a unique value from "og-redis-ttl-<key>" and store it as "entryTag"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000      |
+      | spec.operations        | [{"method":"GET","path":"/open"},{"method":"GET","path":"/first","policies":[{"name":"oauth2-generator","version":"v0","params":{"tokenEndpoint":"${CTX:oauthTokenEndpoint}?omitExpiresIn=true&og=${CTX:entryTag}","clientId":"test-client","clientSecret":"test-secret","cacheStrategy":"redis","defaultTokenTTL":"<ttl>"}}]},{"method":"GET","path":"/second","policies":[{"name":"oauth2-generator","version":"v0","params":{"tokenEndpoint":"${CTX:oauthTokenEndpoint}?omitExpiresIn=true&og=${CTX:entryTag}","clientId":"test-client","clientSecret":"test-secret","cacheStrategy":"redis","defaultTokenTTL":"<ttl>"}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/first"
+    Then the response status code should be 200
+    And the response should contain echoed header "Authorization" containing "Bearer mock-token-1-issued-"
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/second"
+    Then the response status code should be 200
+    And the response should contain echoed header "Authorization" containing "Bearer mock-token-<second>-issued-"
+    When I send a "GET" request to the "oauth2" service at "/debug/stats"
+    Then the JSON response field "tokenRequestCount" should be <second>
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 404
+
+    Examples:
+      | case                         | key   | ttl | second |
+      | life longer than the buffer  | long  | 1h  | 1      |
+      | life shorter than the buffer | short | 1m  | 2      |
+
   # OG47, OG48: /first and /third have the base settings; /second differs from them by <change>
   # or, in the last row, by ttl=3601 in the token endpoint's query. Settings that make the same
   # token request share one Redis entry: an empty tokenRequestParams or tokenRequestHeaders asks

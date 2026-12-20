@@ -31,7 +31,7 @@ Feature: OAuth2 generator token endpoint failures
   # error, a timeout, or a 429 or 5xx answer. It does not retry a 4xx answer or a 200 answer it
   # cannot use. tokenRequestMaxRetries sets how many retries it makes (default 2).
   #
-  # Three testbench services play the token endpoint:
+  # Four testbench services play the token endpoint:
   # - oauth2 issues tokens and lists every token request it answered in /debug/stats; the
   #   Background clears that list. A request it gives up on because the caller left is not listed.
   # - fault-injection answers each call with the next step of a script the scenario stores under
@@ -43,6 +43,8 @@ Feature: OAuth2 generator token endpoint failures
   #   the API is created, so no token request can arrive before it.
   # - capture answers a path with the status and body a scenario stores for it, so a scenario can
   #   return a 200 token response the policy cannot use.
+  # - the backend at port 3000 answers with a JSON copy of the request it got, so a scenario can
+  #   make a token response of any size.
   #
   # Each API also has an /open operation without the policy. A scenario waits for it to answer
   # 200 before it calls the operation with the policy, so the policy's first token request is the
@@ -435,3 +437,47 @@ Feature: OAuth2 generator token endpoint failures
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 404
+
+  # OG36: The policy reads at most 1 MiB of a token response, so a huge reply cannot fill the
+  # gateway's memory. No token service sends a reply that large, so the echo backend (port 3000)
+  # stands in for the token endpoint: it answers with a JSON copy of the request, body included.
+  # The policy adds every tokenRequestParams field to its token request, so long padding fields
+  # make the reply as long as we choose. The value step makes at most 1024 KiB, which alone is too
+  # close to the limit, so the same 600 KiB value fills two fields (about 1.2 MiB of reply). Both
+  # cases give the client a 502, so the policy's error line tells them apart: an oversized reply
+  # is refused for its size, while the small reply (the control) is read in full and refused
+  # because it has no access_token. A last request to /open shows the gateway still serves.
+  # Retries are off, so each case makes one token request.
+  Scenario Outline: Refuse a token response larger than 1 MiB (<case>)
+    Given I generate a unique resource name from "og-err-big-<key>" and store it as "apiName"
+    And I generate a unique API version from "og-err-big-<key>" and store it as "apiVersion"
+    And I generate a unique API context from "/og-err-big-<key>" and store it as "apiContext"
+    And I generate a unique value from "og-big-client" and store it as "clientId"
+    And I generate a value of <size> KiB of "x" and store it as "pad"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000      |
+      | spec.operations        | [{"method":"GET","path":"/open"},{"method":"GET","path":"/data","policies":[{"name":"oauth2-generator","version":"v0","params":{"tokenEndpoint":"http://testbench:3000/token","clientId":"${CTX:clientId}","clientSecret":"test-secret","tokenRequestParams":{"pad1":"${CTX:pad}","pad2":"${CTX:pad}"},"tokenRequestMaxRetries":0}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 200
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/data"
+    Then the response status code should be 502
+    And the JSON response field "message" should be "failed to authenticate request to upstream service"
+    And the "gateway-runtime" service log event containing "${CTX:clientId}" should contain "<error>"
+
+    When I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open"
+    Then the response status code should be 200
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 404
+
+    Examples:
+      | case                  | key   | size | error                                           |
+      | reply over 1 MiB      | over  | 600  | token response exceeded 1048576 bytes           |
+      | reply under the limit | under | 1    | token endpoint response is missing access_token |
