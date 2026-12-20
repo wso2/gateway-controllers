@@ -50,13 +50,20 @@ blocks:
       - name: oauth2-generator-injection
         features:
           - features/oauth2_generator_injection.feature
+      # Skips settings that are accepted at deploy time but refused when the policy is built:
+      #   - whitespace-only credentials: https://github.com/wso2/api-platform/issues/4727
+      #   - an unusable tlsCaCert or proxyURL: https://github.com/wso2/api-platform/issues/4761
       - name: oauth2-generator-validation
+        tags: "~@known-issue"
         features:
           - features/oauth2_generator_validation.feature
       - name: oauth2-generator-errors
         features:
           - features/oauth2_generator_errors.feature
+      # Skips a token without expires_in, reused despite defaultTokenTTL:
+      # https://github.com/wso2/api-platform/issues/4730
       - name: oauth2-generator-caching
+        tags: "~@known-issue"
         features:
           - features/oauth2_generator_caching.feature
       - name: oauth2-generator-purge

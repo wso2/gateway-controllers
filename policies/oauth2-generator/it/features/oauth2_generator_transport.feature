@@ -160,15 +160,18 @@ Feature: OAuth2 generator token endpoint transport
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 404
 
-  # OG53, OG56: The schema accepts any string for tlsCaCert and proxyURL, so the API is created.
-  # The policy then refuses to build with a CA that is not a PEM certificate, or a proxy URL it
-  # cannot parse, and logs why. The scenario waits for that log line before sending a request,
+  # OG53, OG56: a tlsCaCert that holds no PEM certificate, or a proxyURL that does not parse, must
+  # never let a request through without a token, and the proxy password (og-proxy-secret) must
+  # never reach a log. Today the API is created with such a value (201); the policy refuses it when
+  # it is built and logs why. The scenario waits for that log line before sending a request,
   # because the gateway gives the same 500 to a route whose policies have not loaded yet. The
-  # gateway then answers the route with its own 500 instead of calling the backend without a
-  # token: the body is the gateway's, not the backend's echo. The /open operation has no policy
-  # and still answers. For the proxy URL, the password in it (og-proxy-secret) must appear in
-  # neither the runtime nor the controller log.
-  Scenario Outline: Fail safely when the transport setting is unusable (<case>)
+  # gateway then answers the route with its own 500 instead of calling the backend: the body is
+  # the gateway's, not the backend's echo. The /open operation has no policy and still answers.
+  # The value should instead be refused when the API is created
+  # (https://github.com/wso2/api-platform/issues/4761, the validation feature's "Reject an unusable
+  # transport setting"). Once it is, the create step here gets a 400, and this scenario should be
+  # removed.
+  Scenario Outline: Block requests and keep the proxy password out of logs when a transport setting is unusable (<case>)
     Given I generate a unique resource name from "og-tls-bad-<key>" and store it as "apiName"
     And I generate a unique API version from "og-tls-bad-<key>" and store it as "apiVersion"
     And I generate a unique API context from "/og-tls-bad-<key>" and store it as "apiContext"

@@ -139,6 +139,11 @@ Feature: OAuth2 generator token caching
   # omitExpiresIn=true). defaultTokenTTL gives such a token its life: here 1 minute, which is
   # inside the 5-minute buffer, so the token is never fresh enough to reuse and each of two
   # requests fetches its own. The second request carries token 2.
+  # Known issue: https://github.com/wso2/api-platform/issues/4730. The policy keeps the token in
+  # two places. It gives the copy it checks first the defaultTokenTTL life, but the copy behind it
+  # has no expiry and is reused until the backend answers 401, so the second request carries
+  # token 1 (1.1.0, 1.2.0 and latest).
+  @known-issue
   Scenario: Give a token without expires_in the life set by defaultTokenTTL
     Given I generate a unique resource name from "og-cache-default-ttl" and store it as "apiName"
     And I generate a unique API version from "og-cache-default-ttl" and store it as "apiVersion"

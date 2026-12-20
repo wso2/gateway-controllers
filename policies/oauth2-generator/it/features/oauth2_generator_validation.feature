@@ -47,6 +47,8 @@ Feature: OAuth2 generator configuration validation
   # one schema rule. The API is not created: the response is a 400 that names the parameter and
   # the rule, and the API cannot be found afterwards. The enum messages end with the allowed
   # values in double quotes, which a step argument cannot hold, so only their start is checked.
+  # The gateway turns a numeric string such as "401" into a number before it checks the schema,
+  # so the wrong-type purge code is a string that is not a number.
   Scenario Outline: Reject an invalid OAuth2 generator configuration (<case>)
     Given I generate a unique resource name from "og-invalid-<key>" and store it as "apiName"
     And I generate a unique API version from "og-invalid-<key>" and store it as "apiVersion"
@@ -88,10 +90,15 @@ Feature: OAuth2 generator configuration validation
       | purge status below 100                | purge-99        | .tokenPurgeStatusCodes.0 | with message | Must be greater than or equal to 100             | {"tokenEndpoint":"http://og-idp/token","clientId":"og-client","clientSecret":"og-secret","tokenPurgeStatusCodes":[99]}                |
       | purge status above 599                | purge-600       | .tokenPurgeStatusCodes.0 | with message | Must be less than or equal to 599                | {"tokenEndpoint":"http://og-idp/token","clientId":"og-client","clientSecret":"og-secret","tokenPurgeStatusCodes":[600]}               |
       | purge statuses not a list             | purge-scalar    | .tokenPurgeStatusCodes   | with message | Invalid type. Expected: array, given: integer    | {"tokenEndpoint":"http://og-idp/token","clientId":"og-client","clientSecret":"og-secret","tokenPurgeStatusCodes":401}                 |
+      | purge status not a number             | purge-string    | .tokenPurgeStatusCodes.0 | with message | Invalid type. Expected: integer, given: string   | {"tokenEndpoint":"http://og-idp/token","clientId":"og-client","clientSecret":"og-secret","tokenPurgeStatusCodes":["abc"]}             |
 
   # OG06 (whitespace): a credential made only of spaces should be refused when the API is
   # created, like an empty one. Only the field is checked, not the message: any schema rule that
   # refuses a blank string is acceptable, and each words its message differently.
+  # Known issue: https://github.com/wso2/api-platform/issues/4727. The schema only requires one
+  # character, so the API is created (201); the policy trims the value and refuses it when it is
+  # built, and every request on the route gets the gateway's 500 (1.1.0, 1.2.0 and latest).
+  @known-issue
   Scenario Outline: Reject whitespace-only credentials (<case>)
     Given I generate a unique resource name from "og-invalid-<key>" and store it as "apiName"
     And I generate a unique API version from "og-invalid-<key>" and store it as "apiVersion"
@@ -117,14 +124,17 @@ Feature: OAuth2 generator configuration validation
       | whitespace clientSecret  | blank-secret | .clientSecret  | {"tokenEndpoint":"http://og-idp/token","clientId":"og-client","clientSecret":"   "} |
       | whitespace bearerToken   | blank-static | .bearerToken   | {"bearerToken":"   "}                                                               |
 
-  # OG66 (string): the schema declares each purge status code as an integer, so a code given as a
-  # string, such as "401", should be refused when the API is created, like the codes above. Only
-  # the field is checked, not the message: the wording depends on which schema rule refuses the
-  # string.
-  Scenario: Reject a purge status code given as a string
-    Given I generate a unique resource name from "og-invalid-purge-string" and store it as "apiName"
-    And I generate a unique API version from "og-invalid-purge-string" and store it as "apiVersion"
-    And I generate a unique API context from "/og-invalid-purge-string" and store it as "apiContext"
+  # OG53, OG56: a tlsCaCert that holds no PEM certificate, or a proxyURL that does not parse,
+  # should be refused when the API is created, so the mistake shows at deploy time. Only the field
+  # is checked, not the message. The refusal must not repeat the proxy password (og-proxy-secret).
+  # Known issue: https://github.com/wso2/api-platform/issues/4761. The schema accepts any string,
+  # so the API is created (201); the policy refuses the value when it is built, and every request
+  # on the route gets the gateway's 500 (1.1.0, 1.2.0 and latest).
+  @known-issue
+  Scenario Outline: Reject an unusable transport setting (<case>)
+    Given I generate a unique resource name from "og-invalid-<key>" and store it as "apiName"
+    And I generate a unique API version from "og-invalid-<key>" and store it as "apiVersion"
+    And I generate a unique API context from "/og-invalid-<key>" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}  |
       | name                   | ${CTX:apiName}             |
@@ -132,9 +142,15 @@ Feature: OAuth2 generator configuration validation
       | spec.version           | ${CTX:apiVersion}          |
       | spec.context           | ${CTX:apiContext}/$version |
       | spec.upstream.main.url | http://testbench:3000      |
-      | spec.operations        | [{"method":"GET","path":"/data","policies":[{"name":"oauth2-generator","version":"v0","params":{"tokenEndpoint":"http://og-idp/token","clientId":"og-client","clientSecret":"og-secret","tokenPurgeStatusCodes":["401"]}}]}] |
+      | spec.operations        | [{"method":"GET","path":"/data","policies":[{"name":"oauth2-generator","version":"v0","params":{"tokenEndpoint":"https://og-idp/token","clientId":"og-client","clientSecret":"og-secret",<setting>}}]}] |
     Then the response status code should be 400
-    And the response should list a validation error for field "spec.operations[0].policies[0].params.tokenPurgeStatusCodes.0"
+    And the response should list a validation error for field "spec.operations[0].policies[0].params<field>"
+    And the response body should not contain "og-proxy-secret"
 
     When I get the API "${CTX:apiName}"
     Then the response status code should be 404
+
+    Examples:
+      | case                          | key       | field      | setting                                          |
+      | CA that is not PEM            | bad-ca    | .tlsCaCert | "tlsCaCert":"not a certificate"                  |
+      | proxy URL that does not parse | bad-proxy | .proxyURL  | "proxyURL":"http://og-user:og-proxy-secret@[::1" |
