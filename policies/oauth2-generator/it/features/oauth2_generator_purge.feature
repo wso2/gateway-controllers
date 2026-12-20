@@ -28,8 +28,8 @@ Feature: OAuth2 generator token purge on a backend rejection
   #
   # The backend at port 3000 replies with the request it received. A ?statusCode=<code> query
   # parameter makes it reply with that status, which is how a scenario makes the backend reject a
-  # request. Each operation has its own cached token, so the rejection is sent to
-  # the same operation as the requests before and after it.
+  # request. Each operation has its own cached token, so the rejection is sent to the same
+  # operation as the requests before and after it.
   #
   # The token endpoint is the testbench oauth2 service. It lists every token request it answered
   # in /debug/stats, and numbers the tokens it issues: mock-token-1-issued-<time>, then

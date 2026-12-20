@@ -165,4 +165,3 @@ Feature: OAuth2 generator logs, analytics and auth context
     And I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 404
-

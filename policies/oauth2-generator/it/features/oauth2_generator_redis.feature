@@ -99,13 +99,11 @@ Feature: OAuth2 generator shared token cache in Redis
       | memory, the default cache | memory | memory   | 2      |
 
   # OG44: the token endpoint leaves out expires_in (omitExpiresIn=true), so the policy gives the
-  # token the life set by defaultTokenTTL before it saves it to Redis. /first and /second have
-  # the same settings, and /second can only get /first's token from Redis. With 1h, /second
-  # reuses token 1: the entry was saved and is still valid. With 1m, shorter than the 5-minute
-  # expiry buffer, /second must not trust the entry and fetches token 2: the entry carries the
-  # 1-minute life. An entry saved with no expiry would count as never expiring, and /second
-  # would take token 1 in both examples. Only the 1h example can show that the entry reached
-  # Redis, because no operation trusts a 1-minute entry.
+  # token the life set by defaultTokenTTL before it saves it to Redis. /first and /second have the
+  # same settings, and /second can only get /first's token from Redis. With 1h, /second reuses token
+  # 1: the entry was saved and is still valid. With 1m, shorter than the 5-minute expiry buffer,
+  # /second fetches token 2: an entry saved without an expiry would have been reused. Only the 1h
+  # example can show that the entry reached Redis, because no operation trusts a 1-minute entry.
   Scenario Outline: Save a token without expires_in to Redis with the life set by defaultTokenTTL (<case>)
     Given I generate a unique resource name from "og-redis-ttl-<key>" and store it as "apiName"
     And I generate a unique API version from "og-redis-ttl-<key>" and store it as "apiVersion"

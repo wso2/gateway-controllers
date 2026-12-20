@@ -441,12 +441,12 @@ Feature: OAuth2 generator token endpoint failures
   # OG36: The policy reads at most 1 MiB of a token response, so a huge reply cannot fill the
   # gateway's memory. No token service sends a reply that large, so the echo backend (port 3000)
   # stands in for the token endpoint: it answers with a JSON copy of the request, body included.
-  # The policy adds every tokenRequestParams field to its token request, so long padding fields
-  # make the reply as long as we choose. The value step makes at most 1024 KiB, which alone is too
-  # close to the limit, so the same 600 KiB value fills two fields (about 1.2 MiB of reply). Both
-  # cases give the client a 502, so the policy's error line tells them apart: an oversized reply
-  # is refused for its size, while the small reply (the control) is read in full and refused
-  # because it has no access_token. A last request to /open shows the gateway still serves.
+  # The policy adds every tokenRequestParams field to its token request, so long padding fields make
+  # the reply as long as we choose. The step that generates the padding makes at most 1024 KiB, too
+  # close to the limit on its own, so the same 600 KiB value fills two fields (about 1.2 MiB of
+  # reply). Both cases give the client a 502, so the policy's error line tells them apart: an
+  # oversized reply is refused for its size, while the small reply (the control) is read in full and
+  # refused because it has no access_token. A last request to /open shows the gateway still serves.
   # Retries are off, so each case makes one token request.
   Scenario Outline: Refuse a token response larger than 1 MiB (<case>)
     Given I generate a unique resource name from "og-err-big-<key>" and store it as "apiName"
