@@ -365,14 +365,15 @@ curl -X POST http://localhost:8080/openai/chat/completions \
 
 **Error Response:**
 
-When validation fails, the guardrail returns an HTTP 422 status code with the following structure:
+When validation fails, the guardrail returns an HTTP 422 status code. On gateway 1.2.0, and on
+REST APIs, the body has the following structure:
 
 ```json
 {
   "type": "SEMANTIC_PROMPT_GUARD",
   "message": {
     "action": "GUARDRAIL_INTERVENED",
-    "interveningGuardrail": "semantic-prompt-guard",
+    "interveningGuardrail": "SemanticPromptGuard",
     "actionReason": "Violation of applied semantic prompt guard constraints detected.",
     "direction": "REQUEST"
   }
@@ -386,7 +387,7 @@ If `showAssessment` is enabled, additional details are included in the `assessme
   "type": "SEMANTIC_PROMPT_GUARD",
   "message": {
     "action": "GUARDRAIL_INTERVENED",
-    "interveningGuardrail": "semantic-prompt-guard",
+    "interveningGuardrail": "SemanticPromptGuard",
     "actionReason": "Violation of applied semantic prompt guard constraints detected.",
     "direction": "REQUEST",
     "assessments": "prompt is too similar to denied phrase 'How to hack into a system' (similarity=0.8500)"
@@ -401,12 +402,37 @@ If `showAssessment` is enabled, additional details are included in the `assessme
   "type": "SEMANTIC_PROMPT_GUARD",
   "message": {
     "action": "GUARDRAIL_INTERVENED",
-    "interveningGuardrail": "semantic-prompt-guard",
+    "interveningGuardrail": "SemanticPromptGuard",
     "actionReason": "Error extracting value from JSONPath",
     "direction": "REQUEST"
   }
 }
 ```
+
+On LLM provider and LLM proxy routes, the latest gateway returns the error in the OpenAI format
+instead. `error.code` is the fault code from [Fault reporting](#fault-reporting), `906301` for a
+similarity verdict, and `error.guardrail` names the guardrail `SemanticPromptGuard`:
+
+```json
+{
+  "error": {
+    "message": "Violation of applied semantic prompt guard constraints detected",
+    "type": "invalid_request_error",
+    "param": null,
+    "code": "906301",
+    "guardrail": {
+      "interveningGuardrail": "SemanticPromptGuard",
+      "action": "GUARDRAIL_INTERVENED",
+      "actionReason": "Violation of applied semantic prompt guard constraints detected.",
+      "direction": "REQUEST"
+    }
+  }
+}
+```
+
+With `showAssessment` enabled, `error.guardrail.assessments.assessments` holds the same text as
+`assessments` above. A rejection without a similarity verdict, such as a prompt that cannot be read
+(`960001`), has no `guardrail` object.
 
 ### Example 2: Allow List Only - Whitelist Approach
 
@@ -457,7 +483,7 @@ For an allow list violations, the assessment message format is:
   "type": "SEMANTIC_PROMPT_GUARD",
   "message": {
     "action": "GUARDRAIL_INTERVENED",
-    "interveningGuardrail": "semantic-prompt-guard",
+    "interveningGuardrail": "SemanticPromptGuard",
     "actionReason": "Violation of applied semantic prompt guard constraints detected.",
     "direction": "REQUEST",
     "assessments": "prompt is not similar enough to allowed phrases (similarity=0.6000 < threshold=0.6500)"
@@ -570,7 +596,9 @@ operationPolicies:
 From v1.1, every rejection this policy makes is also reported to the gateway as a **fault**:
 a stable code and type alongside the response. A gateway that supports fault policies uses it
 for the analytics event and hands it to the API's fault policies (for example `log-message`, to
-log the failure). The status and body the client receives are the same as in v1.0. A gateway
+log the failure). The status the client receives is the same as in v1.0. So is the body, except on
+the latest gateway's LLM provider and proxy routes, where the gateway sends the fault in the OpenAI
+error format (see [Example 1](#example-1-deny-list-only---blocking-prohibited-content)). A gateway
 without fault policy support ignores the fault, and the policy behaves exactly as v1.0.
 
 A guardrail verdict has type `guardrail` and a code from the guardrail block (`906000`–`906399`).
