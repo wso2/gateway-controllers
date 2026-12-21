@@ -207,11 +207,6 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("> [!WARNING]", report())
         self.assertNotIn("> [!WARNING]", report(integration=None, integration_incomplete=True))
 
-    def test_the_footer_names_main_only_from_a_commit_id(self):
-        self.assertIn("Compared with `main` at `8923aa0d049b`.", report(base_unit=UNIT, base_sha="8923aa0d049b385f"))
-        self.assertIn("Compared with `main`. Changes", report(base_unit=UNIT, base_sha="`evil`"))
-        self.assertIn("The coverage of `main` was not found", report())
-
     def test_many_passing_policies_fold_into_one_line(self):
         lines = [f"{MOD}/p{i:02d}/p.go:1.1,2.1 5 1" for i in range(20)]
         unit = profile(*lines)

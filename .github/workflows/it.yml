@@ -301,13 +301,21 @@ jobs:
 
       # The coverage-report job below writes the pull request comment from it. The outcome of the
       # suites goes with it: a failed block left its counters out, so the figures are incomplete.
+      - name: Record the outcome of the suites
+        if: always() && matrix.coverage && steps.coverage.outcome == 'success'
+        env:
+          OUTCOME: ${{ steps.suites.outcome }}
+        run: echo "$OUTCOME" > gateway-controllers/coverage/suites-outcome
+
       - name: Upload the integration coverage
         if: always() && matrix.coverage && steps.coverage.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: integration-coverage-${{ steps.suites.outcome }}
-          path: gateway-controllers/coverage/coverage.txt
+          name: integration-coverage
+          path: |
+            gateway-controllers/coverage/coverage.txt
+            gateway-controllers/coverage/suites-outcome
           retention-days: 7
 
       - name: Warn when the Codecov token is missing
@@ -405,16 +413,16 @@ jobs:
           name: unit-coverage
           path: pr/unit
 
-      # Named integration-coverage-<outcome of the suites>; only the coverage leg uploads one.
+      # Only the coverage leg uploads it.
       - name: Download the integration coverage
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: integration-coverage-*
+          name: integration-coverage
           path: pr/integration
 
       # The coverage of main from the last coverage.yml run that succeeded on it. Without it the
-      # comment shows no changes, and says so.
+      # comment shows no changes.
       - name: Download the coverage of main
         continue-on-error: true
         env:
@@ -423,28 +431,29 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p main
-          read -r id sha < <(gh run list -R "$REPO" --workflow coverage.yml --branch main --status success \
-            --limit 1 --json databaseId,headSha --jq '.[0] | "\(.databaseId) \(.headSha)"')
+          id="$(gh run list -R "$REPO" --workflow coverage.yml --branch main --status success \
+            --limit 1 --json databaseId --jq '.[0].databaseId')"
           gh run download "$id" -R "$REPO" -n coverage-main-unit -D main || true
           gh run download "$id" -R "$REPO" -n coverage-main-integration -D main || true
-          echo "$sha" > main/sha
 
       - name: Write the pull request comment
         run: |
           set -euo pipefail
           git diff -U0 HEAD^1 HEAD -- policies > pr.diff
-          # The artifact may be extracted into a folder named after it or straight into pr/integration.
-          integration="$(find pr/integration -name coverage.txt 2>/dev/null | head -n 1 || true)"
+          integration=""
           incomplete=""
-          if [ -n "$integration" ] && ! ls -d pr/integration/integration-coverage-success >/dev/null 2>&1; then
-            incomplete="--integration-incomplete"
+          if [ -f pr/integration/coverage.txt ]; then
+            integration=pr/integration/coverage.txt
+            if [ "$(cat pr/integration/suites-outcome 2>/dev/null || true)" != "success" ]; then
+              incomplete="--integration-incomplete"
+            fi
           fi
           mkdir -p comment
           python3 scripts/coverage/pr-comment.py \
             --unit pr/unit/unit.txt --unit-results pr/unit/unit-results.json \
             --integration "$integration" --diff pr.diff $incomplete \
             --base-unit main/unit.txt --base-unit-results main/unit-results.json \
-            --base-integration main/coverage.txt --base-sha "$(cat main/sha 2>/dev/null || true)" \
+            --base-integration main/coverage.txt \
             > comment/comment.md
           cat comment/comment.md >> "$GITHUB_STEP_SUMMARY"
 

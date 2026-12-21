@@ -39,7 +39,7 @@ Usage:
   pr-comment.py --unit coverage/unit.txt --unit-results coverage/unit-results.json \\
       --integration coverage/coverage.txt --diff pr.diff \\
       [--base-unit main/unit.txt --base-unit-results main/unit-results.json \\
-       --base-integration main/coverage.txt --base-sha <sha>] > comment.md
+       --base-integration main/coverage.txt] > comment.md
 """
 
 import argparse
@@ -188,10 +188,6 @@ def safe_test(name):
     return re.sub(r"[^A-Za-z0-9_./-]", "?", name)[:100]
 
 
-def safe_sha(sha):
-    return sha[:12] if sha and re.fullmatch(r"[0-9a-f]{7,40}", sha) else ""
-
-
 def ranges(numbers):
     """Format line numbers as ranges, for example [88, 89, 90, 91, 140] as '88–91, 140'."""
     out, start, previous = [], None, None
@@ -235,12 +231,11 @@ def cell(profile, base, policy, missing):
 
 class Report:
     def __init__(self, unit, integration, results, diff, base_unit=None, base_integration=None,
-                 base_results=None, base_sha="", integration_incomplete=False):
+                 base_results=None, integration_incomplete=False):
         self.profiles = {"unit": unit, "integration": integration}
         self.bases = {"unit": base_unit, "integration": base_integration}
         self.results = results or {}
         self.base_results = base_results or {}
-        self.base_sha = safe_sha(base_sha)
         self.integration_incomplete = integration_incomplete and integration is not None
         self.changes = changed_lines(diff or "")
         self.touched = touched_policies(diff or "")
@@ -355,7 +350,6 @@ class Report:
             out.extend(self.table(rows, changed))
         out.extend(self.missed(changed))
         out.extend(self.every_policy())
-        out.append(self.footer())
         return "\n".join(out) + "\n"
 
     def verdict(self, rows):
@@ -486,25 +480,11 @@ class Report:
         out.extend(["", "</details>", ""])
         return out
 
-    def footer(self):
-        changes = ("Changes from `main` are in percentage points: green for an increase, red for a "
-                   "decrease.")
-        if self.base_sha:
-            compared = f"Compared with `main` at `{self.base_sha}`. {changes}"
-        elif any(self.bases.values()):
-            compared = f"Compared with `main`. {changes}"
-        else:
-            compared = "The coverage of `main` was not found, so changes are not shown."
-        return (f"<sub>{compared} **Unit tests**: the policy's Go unit tests (`go test`). "
-                "**Integration tests**: the policy's own integration suite, run against a gateway. "
-                "All figures are statement coverage, the share of Go statements that the tests run, as "
-                f"`go test -cover` reports it. Each policy must reach {MINIMUM:.0f}% with both.</sub>")
-
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for name in ("unit", "unit-results", "integration", "diff", "base-unit", "base-unit-results",
-                 "base-integration", "base-sha"):
+                 "base-integration"):
         parser.add_argument(f"--{name}", default="")
     parser.add_argument("--integration-incomplete", action="store_true",
                         help="the integration run had failures, so its counters are partial")
@@ -520,7 +500,6 @@ def main(argv):
         base_unit=load_profile(args.base_unit),
         base_integration=load_profile(args.base_integration),
         base_results=load_json(args.base_unit_results),
-        base_sha=args.base_sha,
         integration_incomplete=args.integration_incomplete,
     )
     sys.stdout.write(report.render())
