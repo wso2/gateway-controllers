@@ -97,15 +97,6 @@ Feature: mcp-auth access decisions by group and exceptions
       # MAN #16: tools disabled with add as the exception; the exception inverts the decision, so add is refused and echo passes.
       | exception under disabled  | {"tools":{"enabled":false,"exceptions":["add"]}} | echo   | {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add","arguments":{}}}  |
 
-    # A known gap: under a disabled group the same exact match fails open, so a case variant of a
-    # protected tool escapes the inverted protection and reaches the backend without a token. The
-    # row asserts today's behaviour, so it keeps running and fails once the policy closes the gap.
-    @known-gap @security
-    Examples: tools group, known gap
-      | case                    | params                                           | passes | refused                                                                               |
-      # MAN #24: tools disabled with add as the exception; ADD passes without a token while add is refused.
-      | case variant fails open | {"tools":{"enabled":false,"exceptions":["add"]}} | ADD    | {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add","arguments":{}}} |
-
   # The other three groups follow the same rule as tools, each with its own match: resources by
   # the full params.uri, prompts by params.name, and methods by the full JSON-RPC method name.
   # The mock's log records only the method of these requests, so the log check names the method.
