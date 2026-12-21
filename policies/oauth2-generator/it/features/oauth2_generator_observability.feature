@@ -165,3 +165,44 @@ Feature: OAuth2 generator logs, analytics and auth context
     And I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 404
+
+  # OG59: basic-auth then the policy, as in OG58, but the token request fails: the client secret
+  # is wrong, so the token endpoint refuses it and the client gets the policy's 502. The policy's
+  # entry, now marked not authenticated, must still keep basic-auth's entry, so the event must name
+  # og-user. Gateways up to 1.2.0 read the auth context for analytics only when the backend's
+  # reply comes back, so a request a policy stops is recorded with no user at all; this runs on
+  # newer gateways only.
+  Scenario: Keep the earlier auth policy's context when the token request fails
+    Given the gateway version satisfies ">1.2.0"
+    And I generate a unique resource name from "og-obs-context-fail" and store it as "apiName"
+    And I generate a unique API version from "og-obs-context-fail" and store it as "apiVersion"
+    And I generate a unique API context from "/og-obs-context-fail" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000      |
+      | spec.operations        | [{"method":"GET","path":"/open"},{"method":"GET","path":"/data","policies":[{"name":"basic-auth","version":"v1","params":{"username":"og-user","password":"og-pass"}},{"name":"oauth2-generator","version":"v0","params":{"tokenEndpoint":"${CTX:oauthTokenEndpoint}","clientId":"test-client","clientSecret":"definitely-the-wrong-secret"}}]}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 200
+    And I wait for the analytics collector to settle
+    And I reset the analytics collector
+
+    When I clear all headers
+    And I set header "Authorization" to "Basic b2ctdXNlcjpvZy1wYXNz"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/data"
+    Then the response status code should be 502
+    And the response should match the expected error response "oauth2-generator-invalid-client"
+    And the latest analytics event for path "${CTX:apiContext}/${CTX:apiVersion}" should have response status 502
+    And the analytics collector should have received 1 event
+    When I send a "GET" request to the "analytics" service at "/test/events"
+    Then the response status code should be 200
+    And the response body should match pattern "user_id.:.og-user."
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/open" until status 404
