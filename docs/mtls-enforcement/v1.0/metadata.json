@@ -1,0 +1,12 @@
+{
+  "name": "mtls-enforcement",
+  "displayName": "mTLS Enforcement",
+  "version": "1.0",
+  "provider": "Choreo Labs",
+  "categories": [
+    "Security",
+    "BFSI",
+    "PSD2"
+  ],
+  "description": "Requires the caller to present a client certificate, and rejects the request before authentication or the backend if none is there.\nIntended for APIs that are mutual-TLS by rule, such as Open Banking, where a caller who was never entitled to open the connection should be turned away before any token work is done."
+}
