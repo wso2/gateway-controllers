@@ -37,7 +37,7 @@ policies list in the API definition YAML.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `host` | string | Yes | The Host header value to set on the upstream request. Allowed characters: letters, digits, `-` and `.`. Length: 1-255. |
+| `host` | string | Yes | The Host header value to set on the upstream request. Allowed characters: letters, digits, `.`, `:`, and `-`. Length: 1-255. |
 
 ### Sample policy params
 
