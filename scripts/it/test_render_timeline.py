@@ -401,7 +401,7 @@ class RenderTests(unittest.TestCase):
 
     def test_a_blank_line_follows_the_summary_so_the_markdown_inside_renders(self):
         text = rt.render(report())
-        self.assertIn("</summary>\n\n", text)
+        self.assertIn("<summary>Time graph, CPU and RAM usage, and time per lane</summary>\n\n", text)
 
     def test_keeps_the_time_of_every_suite_in_a_collapsed_table(self):
         text = rt.render(report())
