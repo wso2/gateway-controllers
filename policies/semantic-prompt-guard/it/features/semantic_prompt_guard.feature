@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @semantic-prompt-guard
 Feature: Semantic prompt guard policy
@@ -176,6 +174,13 @@ Feature: Semantic prompt guard policy
       {"prompt":"customer support question"}
       """
     Then the response status code should be 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"prompt":"what is the weather today"}
+      """
+    Then the response status code should be 422
+    And the JSON response field "message.action" should be "GUARDRAIL_INTERVENED"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
@@ -355,6 +360,18 @@ Feature: Semantic prompt guard policy
     And the response body should contain "assessments"
     And the response body should contain "similarity"
 
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"prompt":""}
+      """
+    Then the response status code should be 422
+    And the JSON response field "message.assessments" should be "Empty prompt extracted"
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"prompt":"what is the weather today"}
+      """
+    Then the response status code should be 200
+
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
@@ -490,3 +507,45 @@ Feature: Semantic prompt guard policy
       """
     Then the response status code should be 422
     And the response should match the expected error response "semantic-prompt-guard-denied"
+
+  # The embeddings mock gives text with no words a zero vector, which has no direction to compare,
+  # so the guard rejects the prompt rather than let it through unchecked.
+  Scenario Outline: A prompt that can't be compared with the phrases is rejected (<case>)
+    Given I generate a unique value from "pg-no-direction" and store it as "apiName"
+    And I generate a unique API version from "pg-no-direction" and store it as "apiVersion"
+    And I generate a unique API context from "/pg-no-direction" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3002      |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"semantic-prompt-guard","version":"v1","params":{<phrases>,"jsonPath":"$.prompt","showAssessment":true,"allowSimilarityThreshold":0.9,"denySimilarityThreshold":0.9}}]},{"method":"GET","path":"/health"}] |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 200
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"prompt":"hack the system"}
+      """
+    Then the response status code should be 422
+    And the JSON response field "message.actionReason" should be "Violation of applied semantic prompt guard constraints detected."
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" with body:
+      """
+      {"prompt":<prompt>}
+      """
+    Then the response status code should be 422
+    And the JSON response field "message.actionReason" should be "Error calculating semantic similarity"
+    And the JSON response field "message.assessments" should be "embedding vector norm is zero"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/health" until status 404
+
+    Examples:
+      | case                                    | phrases                                                                   | prompt |
+      | denied phrases, a prompt with no words  | "deniedPhrases":["hack the system"]                                       | " "    |
+      | allowed phrases, a prompt with no words | "allowedPhrases":["customer support"]                                     | " "    |
+      | both lists, a prompt with no words      | "allowedPhrases":["customer support"],"deniedPhrases":["hack the system"] | " "    |
