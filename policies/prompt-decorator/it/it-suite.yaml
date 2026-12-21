@@ -42,6 +42,24 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      - name: prompt-decorator
+      - name: prompt-decorator-text
         features:
-          - features/prompt_decorator.feature
+          - features/prompt_decorator_text.feature
+      - name: prompt-decorator-messages
+        features:
+          - features/prompt_decorator_messages.feature
+      - name: prompt-decorator-errors
+        features:
+          - features/prompt_decorator_errors.feature
+      - name: prompt-decorator-validation
+        features:
+          - features/prompt_decorator_validation.feature
+      - name: prompt-decorator-scope
+        features:
+          - features/prompt_decorator_scope.feature
+      - name: prompt-decorator-lifecycle
+        features:
+          - features/prompt_decorator_lifecycle.feature
+      - name: prompt-decorator-chains
+        features:
+          - features/prompt_decorator_chains.feature
