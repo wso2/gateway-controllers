@@ -44,9 +44,8 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      # Gateway 1.2.0 refuses an MCP proxy with specVersion 2026-07-28, has no MCP request resolver,
-      # and neither runs an API's fault policies nor records a policy's fault in analytics; 1.1.0 is
-      # older still. So the mirrored-header and fault-policy scenarios need a newer gateway.
+      # Gateway 1.2.0 refuses an MCP proxy with specVersion 2026-07-28 and has no MCP request
+      # resolver; 1.1.0 is older still. So the mirrored-header scenarios need a newer gateway.
       - name: mcp-rewrite-policy
         tags: "gateway-version>1.2.0"
         features:
@@ -74,3 +73,19 @@ blocks:
       - name: mcp-rewrite-malformed
         features:
           - features/mcp_rewrite_malformed.feature
+
+  # The fault scenario waits for the analytics collector to settle, and the collector is shared by
+  # every runner of a block, so it has a block of its own where nothing else sends requests.
+  - name: mcp-rewrite-faults
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      # Gateway 1.2.0 refuses an MCP proxy with specVersion 2026-07-28, and neither runs an API's
+      # fault policies nor records a policy's fault in analytics; 1.1.0 is older still.
+      - name: mcp-rewrite-faults
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_rewrite_faults.feature
