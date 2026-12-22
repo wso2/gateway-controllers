@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -17,8 +17,8 @@
 # --------------------------------------------------------------------
 
 # The integration suite of the mcp-rewrite policy. Feature paths are relative to this directory.
-# Give a runner a tags entry, "gateway-version>=X.Y.Z", only when the policy needs a gateway release
-# newer than the oldest one tested.
+# Give a runner a tags entry, "gateway-version>X.Y.Z", only when its scenarios apply to some of the
+# gateway releases tested, not to all of them.
 
 suite: mcp-rewrite
 
@@ -34,18 +34,58 @@ defaults:
     propagation: 60s
 
 blocks:
+  # Every scenario creates its own MCP proxy under a unique name and context, so the runners share
+  # one gateway and run in parallel.
   - name: mcp-rewrite
-    parallel: 1
+    parallel: 7
     components:
       - name: platform-gateway
         db:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
+      # Gateway 1.2.0 refuses an MCP proxy with specVersion 2026-07-28 and has no MCP request
+      # resolver; 1.1.0 is older still. So the mirrored-header scenarios need a newer gateway.
       - name: mcp-rewrite-policy
         tags: "gateway-version>1.2.0"
         features:
           - features/mcp_rewrite.feature
+      # No gateway tag: the recorded 403 is the same on gateways 1.1.0, 1.2.0 and latest.
       - name: mcp-rewrite
         features:
           - features/mcp_rewrite_error_compatibility.feature
+      # No gateway tag: the deploy-time checks give the same answers on every gateway.
+      - name: mcp-rewrite-validation
+        features:
+          - features/mcp_rewrite_validation.feature
+      # Handshake-style requests and a version-neutral upstream path, so no version tag.
+      - name: mcp-rewrite-tools
+        features:
+          - features/mcp_rewrite_tools.feature
+      - name: mcp-rewrite-resources-prompts
+        features:
+          - features/mcp_rewrite_resources_prompts.feature
+      - name: mcp-rewrite-passthrough
+        features:
+          - features/mcp_rewrite_passthrough.feature
+      # Handshake-style requests, so no version tag: the rows whose answer depends on the MCP request
+      # resolver have one outline for gateways with it and one for gateways without it.
+      - name: mcp-rewrite-malformed
+        features:
+          - features/mcp_rewrite_malformed.feature
+
+  # The fault scenario waits for the analytics collector to settle, and the collector is shared by
+  # every runner of a block, so it has a block of its own where nothing else sends requests.
+  - name: mcp-rewrite-faults
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+      - name: testbench
+    runners:
+      # Gateway 1.2.0 refuses an MCP proxy with specVersion 2026-07-28, and neither runs an API's
+      # fault policies nor records a policy's fault in analytics; 1.1.0 is older still.
+      - name: mcp-rewrite-faults
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/mcp_rewrite_faults.feature

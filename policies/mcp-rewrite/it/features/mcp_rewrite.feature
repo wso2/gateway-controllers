@@ -1,6 +1,7 @@
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# --------------------------------------------------------------------
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -13,6 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+# --------------------------------------------------------------------
 
 @mcp-rewrite-policy
 Feature: MCP proxies rewritten by mcp-rewrite
@@ -145,6 +147,139 @@ Feature: MCP proxies rewritten by mcp-rewrite
     Then the response status code should be 400
     And the JSON response field "error.code" should be "-32020"
     And the response body should contain "Mcp-Name does not match the capability in the request body"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+  # MR41, MR42: a mirrored header that is missing, cannot be decoded, or names another method than
+  # the body is refused before the rewrite, with -32020 and a message naming what is wrong. An
+  # empty header value is how a step leaves a header out, since the 2026-07-28 request step always
+  # adds both. (A mismatched Mcp-Name is covered by the scenario above.)
+  Scenario Outline: mcp-rewrite refuses a request whose mirrored headers cannot be trusted (<case>)
+    Given I generate a unique resource name from "mcp-rw-headers" and store it as "mcpName"
+    And I generate a unique value from "mcp-rw-headers" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rw-headers" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rw-headers" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2026-07-28                |
+      | spec.upstream.url | http://testbench:3009/mcp |
+      | spec.policies     | [{"name":"mcp-rewrite","version":"v1","params":{"tools":[{"name":"sum","description":"Take the sum of two numbers","target":"add","inputSchema":"{\"type\":\"object\"}"}]}}] |
+    Then the response should be successful
+
+    And I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I set header "MCP-Protocol-Version" to "2026-07-28"
+    And I set header "Mcp-Method" to "tools/call"
+    And I set header "Mcp-Name" to "sum"
+    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
+      """
+      {"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"sum","arguments":{"a":1,"b":2},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"warmup","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}
+      """
+    And I clear all headers
+    And I authenticate using basic auth as "admin"
+
+    When I set header "<header>" to "<value>"
+    And I use the MCP Client to send a "tools/call" request for "sum" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
+    Then the response status code should be 400
+    And the JSON response field "error.code" should be "-32020"
+    And the response body should contain "<message>"
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+    Examples: untrusted mirrored headers
+      | case                        | header     | value          | message                                                                          |
+      # MR41: Mcp-Method names another method than the body, or is missing.
+      | Mcp-Method mismatched       | Mcp-Method | tools/list     | Mcp-Method does not match the method in the request body                         |
+      | Mcp-Method missing          | Mcp-Method |                | Mcp-Method header is missing, but a method is present in the request body        |
+      # MR42: Mcp-Name is missing or not decodable.
+      | Mcp-Name missing            | Mcp-Name   |                | Mcp-Name header is missing, but a capability name is present in the request body |
+      | Mcp-Name badly encoded      | Mcp-Name   | =?base64?!!!?= | Mcp-Name is not a decodable sentinel value                                       |
+
+  # MR43: Mcp-Name sent base64-encoded ("sum") agrees with the body, so the call is rewritten as
+  # with a plain header and the server, which checks the restated header, answers it.
+  Scenario: mcp-rewrite accepts and rewrites a base64-encoded Mcp-Name
+    Given I generate a unique resource name from "mcp-rw-b64" and store it as "mcpName"
+    And I generate a unique value from "mcp-rw-b64" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rw-b64" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rw-b64" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2026-07-28                |
+      | spec.upstream.url | http://testbench:3009/mcp |
+      | spec.policies     | [{"name":"mcp-rewrite","version":"v1","params":{"tools":[{"name":"sum","description":"Take the sum of two numbers","target":"add","inputSchema":"{\"type\":\"object\"}"}]}}] |
+    Then the response should be successful
+
+    And I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I set header "MCP-Protocol-Version" to "2026-07-28"
+    And I set header "Mcp-Method" to "tools/call"
+    And I set header "Mcp-Name" to "sum"
+    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
+      """
+      {"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"sum","arguments":{"a":1,"b":2},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"warmup","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}
+      """
+    And I clear all headers
+    And I authenticate using basic auth as "admin"
+
+    When I set header "Mcp-Name" to "=?base64?c3Vt?="
+    And I use the MCP Client to send a "tools/call" request for "sum" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
+    Then the response should be successful
+    And the response body should contain "The sum of 40 and 60 is 100."
+
+    When I clear all headers
+    And I authenticate using basic auth as "admin"
+    And I delete the MCP proxy "${CTX:mcpName}"
+    Then the response should be successful
+
+  # MR40: the target has a non-ASCII character, so the policy restates Mcp-Name base64-encoded. The
+  # testbench server does not decode the base64 form and refuses the request, but its answer quotes
+  # the Mcp-Name it received, which is the oracle here: "wëather" in base64, wrapped as
+  # =?base64?...?=, next to the rewritten name in the body.
+  Scenario: mcp-rewrite sends a non-ASCII target name base64-encoded in Mcp-Name
+    Given I generate a unique resource name from "mcp-rw-utf8" and store it as "mcpName"
+    And I generate a unique value from "mcp-rw-utf8" and store it as "mcpDisplayName"
+    And I generate a unique API version from "mcp-rw-utf8" and store it as "mcpVersion"
+    And I generate a unique API context from "/mcp-rw-utf8" and store it as "mcpContext"
+    When I create MCP proxy from "resources/templates/mcp.yaml" with values:
+      | apiVersion        | ${CTX:gatewaySpecVersion} |
+      | name              | ${CTX:mcpName}            |
+      | displayName       | ${CTX:mcpDisplayName}     |
+      | version           | ${CTX:mcpVersion}         |
+      | context           | ${CTX:mcpContext}         |
+      | specVersion       | 2026-07-28                |
+      | spec.upstream.url | http://testbench:3009/mcp |
+      | spec.policies     | [{"name":"mcp-rewrite","version":"v1","params":{"tools":[{"name":"sum","description":"Take the sum of two numbers","target":"add","inputSchema":"{\"type\":\"object\"}"},{"name":"weather","description":"Weather","target":"wëather","inputSchema":"{\"type\":\"object\"}"}]}}] |
+    Then the response should be successful
+
+    And I set header "Content-Type" to "application/json"
+    And I set header "Accept" to "application/json, text/event-stream"
+    And I set header "MCP-Protocol-Version" to "2026-07-28"
+    And I set header "Mcp-Method" to "tools/call"
+    And I set header "Mcp-Name" to "sum"
+    And I send a "POST" request to "${CTX:mcpContext}/mcp" until status 200 with body:
+      """
+      {"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"sum","arguments":{"a":1,"b":2},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"warmup","version":"1.0.0"},"io.modelcontextprotocol/clientCapabilities":{}}}}
+      """
+    And I clear all headers
+    And I authenticate using basic auth as "admin"
+
+    When I use the MCP Client to send a "tools/call" request for "weather" to "${CTX:mcpContext}/mcp" declaring MCP version "2026-07-28"
+    Then the response body should contain "Mcp-Name header value '=?base64?d8OrYXRoZXI=?='"
+    And the response body should contain "body value 'wëather'"
 
     When I clear all headers
     And I authenticate using basic auth as "admin"
