@@ -544,18 +544,35 @@ func buildTokenSource(p oauth2Params) (TokenSource, error) {
 		raw := tokenFetcherFunc(func(ctx context.Context) (*Token, error) {
 			return fetchClientCredentialsToken(ctx, httpClient, p, style)
 		})
-		return newReuseTokenSource(raw, p.expiryBuffer), nil
+		return newReuseTokenSource(withDefaultTTL(raw, p.defaultTokenTTL), p.expiryBuffer), nil
 
 	case GrantTypePassword:
 		raw := tokenFetcherFunc(func(ctx context.Context) (*Token, error) {
 			return fetchPasswordToken(ctx, httpClient, p, style)
 		})
-		return newReuseTokenSource(raw, p.expiryBuffer), nil
+		return newReuseTokenSource(withDefaultTTL(raw, p.defaultTokenTTL), p.expiryBuffer), nil
 
 	default:
 		// Unreachable - validateAndExtractParams already rejects any other value.
 		return nil, fmt.Errorf("unsupported grantType %q", p.grantType)
 	}
+}
+
+// withDefaultTTL gives a freshly fetched token an expiry when the token response omitted
+// expires_in, before any cache tier above it stores that token. reuseTokenSource treats a zero
+// Expiry as "never expires" (tokenFreshEnough), so bounding the token only in the outer cache left
+// the inner one serving the first token for the life of the gateway, and defaultTokenTTL with
+// nothing to bound.
+func withDefaultTTL(fresh TokenSource, ttl time.Duration) TokenSource {
+	return tokenFetcherFunc(func(ctx context.Context) (*Token, error) {
+		tok, err := fresh.Token(ctx)
+		if err != nil || tok == nil || !tok.Expiry.IsZero() {
+			return tok, err
+		}
+		fixed := *tok
+		fixed.Expiry = time.Now().Add(ttl)
+		return &fixed, nil
+	})
 }
 
 // tokenEndpointTransportKey identifies a distinct token-endpoint HTTP client configuration.
