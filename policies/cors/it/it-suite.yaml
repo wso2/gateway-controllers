@@ -51,3 +51,6 @@ blocks:
       - name: cors-preflight
         features:
           - features/cors_preflight.feature
+      - name: cors-origins
+        features:
+          - features/cors_origins.feature
