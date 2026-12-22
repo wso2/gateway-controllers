@@ -54,3 +54,6 @@ blocks:
       - name: cors-settings
         features:
           - features/cors_settings.feature
+      - name: cors-chains
+        features:
+          - features/cors_chains.feature
