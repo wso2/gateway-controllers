@@ -31,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -222,6 +223,12 @@ const (
 	// no line terminator at all would otherwise grow it without limit; past this
 	// the fragment is dropped with a warning rather than held.
 	maxPartialLineBytes = 64 * 1024
+
+	// maxPlaceholderSkips bounds the search for a placeholder that occurs in
+	// none of the values being masked (piiReplacements). A value can only
+	// contain so many candidates, so the search ends well inside this; the
+	// ceiling only stops a pathological set of values spinning.
+	maxPlaceholderSkips = 256
 
 	// SSE field names. The single space after the colon is optional in the
 	// specification — "data:{...}" and "data: {...}" are the same event — so
@@ -1767,10 +1774,91 @@ func (p *AWSBedrockGuardrailPolicy) piiReplacements(output *bedrockruntime.Apply
 		// Continue the numbering of any earlier attachment on the same request, so
 		// two attachments never hand out the same placeholder for different values.
 		counter := len(restored)
+		// A candidate is unusable if it occurs inside one of the values being
+		// masked, or if an earlier attachment on this request already handed it
+		// to a different value. The second check is what the first one makes
+		// necessary: skipping a candidate leaves a hole in the numbering, so
+		// len(restored) is no longer the next free index, and a later attachment
+		// starting there would mint a placeholder already in use -- two values
+		// sharing one placeholder, which restores as whichever replacement is
+		// ordered first.
+		unusable := func(candidate string) bool {
+			for _, m := range matches {
+				if strings.Contains(m.match, candidate) {
+					return true
+				}
+			}
+			for original, placeholder := range restored {
+				if placeholder == candidate || strings.Contains(original, candidate) {
+					return true
+				}
+			}
+			return false
+		}
+		// A value that contains a placeholder an earlier attachment already
+		// issued cannot be restored safely, and no choice of placeholder for it
+		// helps: restoring it writes that other placeholder into the text, and
+		// the next restore pass -- there are several -- replaces it with the
+		// value it stands for, splicing one of the request's values into the
+		// middle of another.
+		//
+		// unusable cannot rule this out when it matters. It vets the candidate
+		// being minted against the values in hand; the value at issue here was
+		// not among them when the other placeholder was minted, on an earlier
+		// attachment. Within one attachment it is ruled out, since every match
+		// is checked.
+		embedsIssued := func(value string) bool {
+			for _, placeholder := range restored {
+				if placeholder != "" && strings.Contains(value, placeholder) {
+					return true
+				}
+			}
+			return false
+		}
 		for _, m := range matches {
 			placeholder, ok := restored[m.match]
+			if !ok && embedsIssued(m.match) {
+				// Masked as its type, and left out of restored, exactly as an
+				// exhausted search is below: the value still leaves the request,
+				// and nothing will put it back to carry the other placeholder
+				// into the response. Once a value is in restored it stays safe,
+				// since unusable keeps any later placeholder out of it.
+				replacements = append(replacements, piiReplacement{match: m.match, replacement: "{" + m.entityType + "}"})
+				continue
+			}
 			if !ok {
+				// Skip a placeholder that occurs inside one of the values being
+				// masked. Restoring that value writes the placeholder back into
+				// the text, and a later restore pass -- there are several, over
+				// a flush, over the withheld buffer, and at delivery -- would
+				// replace it a second time, dropping one of the request's values
+				// into the middle of another. "x+EMAIL_0001@mail.com" is a valid
+				// address and a plausible EMAIL match, so this is not hypothetical.
+				//
+				// Each value rules out at most a handful of candidates and the
+				// counter only moves forward, so the skip ends; the ceiling is
+				// there so a pathological set of values cannot spin here.
 				placeholder = fmt.Sprintf("%s_%04x", m.entityType, counter)
+				for skipped := 0; skipped < maxPlaceholderSkips && unusable(placeholder); skipped++ {
+					counter++
+					placeholder = fmt.Sprintf("%s_%04x", m.entityType, counter)
+				}
+				if unusable(placeholder) {
+					// The search hit its ceiling on a candidate that is still
+					// unusable, so there is nothing here to commit: it is either
+					// embedded in a value, or already issued to a different one --
+					// and recording it would hand one placeholder to two values,
+					// which restores as whichever replacement is ordered first.
+					//
+					// Mask the value as its type instead. That keeps it out of the
+					// request just as a placeholder would, and leaving it out of
+					// restored is what makes the brace form safe to repeat: no
+					// restore pass looks for one, so two values masked this way
+					// never collide the way two numbered placeholders would. The
+					// cost is only that this value is not put back in the response.
+					replacements = append(replacements, piiReplacement{match: m.match, replacement: "{" + m.entityType + "}"})
+					continue
+				}
 				counter++
 				restored[m.match] = placeholder
 			}
@@ -1857,7 +1945,7 @@ func (p *AWSBedrockGuardrailPolicy) redactedFlush(
 		return flush, false, false
 	}
 
-	rewritten, changed = rewriteAcrossFrames(flush, rp.StreamingJsonPath, rewrites)
+	rewritten, changed = rewriteAcrossFrames(flush, rp.StreamingJsonPath, rewrites, true)
 
 	joined := extractSSEDeltaContent(rewritten, rp.StreamingJsonPath)
 	for _, r := range rewrites {
@@ -1905,10 +1993,20 @@ func (p *AWSBedrockGuardrailPolicy) restorePIIInResponse(originalContent string,
 	if len(maskedPIIEntities) == 0 {
 		return originalContent
 	}
+	return p.restoreReplacer(maskedPIIEntities).Replace(originalContent)
+}
+
+// restoreReplacer is the substitution restorePIIInResponse makes, as a replacer
+// a caller can build once and apply many times. Building one sorts the mappings
+// and compiles a trie, so a caller rewriting every frame of a buffer builds it
+// outside its loop rather than once per frame.
+func (p *AWSBedrockGuardrailPolicy) restoreReplacer(maskedPIIEntities map[string]string) *strings.Replacer {
 	if p.responseParams.DisablePIIRestore {
-		return maskPlaceholders(originalContent, maskedPIIEntities)
+		return placeholderReplacer(maskedPIIEntities, func(_, placeholder string) string {
+			return "{" + placeholderEntityType(placeholder) + "}"
+		})
 	}
-	return placeholderReplacer(maskedPIIEntities, func(original, _ string) string { return original }).Replace(originalContent)
+	return placeholderReplacer(maskedPIIEntities, func(original, _ string) string { return original })
 }
 
 // placeholderReplacer replaces each of the request's placeholders with what
@@ -2868,6 +2966,15 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 	pending, _ := respCtx.Metadata[p.stateKey(metaKeyPendingText)].(string)
 	held, _ := respCtx.Metadata[p.stateKey(metaKeyHeldBytes)].(string)
 	newText, unassessable := p.flushText(chunkStr, chunk.EndOfStream, respCtx, rp)
+
+	// A placeholder the upstream began in an earlier flush and finished in this
+	// one was whole in neither, so the restore above found nothing in either.
+	// Joined with what was withheld it is whole here, and this is the first
+	// point it exists to be put back. It has to happen before the assessment
+	// below or Bedrock scores "EMAIL_0000" -- or, where the batch boundary once
+	// fell inside it, a bare "EMAIL" -- instead of the address it stands for.
+	combinedText, combinedHeld := p.restoreAcrossFlushes(pending+newText, held+chunkStr, respCtx, rp)
+
 	if unassessable {
 		// A single data line too large to retain: its text can never be read, so
 		// delivering its bytes would release content no assessment has seen.
@@ -2884,24 +2991,23 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 			// released, as passthroughOnError promises: only the oversized line goes
 			// out unread. assessAndRelease resets that state and releases the
 			// oversized fragment with the batch.
-			return p.assessAndRelease(pending+newText, held+chunkStr, respCtx, rp, chunk)
+			return p.assessAndRelease(combinedText, combinedHeld, respCtx, rp, chunk)
 		}
 		return p.unassessableEnd(true)
 	}
 	unit := p.effectiveTextUnit()
 
 	// Assess and release everything once the stream ends; there is no later
-	// batch to carry into, and nothing may be left undelivered.
+	// batch to carry into, and nothing may be left undelivered. A placeholder
+	// prefix still held at this point goes out with it rather than being
+	// dropped: there is no next flush to complete it.
 	if chunk.EndOfStream {
-		return p.assessAndRelease(pending+newText, held+chunkStr, respCtx, rp, chunk)
+		return p.assessAndRelease(combinedText, combinedHeld, respCtx, rp, chunk)
 	}
 
 	// The withheld buffer has grown as far as it may. Reached by a stream whose
 	// events carry little or no assessable text, which never trips the character
 	// boundary below.
-	combinedText := pending + newText
-	combinedHeld := held + chunkStr
-
 	if len(combinedHeld) > maxHeldFlushBytes {
 		slog.Warn("AWSBedrockGuardrail: withheld response bytes reached the limit; assessing and releasing early",
 			"held_bytes", len(held), "limit", maxHeldFlushBytes, "pending_chars", len([]rune(pending)))
@@ -2912,7 +3018,9 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 		// frames carrying the trailing word stay withheld; when there is no
 		// boundary to cut at, or the frames after it are too large to keep,
 		// everything is released as before.
-		if batch, carry := splitAtWordBoundary(combinedText); batch != "" {
+		batch, carry := splitAtWordBoundary(combinedText)
+		batch, carry = p.holdTrailingPlaceholder(batch, carry, respCtx, rp)
+		if batch != "" {
 			assessedInHeld, _ := respCtx.Metadata[p.stateKey(metaKeyAssessedInHeld)].(int)
 			boundary := assessedInHeld + len([]rune(batch))
 			if release, retain, covered := splitHeldAtTextBoundary(combinedHeld, rp.StreamingJsonPath, boundary); release != "" && len(retain) <= maxCapRetainBytes {
@@ -2930,7 +3038,20 @@ func (p *AWSBedrockGuardrailPolicy) handleSSEStreamFlush(
 	// the frames whose text is wholly inside the batch and the straddling frame
 	// is retained. Withholding assessed text is harmless; releasing unassessed
 	// text is not.
-	if batch, carry := splitAtTextUnit(combinedText, unit, false); batch != "" {
+	batch, carry := splitAtTextUnit(combinedText, unit, false)
+	// Never end a batch part-way through a placeholder. "EMAIL" of "EMAIL_0000"
+	// is a fragment of a value this gateway minted, not text the model wrote,
+	// and assessing it alone is what sent Bedrock half a placeholder. Cutting at
+	// a word end already covers an ordinary stream, since a placeholder carries
+	// no whitespace; this closes the fallback where no boundary was found within
+	// the search distance and the cut lands at an arbitrary character.
+	//
+	// It is also what keeps metaKeyAssessedInHeld valid across the restore
+	// above: with no batch ever ending inside a placeholder, a placeholder that
+	// spans the junction lies wholly in the unassessed text, so restoring it
+	// cannot change the length of the assessed prefix the count refers to.
+	batch, carry = p.holdTrailingPlaceholder(batch, carry, respCtx, rp)
+	if batch != "" {
 		// Assessed characters already sitting in withheld frames count toward the
 		// boundary: they are not in the batch, but the frames carrying them are
 		// in held, so the walk has to account for them to reach the same point.
@@ -3161,24 +3282,101 @@ func (p *AWSBedrockGuardrailPolicy) rewriteHeld(
 
 // restoreHeld puts the request phase's placeholders back into withheld bytes.
 // Under redactPII nothing was masked to be restored.
+//
+// This is the last restore a delivered stream gets, and it sees more text than
+// restoreFlushFrames did: the withheld buffer spans every flush since the last
+// release, so a placeholder the upstream began in one flush and finished in the
+// next is whole here even though it was whole in neither flush alone.
 func (p *AWSBedrockGuardrailPolicy) restoreHeld(
 	heldBytes string,
 	respCtx *policy.ResponseStreamContext,
 	rp AWSBedrockGuardrailPolicyParams,
 ) string {
+	return p.restorePlaceholderFrames(heldBytes, respCtx, rp)
+}
+
+// restorePlaceholderFrames puts the request phase's placeholders back into the
+// frames of one buffer of event-stream bytes.
+//
+// The buffer's text is read as a whole and written back across the frames that
+// carry it (rewriteAcrossFrames), which is the only way a placeholder is found
+// at all: a model emits "EMAIL_0000" as several token events -- " email is
+// EMAIL" in one, "_0000" in the next -- so a restore that read one frame at a
+// time matched nothing and the client received the placeholder. Redaction has
+// always rewritten across frames for the same reason (redactedFlush); this is
+// the restore direction of it.
+//
+// Frames carrying a choice the policy does not read are outside that joined
+// text; the same pass restores them individually, having already decoded them.
+//
+// Under redactPII nothing was masked to a placeholder, so there is nothing to
+// restore.
+func (p *AWSBedrockGuardrailPolicy) restorePlaceholderFrames(
+	chunkStr string,
+	respCtx *policy.ResponseStreamContext,
+	rp AWSBedrockGuardrailPolicyParams,
+) string {
 	if rp.RedactPII {
-		return heldBytes
+		return chunkStr
 	}
 	maskedPII, ok := respCtx.Metadata[MetadataKeyPIIEntities].(map[string]string)
 	if !ok || len(maskedPII) == 0 {
-		return heldBytes
+		return chunkStr
 	}
-	if rewritten, changed := rewriteSSEDeltaContent(heldBytes, rp.StreamingJsonPath, func(frameText string) string {
-		return p.restorePIIInResponse(frameText, maskedPII)
-	}); changed {
-		return rewritten
+	return p.restorePlaceholderWalk(chunkStr, maskedPII, rp).out
+}
+
+// restorePlaceholderWalk is restorePlaceholderFrames as the single pass it is
+// made of, for a caller that also needs the text the pass read (restoredText).
+//
+// Frames of another choice are restored by the same pass rather than by one of
+// their own: it has already decoded every frame and already knows which ones
+// those are.
+func (p *AWSBedrockGuardrailPolicy) restorePlaceholderWalk(
+	chunkStr string,
+	maskedPII map[string]string,
+	rp AWSBedrockGuardrailPolicyParams,
+) frameWalk {
+	return rewriteFrames(chunkStr, rp.StreamingJsonPath, p.placeholderRestores(maskedPII),
+		false, p.restoreReplacer(maskedPII), maskedPII)
+}
+
+// placeholderRestores lists the request phase's placeholders as replacements
+// back to the values they stand for, longest placeholder first so a placeholder
+// that contains another is replaced whole.
+//
+// It is piiReplacements read backwards: the request turned each original into a
+// placeholder, and this turns each placeholder back into its original. Stating
+// it as a []piiReplacement is what lets a restore go through the same
+// across-frames rewriter the redaction path uses.
+//
+// Under response.restorePII false each placeholder maps to its type in braces
+// instead of the value it stands for, the same substitution restorePIIInResponse
+// makes on every other path. The across-frames rewriter is how a placeholder the
+// model split over several events is found at all, so without this the client's
+// own value would be written back into the frames on the one path that can see
+// it whole.
+func (p *AWSBedrockGuardrailPolicy) placeholderRestores(maskedPIIEntities map[string]string) []piiReplacement {
+	restores := make([]piiReplacement, 0, len(maskedPIIEntities))
+	for original, placeholder := range maskedPIIEntities {
+		if placeholder == "" {
+			continue
+		}
+		replacement := original
+		if p.responseParams.DisablePIIRestore {
+			replacement = "{" + placeholderEntityType(placeholder) + "}"
+		}
+		restores = append(restores, piiReplacement{match: placeholder, replacement: replacement})
 	}
-	return heldBytes
+	// Longest first, then by placeholder, so the order does not depend on map
+	// iteration and two runs rewrite a buffer identically.
+	sort.Slice(restores, func(i, j int) bool {
+		if len(restores[i].match) != len(restores[j].match) {
+			return len(restores[i].match) > len(restores[j].match)
+		}
+		return restores[i].match < restores[j].match
+	})
+	return restores
 }
 
 // errRedactionFailed marks the error body sent when a reported value could not
@@ -3399,32 +3597,210 @@ func (p *AWSBedrockGuardrailPolicy) releaseBytes(
 // flush is accumulated, assessed or split.
 //
 // releaseBytes still restores at delivery, which is not redundant: a placeholder
-// split across two flushes is in neither frame here and only becomes whole
-// later. That case is the documented limitation -- such a value reaches the
-// client without having been assessed -- and is unchanged by this.
+// split across two flushes is whole in neither flush here, and only becomes
+// whole in the withheld buffer that holds both. Such a value is assessed as the
+// placeholder rather than as the value it stands for -- the remaining
+// limitation -- but it is restored before it reaches the client.
 func (p *AWSBedrockGuardrailPolicy) restoreFlushFrames(
 	chunkStr string,
 	respCtx *policy.ResponseStreamContext,
 	rp AWSBedrockGuardrailPolicyParams,
 ) string {
+	return p.restorePlaceholderFrames(chunkStr, respCtx, rp)
+}
+
+// restoreAcrossFlushes restores placeholders that become whole only once this
+// flush is joined to what was withheld before it.
+//
+// restoreFlushFrames sees one flush, so a placeholder the upstream split across
+// two of them is whole in neither and is restored in neither. The withheld
+// buffer holds both halves, so this is the first point the whole placeholder
+// exists -- and it runs before the assessment rather than only at delivery, so
+// the text Bedrock scores is the value the client sent, never "EMAIL_0000" or a
+// fragment of one.
+//
+// Text and frames are restored together, with the same replacements, because
+// the release boundary is a character count walked over both (see
+// splitHeldAtTextBoundary) and a placeholder is a different length from the
+// value it stands for. Restoring one without the other puts the release point
+// in the wrong place.
+//
+// Re-running over bytes already restored is normally a no-op: a restored frame
+// holds no placeholder left to match. The exception is a value that contains
+// the text of another placeholder, which a second pass would replace again --
+// piiReplacements will not mint such a placeholder in the first place, which is
+// what makes the no-op hold.
+func (p *AWSBedrockGuardrailPolicy) restoreAcrossFlushes(
+	combinedText, combinedHeld string,
+	respCtx *policy.ResponseStreamContext,
+	rp AWSBedrockGuardrailPolicyParams,
+) (string, string) {
+	maskedPII, ok := placeholderMappings(respCtx, rp)
+	if !ok {
+		return combinedText, combinedHeld
+	}
+	// Nothing to join: no placeholder is whole in the joined text, so the walk
+	// over the withheld buffer below would rewrite nothing.
+	//
+	// The buffer spans every flush since the last release and is re-read in
+	// full on each one, so without this the cost of a flush grows with what is
+	// already withheld -- quadratic over a stream whose events carry little
+	// assessable text, which is what a response with logprobs is: it fills
+	// maxHeldFlushBytes long before it reaches a text unit.
+	//
+	// The joined text is where a placeholder split across flushes first exists
+	// whole -- that is this function's whole subject -- so testing it decides
+	// the question exactly. Frames outside it, those of a choice the policy does
+	// not read, are restored by restoreFlushFrames as each flush arrives, before
+	// its bytes ever join the buffer; a placeholder split across flushes of such
+	// a choice is not covered here either way.
+	if !containsPlaceholder(combinedText, maskedPII) {
+		return combinedText, combinedHeld
+	}
+	// A line flushText is still holding back is held back from this pass too.
+	//
+	// Such a line's bytes sit in combinedHeld while its text is in neither
+	// combinedText nor the assessment, and its JSON can be complete before its
+	// newline arrives -- so rewriteAcrossFrames would read it as a frame,
+	// rewrite it, and leave the copy in metaKeyPartialLine as it was. The next
+	// flush would rebuild the text from those stale bytes and assess the
+	// placeholder while the frames carried the value, which is the very split
+	// this function exists to close.
+	//
+	// The test is what flushText actually kept, not whether a trailing line
+	// looks incomplete. At end of stream, and on the unassessable paths,
+	// flushText consumes the line instead of retaining it: its text is in
+	// combinedText, so its frame has to be restored with the rest or the two
+	// disagree in the other direction.
+	//
+	// restoreFlushFrames needs none of this, since it runs before flushText and
+	// a line it rewrites is retained in its rewritten form.
+	complete, retained := combinedHeld, ""
+	if held, ok := respCtx.Metadata[p.stateKey(metaKeyPartialLine)].(string); ok && held != "" &&
+		strings.HasSuffix(combinedHeld, held) {
+		complete, retained = combinedHeld[:len(combinedHeld)-len(held)], held
+	}
+	walk := p.restorePlaceholderWalk(complete, maskedPII, rp)
+	if !walk.changed {
+		return combinedText, combinedHeld
+	}
+	return p.restoredText(walk, combinedText, maskedPII), walk.out + retained
+}
+
+// restoredText is combinedText with the same values put back that
+// restorePlaceholderFrames just put into the frames -- read back out of those
+// frames rather than substituted into the text.
+//
+// Reading it back is what keeps the two counts the same. The release boundary
+// is walked over the frames with frameText (splitHeldAtTextBoundary), which
+// strips a quote at either end of a frame's value (TextCleanRegex); a plain
+// substitution into the joined text does not. An original that begins or ends
+// with a quote and lands at a frame's edge therefore counted two characters
+// more in the text than in the walk, the walk ran behind, and a frame the
+// assessed batch did not cover was released -- unassessed text delivered,
+// which is the one thing withholding exists to prevent. Deriving the text from
+// the frames leaves one definition of it instead of two to keep in step.
+//
+// The assessed characters still sitting in withheld frames are not in
+// combinedText, so they are identified as the prefix of the frames' text that
+// combinedText is the tail of, and dropped again afterwards. That prefix holds
+// no placeholder -- it was restored before it was assessed -- so restoring
+// cannot change its length. Both of those are checked rather than assumed, and
+// a substitution into the text is the fallback if either does not hold.
+func (p *AWSBedrockGuardrailPolicy) restoredText(
+	walk frameWalk,
+	combinedText string,
+	maskedPII map[string]string,
+) string {
+	before, after := walk.before, walk.after
+	if !strings.HasSuffix(before, combinedText) {
+		return p.restorePIIInResponse(combinedText, maskedPII)
+	}
+	assessedPrefix := before[:len(before)-len(combinedText)]
+	if !strings.HasPrefix(after, assessedPrefix) {
+		return p.restorePIIInResponse(combinedText, maskedPII)
+	}
+	return after[len(assessedPrefix):]
+}
+
+// holdTrailingPlaceholder moves a trailing partial placeholder out of batch and
+// into carry, so no assessment reads a fragment of a value this gateway minted.
+//
+// Only a proper prefix of a placeholder actually in the request's mappings is
+// held, and at most one placeholder's worth of characters, so ordinary text is
+// never buffered on a guess -- "EMAIL" is held when EMAIL_0000 was minted and
+// not otherwise. A batch that is nothing but such a prefix becomes empty, and
+// the caller then withholds the flush and waits for the rest, which end of
+// stream and the withheld-bytes limit both override.
+func (p *AWSBedrockGuardrailPolicy) holdTrailingPlaceholder(
+	batch, carry string,
+	respCtx *policy.ResponseStreamContext,
+	rp AWSBedrockGuardrailPolicyParams,
+) (string, string) {
+	if batch == "" {
+		return batch, carry
+	}
+	maskedPII, ok := placeholderMappings(respCtx, rp)
+	if !ok {
+		return batch, carry
+	}
+	held := trailingPlaceholderPrefixBytes(batch, maskedPII)
+	if held == 0 {
+		return batch, carry
+	}
+	return batch[:len(batch)-held], batch[len(batch)-held:] + carry
+}
+
+// placeholderMappings returns the request phase's original-to-placeholder map,
+// and false when there is none to act on. redactPII mints no placeholder, so
+// there is nothing to restore or to hold a prefix of.
+func placeholderMappings(
+	respCtx *policy.ResponseStreamContext,
+	rp AWSBedrockGuardrailPolicyParams,
+) (map[string]string, bool) {
 	if rp.RedactPII {
-		return chunkStr
+		return nil, false
 	}
-	raw, exists := respCtx.Metadata[MetadataKeyPIIEntities]
-	if !exists {
-		return chunkStr
-	}
-	maskedPII, ok := raw.(map[string]string)
+	maskedPII, ok := respCtx.Metadata[MetadataKeyPIIEntities].(map[string]string)
 	if !ok || len(maskedPII) == 0 {
-		return chunkStr
+		return nil, false
 	}
-	rewritten, changed := rewriteSSEDeltaContent(chunkStr, rp.StreamingJsonPath, func(frameText string) string {
-		return p.restorePIIInResponse(frameText, maskedPII)
-	})
-	if !changed {
-		return chunkStr
+	return maskedPII, true
+}
+
+// trailingPlaceholderPrefixBytes returns, in bytes, the longest suffix of text
+// that is a proper prefix of one of the placeholders -- 5 for "...is EMAIL"
+// when EMAIL_0000 was minted. Zero when text does not end part-way through one.
+//
+// A whole placeholder is not a partial one: it is complete, restorable now, and
+// must not be held back.
+//
+// Only the last len(placeholder)-1 bytes of text can match, so text is read
+// from its tail rather than converted whole: at the withheld-bytes limit the
+// batch carries most of a 256 KiB buffer's text, and converting that to runes
+// to look at ten characters copied it for nothing.
+//
+// A prefix is cut on a rune boundary (RuneStart), so a batch never ends
+// part-way through a character even where a placeholder is not ASCII -- the
+// entity types AWS reports are, but nothing here depends on that.
+func trailingPlaceholderPrefixBytes(text string, maskedPII map[string]string) int {
+	longest := 0
+	for _, placeholder := range maskedPII {
+		limit := len(placeholder) - 1
+		if limit > len(text) {
+			limit = len(text)
+		}
+		for n := limit; n > longest; n-- {
+			if !utf8.RuneStart(placeholder[n]) {
+				continue // mid-character: not a prefix any batch may end on
+			}
+			if strings.HasSuffix(text, placeholder[:n]) {
+				longest = n
+				break
+			}
+		}
 	}
-	return rewritten
+	return longest
 }
 
 // effectiveTextUnit returns the batch size to assess at.
@@ -4563,16 +4939,61 @@ type sseTextFrame struct {
 // after it. Frames are kept -- one emptied of text still carries its event -- so
 // the stream keeps its shape and only the text changes. A frame whose text does
 // not change is passed through byte-for-byte.
-func rewriteAcrossFrames(chunkStr, streamingJsonPath string, replacements []piiReplacement) (string, bool) {
-	if len(replacements) == 0 {
-		return chunkStr, false
+//
+// stripLogprobs drops the log probabilities of a frame this rewrites. Masking
+// sets it: the tokens beside a masked value hold the value itself, so they go
+// with it. A restore does not, because the tokens there spell out the
+// placeholder, not the value, and dropping them would take log probabilities a
+// client asked for away for nothing -- the buffered restore keeps them too.
+func rewriteAcrossFrames(chunkStr, streamingJsonPath string, replacements []piiReplacement, stripLogprobs bool) (string, bool) {
+	walk := rewriteFrames(chunkStr, streamingJsonPath, replacements, stripLogprobs, nil, nil)
+	return walk.out, walk.changed
+}
+
+// frameWalk is what one pass over a buffer's frames produces: the buffer as the
+// pass left it, whether anything changed, and the assistant text the pass read
+// -- before and after its own rewrite.
+//
+// before and after are what extractSSEDeltaContent returns for the buffer on
+// either side of the rewrite, built by the walk that has already decoded every
+// frame rather than by walking the buffer twice more. A restore over the
+// withheld buffer needs both (restoredText), and that buffer is re-read on
+// every flush that completes a placeholder, so each pass saved is a pass saved
+// per flush. They are only meaningful when changed; a pass that rewrote nothing
+// leaves them empty.
+type frameWalk struct {
+	out     string
+	changed bool
+	before  string
+	after   string
+}
+
+// rewriteFrames is the one pass every across-frames rewrite is made of.
+//
+// otherChoice, when set, restores the frames the joined text excludes -- those
+// carrying a choice the policy does not read. They were a second walk of their
+// own, decoding every frame again to find the few this one skips; the frame is
+// already decoded here, and whether it reads another choice is already known.
+// maskedPII goes with it, to skip a frame holding no placeholder before paying
+// for a Replace that allocates whether or not it matches anything.
+func rewriteFrames(
+	chunkStr, streamingJsonPath string,
+	replacements []piiReplacement,
+	stripLogprobs bool,
+	otherChoice *strings.Replacer,
+	maskedPII map[string]string,
+) frameWalk {
+	if len(replacements) == 0 && otherChoice == nil {
+		return frameWalk{out: chunkStr}
 	}
 	lines := strings.Split(chunkStr, "\n")
 	tokens, _ := parseJSONPath(streamingJsonPath)
 	var (
 		frames []sseTextFrame
 		joined strings.Builder
+		before strings.Builder
 	)
+	otherChanged := false
 	for i, line := range lines {
 		carriage := strings.HasSuffix(line, "\r")
 		payload, prefix, ok := sseDataPayload(strings.TrimSuffix(line, "\r"))
@@ -4587,21 +5008,47 @@ func rewriteAcrossFrames(chunkStr, streamingJsonPath string, replacements []piiR
 			continue
 		}
 		value, err := utils.ExtractStringValueFromJsonpath([]byte(payload), streamingJsonPath)
-		if err != nil || value == "" || readsAnotherChoice(frame, tokens) {
+		if err != nil || value == "" {
 			continue // the same frames frameText reads, so the offsets agree
+		}
+		if readsAnotherChoice(frame, tokens) {
+			// Outside the joined text, so it contributes nothing to before or
+			// after and the offsets still agree. Restored here on its own: a
+			// placeholder lying whole in one such frame is found, one split
+			// across two of them is not, exactly as the separate pass managed.
+			if otherChoice == nil || !containsPlaceholder(value, maskedPII) {
+				continue
+			}
+			replacement := otherChoice.Replace(value)
+			if replacement == value {
+				continue
+			}
+			if rebuilt, ok := rebuildFrame(frame, streamingJsonPath, replacement, prefix, carriage); ok {
+				lines[i] = rebuilt
+				otherChanged = true
+			}
+			continue
 		}
 		frames = append(frames, sseTextFrame{line: i, prefix: prefix, carriage: carriage,
 			frame: frame, value: value, start: joined.Len()})
 		joined.WriteString(value)
+		before.WriteString(cleanFrameValue(value))
 	}
 
 	text := joined.String()
 	spans := findReplacementSpans(text, replacements)
 	if len(spans) == 0 {
-		return chunkStr, false
+		// No text frame changes, so after is before. Still a change overall when
+		// a frame of another choice was restored above.
+		if !otherChanged {
+			return frameWalk{out: chunkStr}
+		}
+		joinedText := before.String()
+		return frameWalk{out: strings.Join(lines, "\n"), changed: true, before: joinedText, after: joinedText}
 	}
 
 	changed := false
+	var after strings.Builder
 	first := 0 // first span that can still reach the current frame
 	for _, f := range frames {
 		start, end := f.start, f.start+len(f.value)
@@ -4629,87 +5076,58 @@ func rewriteAcrossFrames(chunkStr, streamingJsonPath string, replacements []piiR
 			b.WriteString(text[cursor:end])
 		}
 		replacement := b.String()
+		// after records what the frame ends up carrying, which is the original
+		// value whenever the rewrite is a no-op or does not go through -- the
+		// same text a second walk over the rewritten buffer would have read
+		// back out of it.
 		if replacement == f.value {
+			after.WriteString(cleanFrameValue(f.value))
 			continue
 		}
-		dropLogprobs(f.frame)
-		if err := utils.SetValueAtJSONPath(f.frame, streamingJsonPath, replacement); err != nil {
-			slog.Debug("AWSBedrockGuardrail: failed to set streaming value at JSONPath",
-				"jsonPath", streamingJsonPath, "error", err)
-			continue
+		if stripLogprobs {
+			dropLogprobs(f.frame)
 		}
-		encoded, err := encodeJSON(f.frame)
-		if err != nil {
-			slog.Debug("AWSBedrockGuardrail: failed to marshal rewritten SSE frame", "error", err)
+		rebuilt, ok := rebuildFrame(f.frame, streamingJsonPath, replacement, f.prefix, f.carriage)
+		if !ok {
+			after.WriteString(cleanFrameValue(f.value))
 			continue
-		}
-		rebuilt := f.prefix + string(encoded)
-		if f.carriage {
-			rebuilt += "\r"
 		}
 		lines[f.line] = rebuilt
+		after.WriteString(cleanFrameValue(replacement))
 		changed = true
 	}
-	if !changed {
-		return chunkStr, false
+	if !changed && !otherChanged {
+		return frameWalk{out: chunkStr}
 	}
-	return strings.Join(lines, "\n"), true
+	return frameWalk{out: strings.Join(lines, "\n"), changed: true,
+		before: before.String(), after: after.String()}
 }
 
-// rewriteSSEDeltaContent applies transform to the text at streamingJsonPath in
-// every data frame of chunkStr, returning the rewritten flush and whether
-// anything changed. A frame whose payload is not JSON, carries no text at that
-// path, or is unchanged by transform is passed through byte-for-byte.
-func rewriteSSEDeltaContent(chunkStr string, streamingJsonPath string, transform func(string) string) (string, bool) {
-	lines := strings.Split(chunkStr, "\n")
-	changed := false
-
-	for i, line := range lines {
-		carriage := strings.HasSuffix(line, "\r")
-		trimmed := strings.TrimSuffix(line, "\r")
-		payload, prefix, ok := sseDataPayload(trimmed)
-		if !ok {
-			continue
-		}
-		if t := strings.TrimSpace(payload); t == "" || t == sseDone {
-			continue
-		}
-
-		frame, ok := decodeFrame(payload)
-		if !ok {
-			continue
-		}
-		original, err := utils.ExtractStringValueFromJsonpath([]byte(payload), streamingJsonPath)
-		if err != nil {
-			continue
-		}
-		replacement := transform(original)
-		if replacement == original {
-			continue
-		}
-		if err := utils.SetValueAtJSONPath(frame, streamingJsonPath, replacement); err != nil {
-			slog.Debug("AWSBedrockGuardrail: failed to set streaming value at JSONPath",
-				"jsonPath", streamingJsonPath, "error", err)
-			continue
-		}
-		rewrittenPayload, err := encodeJSON(frame)
-		if err != nil {
-			slog.Debug("AWSBedrockGuardrail: failed to marshal rewritten SSE frame", "error", err)
-			continue
-		}
-
-		rebuilt := prefix + string(rewrittenPayload)
-		if carriage {
-			rebuilt += "\r"
-		}
-		lines[i] = rebuilt
-		changed = true
+// rebuildFrame writes replacement into frame at streamingJsonPath and returns
+// the data line carrying it, or false when the frame cannot be written back.
+func rebuildFrame(frame map[string]interface{}, streamingJsonPath, replacement, prefix string, carriage bool) (string, bool) {
+	if err := utils.SetValueAtJSONPath(frame, streamingJsonPath, replacement); err != nil {
+		slog.Debug("AWSBedrockGuardrail: failed to set streaming value at JSONPath",
+			"jsonPath", streamingJsonPath, "error", err)
+		return "", false
 	}
-
-	if !changed {
-		return chunkStr, false
+	encoded, err := encodeJSON(frame)
+	if err != nil {
+		slog.Debug("AWSBedrockGuardrail: failed to marshal rewritten SSE frame", "error", err)
+		return "", false
 	}
-	return strings.Join(lines, "\n"), true
+	rebuilt := prefix + string(encoded)
+	if carriage {
+		rebuilt += "\r"
+	}
+	return rebuilt, true
+}
+
+// cleanFrameValue is what frameText does to a frame's value once it has it, so
+// text joined inside rewriteFrames reads exactly as extractSSEDeltaContent
+// would have read it.
+func cleanFrameValue(value string) string {
+	return textCleanRegexCompiled.ReplaceAllString(value, "")
 }
 
 // decodeFrame decodes one data payload as a JSON object. Numbers are kept as

@@ -62,6 +62,41 @@ Feature: AWS Bedrock guardrail policy streamed responses
     Then the response should be successful
     And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
 
+  # The same restoration, with the placeholder split between two events 200 ms apart, so it arrives
+  # in two separate flushes and is whole in neither. The policy has to hold the "EMAIL" prefix back
+  # rather than assess a fragment of a value it minted itself, join it to the next flush, and
+  # restore the address before the guardrail reads it. A gateway that paces or buffers its flushes
+  # differently exercises a different join, which is why this runs on every tested gateway version.
+  Scenario: Return a masked value whose placeholder is split across two streamed events
+    Given I generate a unique value from "bedrock-stream-split" and store it as "apiName"
+    And I generate a unique API version from "bedrock-stream-split" and store it as "apiVersion"
+    And I generate a unique API context from "/bedrock-stream-split" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion} |
+      | name                   | ${CTX:apiName} |
+      | spec.displayName       | ${CTX:apiName} |
+      | spec.version           | ${CTX:apiVersion} |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3008/scripted |
+      | spec.operations        | [{"method":"POST","path":"/chat","policies":[{"name":"aws-bedrock-guardrail","version":"v1","params":{"region":"us-east-1","guardrailID":"test-guardrail-id","guardrailVersion":"DRAFT","awsAuth":{"authenticationType":"iam-user-access-key","awsAccessKeyID":"AKIATESTPERMANENT001","awsSecretAccessKey":"testPermanentSecretAccessKey000000000001"},"request":{"jsonPath":"$.messages[-1].content"},"response":{"enabled":true}}}]}] |
+    Then the resource creation response should indicate successful deployment
+
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 200 with body:
+      """
+      {"messages":[{"role":"user","content":"Contact jane.doe@example.com"}],"x_testbench_reply":{"events":[{"choices":[{"index":0,"delta":{"content":"I will write to EMAIL"}}]},{"choices":[{"index":0,"delta":{"content":"_0000 today."}}]},"data: [DONE]"],"eventDelayMs":200}}
+      """
+    Then the response header "Content-Type" should contain "text/event-stream"
+    And the response body should contain "jane.doe@example.com"
+    And the response body should contain " today."
+    And the response body should contain "data: [DONE]"
+    # Neither the whole placeholder nor the fragment either flush carried on its own.
+    And the response body should not contain "EMAIL"
+    And the response body should not contain "GUARDRAIL_INTERVENED"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
+
   # streamingTextUnitChars is 100, so the first sentence is validated on its own and the event with
   # the address is split between two parts. The padding event pushes the withheld bytes past what
   # the gateway holds before it hands the stream to the policy.
