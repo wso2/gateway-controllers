@@ -109,7 +109,7 @@ func GetPolicy(
 		cfg.Encoding = "base64"
 	}
 	if v, ok := params["delimiter"].(string); ok {
-		cfg.Delimiter = v // allow empty delimiter (concatenation without separator)
+		cfg.Delimiter = v
 	}
 	if raw, ok := params["signedContent"]; ok {
 		tokens, err := parseSignedContent(raw)
@@ -117,6 +117,16 @@ func GetPolicy(
 			return nil, fmt.Errorf("hmac-signer: invalid signedContent: %w", err)
 		}
 		cfg.SignedContent = tokens
+	}
+
+	// An empty delimiter with more than one signed component produces ambiguous canonical
+	// strings: bytes can be moved across a component boundary without changing the joined
+	// result, so a valid signature for one request also verifies a different one.
+	if cfg.Delimiter == "" && len(cfg.SignedContent) > 1 {
+		return nil, fmt.Errorf(
+			"hmac-signer: delimiter must not be empty when more than one component is signed " +
+				"(use a delimiter such as \"\\n\" or \"|\" to keep component boundaries unambiguous)",
+		)
 	}
 
 	return &HmacSignerPolicy{cfg: cfg}, nil
@@ -212,8 +222,29 @@ func (p *HmacSignerPolicy) OnRequestBody(
 			components = append(components, requestID)
 		case strings.HasPrefix(token, tokenHeaderPfx):
 			name := strings.TrimPrefix(token, tokenHeaderPfx)
+			vals := reqCtx.Headers.Get(name)
+			// A header that appears more than once cannot be signed unambiguously:
+			// the policy signs vals[0] but forwards all values, so a backend that
+			// reads any value other than the first verifies a string we never signed.
+			if len(vals) > 1 {
+				slog.Warn("hmac-signer: signed header appears more than once, rejecting request",
+					"header", name, "count", len(vals))
+				return policy.ImmediateResponse{
+					StatusCode: 400,
+					Headers:    map[string]string{"content-type": "application/json"},
+					Body: []byte(`{"error":"bad_request","message":"signed header ` +
+						`must not appear more than once: ` + name + `"}`),
+					IsFault: true,
+					Fault: &policy.FaultDetails{
+						Code:      "AMBIGUOUS_HEADER",
+						Type:      "HMAC_SIGNER",
+						Direction: policy.DirectionRequest,
+						Message:   "signed header appears more than once: " + name,
+					},
+				}
+			}
 			val := ""
-			if vals := reqCtx.Headers.Get(name); len(vals) > 0 {
+			if len(vals) == 1 {
 				val = vals[0]
 			}
 			components = append(components, val)

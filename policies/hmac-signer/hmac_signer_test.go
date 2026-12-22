@@ -653,3 +653,104 @@ func TestOnRequestBody_Token_Header_LiveValue(t *testing.T) {
 		t.Errorf("header token: got %q, want %q (should use live value 'tenant-a', not snapshot value 'evil')", got, want)
 	}
 }
+
+// ─── security: empty-delimiter ambiguity ──────────────────────────────────────
+
+func TestGetPolicy_EmptyDelimiter_SingleComponent_OK(t *testing.T) {
+	// A single signed component with delimiter "" is unambiguous — no boundary to confuse.
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"secret":        "key",
+		"delimiter":     "",
+		"signedContent": []interface{}{"body"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for single component with empty delimiter: %v", err)
+	}
+}
+
+func TestGetPolicy_EmptyDelimiter_MultipleComponents_ReturnsError(t *testing.T) {
+	// Two or more components with delimiter "" allow bytes to be shuffled across the
+	// boundary without changing the concatenated string — the same signature validates
+	// two different requests.
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"secret":        "key",
+		"delimiter":     "",
+		"signedContent": []interface{}{"method", "path"},
+	})
+	if err == nil {
+		t.Fatal("expected error: empty delimiter with multiple signed components is ambiguous")
+	}
+}
+
+// ─── security: duplicate signed header ───────────────────────────────────────
+
+// makeMultiValueHeaders builds a Headers object where one header carries multiple values.
+func makeMultiValueHeaders(key string, vals []string, rest map[string]string) *policy.Headers {
+	m := make(map[string][]string, len(rest)+1)
+	m[key] = vals
+	for k, v := range rest {
+		m[k] = []string{v}
+	}
+	return policy.NewHeaders(m)
+}
+
+func TestOnRequestBody_DuplicateSignedHeader_Rejected(t *testing.T) {
+	p := &HmacSignerPolicy{cfg: PolicyConfig{
+		Secret: "key", OutputHeader: defaultOutputHeader,
+		Algorithm: defaultAlgorithm, Encoding: defaultEncoding,
+		SignedContent: []string{"header:x-tenant-id"},
+		Delimiter:     defaultDelimiter,
+	}}
+
+	// x-tenant-id appears twice — signing only the first value while forwarding both
+	// means a backend reading the second value verifies a string the gateway never signed.
+	reqCtx := &policy.RequestContext{
+		SharedContext: &policy.SharedContext{Metadata: map[string]interface{}{}},
+		Headers:       makeMultiValueHeaders("x-tenant-id", []string{"tenant-a", "tenant-b"}, map[string]string{}),
+		Body:          nil,
+		Downstream: &policy.DownstreamContext{
+			Request: &policy.DownstreamRequest{
+				Headers: makeMultiValueHeaders("x-tenant-id", []string{"tenant-a", "tenant-b"}, map[string]string{}),
+				Method:  "GET",
+				Path:    "/",
+			},
+		},
+	}
+
+	action := p.OnRequestBody(context.Background(), reqCtx, nil)
+	if _, ok := action.(policy.ImmediateResponse); !ok {
+		t.Fatalf("expected ImmediateResponse for duplicate signed header, got %T", action)
+	}
+	resp := action.(policy.ImmediateResponse)
+	if resp.StatusCode != 400 {
+		t.Errorf("expected status 400, got %d", resp.StatusCode)
+	}
+}
+
+func TestOnRequestBody_DuplicateUnsignedHeader_Passes(t *testing.T) {
+	// A header that appears twice but is NOT in signedContent must not trigger the check.
+	p := &HmacSignerPolicy{cfg: PolicyConfig{
+		Secret: "key", OutputHeader: defaultOutputHeader,
+		Algorithm: defaultAlgorithm, Encoding: defaultEncoding,
+		SignedContent: []string{tokenBody},
+		Delimiter:     defaultDelimiter,
+	}}
+
+	reqCtx := &policy.RequestContext{
+		SharedContext: &policy.SharedContext{Metadata: map[string]interface{}{}},
+		Headers:       makeMultiValueHeaders("x-forwarded-for", []string{"1.2.3.4", "5.6.7.8"}, map[string]string{}),
+		Body:          &policy.Body{Content: []byte("data"), Present: true},
+		Downstream: &policy.DownstreamContext{
+			Request: &policy.DownstreamRequest{
+				Headers: makeMultiValueHeaders("x-forwarded-for", []string{"1.2.3.4", "5.6.7.8"}, map[string]string{}),
+				Method:  "GET",
+				Path:    "/",
+			},
+		},
+	}
+
+	action := p.OnRequestBody(context.Background(), reqCtx, nil)
+	if _, ok := action.(policy.UpstreamRequestModifications); !ok {
+		t.Fatalf("expected UpstreamRequestModifications for non-signed duplicate header, got %T", action)
+	}
+}
