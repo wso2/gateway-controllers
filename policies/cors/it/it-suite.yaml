@@ -48,3 +48,6 @@ blocks:
       - name: cors-actual-requests
         features:
           - features/cors_actual_requests.feature
+      - name: cors-preflight
+        features:
+          - features/cors_preflight.feature
