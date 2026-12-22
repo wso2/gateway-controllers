@@ -45,10 +45,7 @@ blocks:
       - name: sentence-count-guardrail-range
         features:
           - features/sentence_count_guardrail_range.feature
-      # Punctuation separated by spaces is counted as extra sentences in a request, so scenarios
-      # tagged @known-issue are skipped. Known issue: https://github.com/wso2/api-platform/issues/4600
       - name: sentence-count-guardrail-counting
-        tags: "~@known-issue"
         features:
           - features/sentence_count_guardrail_counting.feature
       - name: sentence-count-guardrail-errors
