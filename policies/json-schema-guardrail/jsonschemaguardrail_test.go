@@ -389,6 +389,66 @@ func TestValidatePayloadV2_NormalAndInvert(t *testing.T) {
 	}
 }
 
+func TestExtractValueFromJSONPathForSchema_KeepsNumberDigits(t *testing.T) {
+	payload := []byte(`{"order":{"amount":100.000000000000001,"id":1234567890123456789,"list":[0.1,1e400]}}`)
+
+	got, err := extractValueFromJSONPathForSchema(payload, "$.order")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{`"amount":100.000000000000001`, `"id":1234567890123456789`, `1e400`} {
+		if !strings.Contains(string(got), want) {
+			t.Fatalf("expected extracted JSON to contain %s, got %s", want, got)
+		}
+	}
+
+	if _, err := extractValueFromJSONPathForSchema([]byte(`{"a":1} {"b":2}`), "$.a"); err == nil {
+		t.Fatalf("expected an error for data after the top-level value")
+	}
+}
+
+// With a jsonPath the policy decodes the body before validating. Numbers must be validated
+// with their original digits, so a value that rounds into range as a float64 is still blocked.
+func TestValidatePayloadV2_JSONPathNumberPrecision(t *testing.T) {
+	p := &JSONSchemaGuardrailPolicy{}
+
+	tests := []struct {
+		name    string
+		schema  string
+		payload string
+		allowed bool
+	}{
+		{"maximum at bound", `{"type":"number","maximum":100}`, `{"order":{"amount":100}}`, true},
+		{"maximum just past bound", `{"type":"number","maximum":100}`, `{"order":{"amount":100.1}}`, false},
+		{"maximum past bound by 1e-15", `{"type":"number","maximum":100}`, `{"order":{"amount":100.000000000000001}}`, false},
+		{"minimum at bound", `{"type":"number","minimum":100}`, `{"order":{"amount":100}}`, true},
+		{"minimum below bound by 1e-15", `{"type":"number","minimum":100}`, `{"order":{"amount":99.999999999999999}}`, false},
+		{"integer accepts whole number", `{"type":"integer"}`, `{"order":{"amount":1}}`, true},
+		{"integer accepts 1.0", `{"type":"integer"}`, `{"order":{"amount":1.0}}`, true},
+		{"integer rejects 1.5", `{"type":"integer"}`, `{"order":{"amount":1.5}}`, false},
+		{"integer rejects 1.0000000000000001", `{"type":"integer"}`, `{"order":{"amount":1.0000000000000001}}`, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// The same schema and body, validated once through jsonPath and once against
+			// the whole body, must give the same verdict.
+			wrapped := `{"type":"object","properties":{"order":{"type":"object","properties":{"amount":` + tc.schema + `}}}}`
+			for _, params := range []JSONSchemaGuardrailPolicyParams{
+				{Schema: tc.schema, JsonPath: "$.order.amount"},
+				{Schema: wrapped},
+			} {
+				payload := []byte(tc.payload)
+				result := p.validatePayload(payload, params, false)
+				_, passed := result.(policy.UpstreamRequestModifications)
+				if passed != tc.allowed {
+					t.Fatalf("jsonPath=%q: allowed=%v, want %v (result %T)", params.JsonPath, passed, tc.allowed, result)
+				}
+			}
+		})
+	}
+}
+
 func TestValidatePayloadV2_JSONPathAndSchemaErrors(t *testing.T) {
 	p := &JSONSchemaGuardrailPolicy{}
 
