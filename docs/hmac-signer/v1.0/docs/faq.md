@@ -29,7 +29,7 @@ You can configure the signature to cover any combination of request components u
 | `method` | Uppercase HTTP method (`GET`, `POST`, `PUT`, …) |
 | `path` | Request path without query string, as received by the backend (API context stripped; upstream basePath prepended if set). Raw — percent-encoding is preserved, so `/a%2Fb` and `/a/b` produce different signatures. |
 | `query` | Raw query string without the leading `?` (empty when absent) |
-| `header:<name>` | First value of the named request header (empty string if absent) |
+| `header:<name>` | Value of the named request header (empty string if absent). **Rejected with HTTP 400 if the header appears more than once.** |
 | `request-id` | Per-request correlation ID. Gateway-generated, but a client can supply their own value via `x-request-id`. |
 
 For REST APIs, `signedContent: [method, path, body]` is a good starting point — it ensures that a valid signature for `POST /orders` cannot be replayed against `DELETE /orders` with the same body.
@@ -89,7 +89,8 @@ canonical = "\n".join([
     request.get_data(as_text=True),            # body (empty string if none)
 ])
 expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
-assert hmac.compare_digest(expected, request.headers["x-signature"])
+if not hmac.compare_digest(expected, request.headers["x-signature"]):
+    abort(401)  # always use constant-time compare; never raise on mismatch with assert (stripped by -O)
 ```
 
 Always use a constant-time comparison (`hmac.compare_digest` in Python, `crypto/subtle.ConstantTimeCompare` in Go) to avoid timing attacks.

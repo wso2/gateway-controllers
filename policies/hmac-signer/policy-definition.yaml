@@ -74,7 +74,8 @@ parameters:
           path            — request path without query string, as received by the backend
                             (API context stripped, upstream basePath prepended if set)
           query           — raw query string (empty string when absent)
-          header:<name>   — first value of a named request header (empty string if absent)
+          header:<name>   — value of a named request header (empty string if absent);
+                            rejected with HTTP 400 if the header appears more than once
           request-id      — gateway-generated per-request correlation ID
         Method, path, and query are from the pre-mutation downstream snapshot.
         Header values are from the live request (after earlier policies have run).
@@ -90,7 +91,9 @@ parameters:
       description: |
         String used to join signed-content components. Default is a newline ("\n"),
         which is safe because HTTP method, path, query, and header values cannot
-        contain a newline. Set to "" for direct concatenation (no separator).
+        contain a newline. An empty string ("") is valid only when signedContent
+        contains exactly one token; with multiple tokens it is rejected at load time
+        because component boundaries become ambiguous.
       default: "\n"
 
 systemParameters:

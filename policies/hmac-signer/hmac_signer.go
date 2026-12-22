@@ -91,7 +91,7 @@ func GetPolicy(
 	}
 
 	cfg := PolicyConfig{
-		Secret:        strings.TrimSpace(secret),
+		Secret:        secret,
 		OutputHeader:  defaultOutputHeader,
 		Algorithm:     defaultAlgorithm,
 		Encoding:      defaultEncoding,
@@ -117,6 +117,22 @@ func GetPolicy(
 			return nil, fmt.Errorf("hmac-signer: invalid signedContent: %w", err)
 		}
 		cfg.SignedContent = tokens
+	}
+
+	// Signing the output header itself is self-defeating: the policy overwrites that header
+	// after signing, so the backend receives a value the signer never covered.
+	for _, token := range cfg.SignedContent {
+		if strings.HasPrefix(token, tokenHeaderPfx) {
+			name := strings.ToLower(strings.TrimPrefix(token, tokenHeaderPfx))
+			if name == cfg.OutputHeader {
+				return nil, fmt.Errorf(
+					"hmac-signer: signedContent token %q names the output header %q — "+
+						"the policy overwrites that header after signing, so the backend "+
+						"cannot verify it; use a different header name for the signature",
+					token, cfg.OutputHeader,
+				)
+			}
+		}
 	}
 
 	// An empty delimiter with more than one signed component produces ambiguous canonical

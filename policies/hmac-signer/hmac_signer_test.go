@@ -754,3 +754,26 @@ func TestOnRequestBody_DuplicateUnsignedHeader_Passes(t *testing.T) {
 		t.Fatalf("expected UpstreamRequestModifications for non-signed duplicate header, got %T", action)
 	}
 }
+
+func TestGetPolicy_SignedHeaderMatchesOutputHeader_ReturnsError(t *testing.T) {
+	// signing the output header is self-defeating: the policy overwrites it after signing
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"secret":        "key",
+		"outputHeader":  "x-signature",
+		"signedContent": []interface{}{"header:x-signature"},
+	})
+	if err == nil {
+		t.Fatal("expected error: signedContent token names the output header")
+	}
+}
+
+func TestGetPolicy_SignedHeaderMatchesOutputHeader_CaseInsensitive(t *testing.T) {
+	_, err := GetPolicy(policy.PolicyMetadata{}, map[string]interface{}{
+		"secret":        "key",
+		"outputHeader":  "X-Signature",        // will be lowercased to x-signature
+		"signedContent": []interface{}{"header:X-Signature"},
+	})
+	if err == nil {
+		t.Fatal("expected error: case-insensitive match on output header name")
+	}
+}

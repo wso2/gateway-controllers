@@ -20,7 +20,7 @@ The signing key is configured as a gateway secret and loaded at deploy time — 
 | `algorithm` | `sha256`/`sha512` | no | `sha256` | HMAC hash algorithm. |
 | `encoding` | `hex`/`base64` | no | `hex` | Encoding for the digest bytes. |
 | `signedContent` | array | no | `["body"]` | Ordered list of content tokens whose values form the signed string. See **Signed content tokens** below. |
-| `delimiter` | string | no | `"\n"` | String used to join signed-content components. Must be non-empty. The default newline is recommended because HTTP method, path, query, and header values cannot contain a newline, making collisions impossible. |
+| `delimiter` | string | no | `"\n"` | String used to join signed-content components. The default newline is recommended because HTTP method, path, query, and header values cannot contain a newline, making collisions impossible. When signing more than one component, the delimiter must be non-empty; an empty string is only valid when `signedContent` has a single entry. |
 
 ### Signed content tokens
 
@@ -32,7 +32,7 @@ Each entry in `signedContent` resolves to a string value; the values are joined 
 | `method` | Uppercase HTTP method: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, … |
 | `path` | Request path without query string, **as received by the backend**: the API context prefix is stripped and the upstream `basePath` is prepended if one is configured. The raw path is signed (percent-encoding preserved), so `/a%2Fb` and `/a/b` produce different signatures — the backend must not decode the path before verifying. |
 | `query` | Raw query string without the leading `?` (empty string when absent). |
-| `header:<name>` | First value of the named request header (empty string if the header is absent). |
+| `header:<name>` | Value of the named request header (empty string if absent). **Rejected with HTTP 400 if the header is present more than once** — a multiply-valued header cannot be signed unambiguously. |
 | `request-id` | Per-request correlation ID (`SharedContext.RequestID`). The gateway generates this ID but a client can supply their own value via `x-request-id`; if they do, the gateway keeps it. For replay protection the backend should track seen IDs and reject duplicates. |
 
 **Method, path, and query are read from the pre-mutation downstream snapshot.** Header values are read from the live request (after earlier policies have run), so the signature covers what the backend actually receives — including headers the gateway adds, such as a subscription plan or a billing customer ID.
@@ -101,7 +101,8 @@ canonical = "\n".join([
     request.get_data(as_text=True),
 ])
 expected = hmac.new(shared_secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
-assert hmac.compare_digest(expected, request.headers["x-signature"])
+if not hmac.compare_digest(expected, request.headers["x-signature"]):
+    abort(401)  # always use constant-time compare; never raise on mismatch with assert (stripped by -O)
 ```
 
 ---
