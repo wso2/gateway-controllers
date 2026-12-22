@@ -40,7 +40,19 @@ var managementCollections = map[cleanup.Kind]string{
 	cleanup.KindCertificate:         certificatesCollection,
 	cleanup.KindSecret:              "/secrets",
 	cleanup.KindSubscriptionPlan:    "/subscription-plans",
+	KindBackend:                     "/backends",
 }
+
+// KindBackend is a gateway-wide Backend (kind: Backend). The gateway refuses to delete one
+// while a deployed API names it as a fixed target, so the sweep removes every API first; and a
+// Backend's tls block can name a certificate, which the gateway refuses to delete while it is
+// named, so the Backend goes before the certificates (cleanup.KindCertificate, order 80). That
+// puts it before the LLM proxies and providers too (orders 82 and 84), which can also name a
+// Backend in a policy: a scenario that does so must delete that proxy or provider itself, or the
+// sweep's delete of the Backend is refused (409) and reported as a leak. The
+// framework version this module pins has no Backend kind; wso2/api-platform#4265 adds
+// cleanup.KindBackend with the same name and order, so switch to it when that release is pinned.
+var KindBackend = cleanup.Kind{Name: "backend", Order: 79}
 
 // RegisterDeleters registers how the cleanup sweep deletes each resource kind a gateway
 // scenario creates, through the management API of the topology's platform-gateway. A resource

@@ -1594,6 +1594,23 @@ func TestAdminResourceKindsHaveDeleters(t *testing.T) {
 	require.Equal(t, cleanup.KindSubscriptionPlan, plan.kind)
 }
 
+// A gateway-wide Backend is created through its own collection, swept by the management API, and
+// swept after every API: the gateway refuses to delete a Backend a deployed API names as a fixed
+// target.
+func TestBackendResourceKindIsSweptAfterAPIs(t *testing.T) {
+	backend, ok := resourceKinds["Backend"]
+	require.True(t, ok, "the Backend step kind is registered")
+	require.Equal(t, "Backend", backend.declared)
+	require.Equal(t, "/backends", backend.collection)
+
+	kind, ok := cleanupKindForCollection(backend.collection)
+	require.True(t, ok)
+	require.Equal(t, KindBackend, kind)
+	require.Equal(t, "/backends", managementCollections[KindBackend])
+	require.Greater(t, KindBackend.Order, cleanup.KindAPI.Order)
+	require.Less(t, KindBackend.Order, cleanup.KindGateway.Order)
+}
+
 // agentTestBase is a Base whose data plane is one test server.
 type agentTestBase struct {
 	url     string
@@ -5094,4 +5111,46 @@ func TestMCPSDKCloseStepEndsTheSession(t *testing.T) {
 	require.ErrorContains(t, gateway.mcpSDKClose(ctx), "closing the MCP SDK client")
 	require.Equal(t, int32(2), deletes.Load())
 	require.ErrorContains(t, gateway.mcpSDKHandshakeShouldBe(ctx, "initialize"), "no MCP SDK session is open")
+}
+
+// A Backend's name can stay in the config dump after the Backend is deleted, so its delete sets
+// no expectation. It doesn't clear one either: an API with the same name keeps its own, so the
+// dump wait still covers that API. Other deletes still wait for the name to vanish.
+func TestADeletedBackendLeavesNoDumpExpectation(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	expectDeletedInDump(ctx, collBackends, "never-created")
+	_, set := tcontext.Get(ctx, keyDumpExpectations)
+	require.False(t, set, "deleting a Backend set a config dump expectation")
+
+	expectInDump(ctx, "orders-eu", true) // an API that shares the Backend's name
+	expectInDump(ctx, "orders-mcp", true)
+	expectDeletedInDump(ctx, collBackends, "orders-eu")
+	expectDeletedInDump(ctx, collMCPProxies, "orders-mcp")
+
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"orders-eu": true, "orders-mcp": false}, v)
+}
+
+// The controller's config dump lists APIs, so a Backend no API names yet never appears in it:
+// creating or updating one sets no expectation, where creating any other resource does.
+func TestACreatedBackendSetsNoDumpExpectation(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	expectAfterMutation(ctx, http.MethodPost, collBackends, "orders-eu", true)
+	expectAfterMutation(ctx, http.MethodPut, collBackends, "orders-eu", true)
+	_, set := tcontext.Get(ctx, keyDumpExpectations)
+	require.False(t, set, "a Backend was expected in the config dump")
+
+	expectAfterMutation(ctx, http.MethodPost, collMCPProxies, "orders-mcp", true)
+	expectAfterMutation(ctx, http.MethodDelete, collAgents, "orders-agent", false)
+	expectAfterMutation(ctx, http.MethodDelete, collBackends, "orders-eu", false)
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"orders-mcp": true, "orders-agent": false}, v)
 }
