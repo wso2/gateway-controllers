@@ -42,9 +42,6 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
-      - name: cors
-        features:
-          - features/cors.feature
       - name: cors-actual-requests
         features:
           - features/cors_actual_requests.feature
@@ -54,3 +51,6 @@ blocks:
       - name: cors-origins
         features:
           - features/cors_origins.feature
+      - name: cors-settings
+        features:
+          - features/cors_settings.feature
