@@ -380,6 +380,29 @@ class RenderTests(unittest.TestCase):
         self.assertIn("| 1 | 2 | 2m 0s | 2m 0s | 100% |", text)
         self.assertIn("| 2 | 2 | 2m 20s | 2m 20s | 100% |", text)
 
+    def test_keeps_the_graphs_and_the_lane_table_in_one_collapsed_section(self):
+        text = rt.render(report(samples=SAMPLES, cores=4))
+        opening = "<details>\n<summary>Time graph, CPU and RAM usage, and time per lane</summary>"
+        self.assertEqual(1, text.count(opening))
+        self.assertNotIn("<details open", text)
+        start = text.index(opening)
+        end = text.index("</details>", start)
+        section = text[start:end]
+        # the Gantt chart, the CPU and RAM charts, their load table and the lane table are all inside it
+        self.assertEqual(3, section.count("```mermaid"))
+        self.assertIn("#### Machine during the run", section)
+        self.assertIn("| Cores | RAM |", section)
+        self.assertIn("#### Time per lane", section)
+        # the summary line, the facts and the heading stay visible, and the other tables follow it
+        self.assertLess(text.index("| Time of all blocks added up |"), start)
+        self.assertEqual(text.index("<details>"), start)
+        self.assertGreater(text.index("<summary>Time per block</summary>"), end)
+        self.assertGreater(text.index("<summary>Time per suite</summary>"), end)
+
+    def test_a_blank_line_follows_the_summary_so_the_markdown_inside_renders(self):
+        text = rt.render(report())
+        self.assertIn("<summary>Time graph, CPU and RAM usage, and time per lane</summary>\n\n", text)
+
     def test_keeps_the_time_of_every_suite_in_a_collapsed_table(self):
         text = rt.render(report())
         self.assertIn("<summary>Time per suite</summary>", text)
