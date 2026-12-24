@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -16,10 +16,12 @@
 # specific language governing permissions and limitations
 # under the License.
 # --------------------------------------------------------------------
-"""Generate the per-policy Codecov components in codecov.yml from the policy Go modules.
+"""Generate the per-policy Codecov components in codecov.yml from the policy modules.
 
 One component per policy module: policies/<name> and, for a major version released beside v1,
-policies/<name>/v<N> (component id <name>-v<N>). The list is written between the
+policies/<name>/v<N> (component id <name>-v<N>). A policy module is a Go module (go.mod) or a Python
+policy (policy-definition.yaml beside a pyproject.toml or a policy.py), whose coverage the Python
+executor reports (scripts/coverage/python-coverage-profile.py). The list is written between the
 BEGIN/END GENERATED markers of codecov.yml; the rest of the file is hand-written.
 
 A policy that has a nested version module owns only its own files: its component lists the
@@ -41,14 +43,20 @@ BEGIN = "    # >>> BEGIN GENERATED POLICY COMPONENTS (scripts/coverage/generate-
 END = "    # <<< END GENERATED POLICY COMPONENTS"
 
 
+def is_python_policy(filenames):
+    return "policy-definition.yaml" in filenames and ("pyproject.toml" in filenames or "policy.py" in filenames)
+
+
 def policy_modules():
-    """Return the repository-relative directory of every policy Go module, sorted."""
+    """Return the repository-relative directory of every policy module, Go or Python, sorted."""
     modules = []
     for dirpath, dirnames, filenames in os.walk(POLICIES):
         # An "it" directory is the integration suite, a separate module that is not policy code.
         dirnames[:] = sorted(d for d in dirnames if d != "it" and not d.startswith("."))
-        if "go.mod" in filenames:
+        if "go.mod" in filenames or is_python_policy(filenames):
             modules.append(os.path.relpath(dirpath, ROOT).replace(os.sep, "/"))
+            if "go.mod" not in filenames:
+                dirnames[:] = []  # a Python policy's folders are its own source and tests
     return sorted(modules)
 
 
