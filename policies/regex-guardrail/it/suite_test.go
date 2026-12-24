@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -27,7 +27,13 @@ import (
 	"github.com/wso2/gateway-controllers/policies/regex-guardrail/it/steps"
 )
 
-var config = suite.Config{Register: steps.Register}
+// The chain scenarios use prompt-decorator, and the fault scenarios use error-response-formatter
+// and log-message as fault policies. A suite run directly with go test builds only the policy
+// under test, so they are listed to be built into that gateway too.
+var config = suite.Config{
+	Register:   steps.Register,
+	Companions: []string{"prompt-decorator", "error-response-formatter", "log-message"},
+}
 
 func TestMain(m *testing.M) {
 	suite.Main(m, config)
