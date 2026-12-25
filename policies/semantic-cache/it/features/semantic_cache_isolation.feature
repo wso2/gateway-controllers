@@ -133,14 +133,15 @@ Feature: Semantic cache caller isolation
     Then the response should be successful
     And I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat/completions" until status 404
 
-  # SC4: The key manager reads the application from client_id. The upstream echoes X-Caller, so a
-  # hit shows whose entry was served.
+  # SC4: The key manager reads the application from client_id. Both tokens have the same subject, so
+  # only the application tells the callers apart. The upstream echoes X-Caller, so a hit shows whose
+  # entry was served.
   Scenario: Two applications each get their own cache entry for the same prompt
     Given I generate a unique value from "sc-two-apps" and store it as "apiName"
     And I generate a unique API version from "sc-two-apps" and store it as "apiVersion"
     And I generate a unique API context from "/sc-two-apps" and store it as "apiContext"
     And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=alice,client_id=${CTX:apiName}-a" and store it as "tokenA"
-    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=bob,client_id=${CTX:apiName}-b" and store it as "tokenB"
+    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=alice,client_id=${CTX:apiName}-b" and store it as "tokenB"
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}  |
       | name                   | ${CTX:apiName}             |
@@ -204,7 +205,7 @@ Feature: Semantic cache caller isolation
     Given I generate a unique value from "sc-sources" and store it as "apiName"
     And I generate a unique API version from "sc-sources" and store it as "apiVersion"
     And I generate a unique API context from "/sc-sources" and store it as "apiContext"
-    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=someone-else,client_id=${CTX:apiName}" and store it as "appToken"
+    And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=${CTX:apiName},client_id=${CTX:apiName}" and store it as "appToken"
     And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=${CTX:apiName}" and store it as "subjectToken"
     And I get a JWT token from the mock JWKS server with issuer "http://testbench:3001/token" and claims "sub=,client_id=${CTX:apiName}" and store it as "credentialToken"
     When I create API from "resources/templates/rest-api.yaml" with values:
