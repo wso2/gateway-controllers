@@ -32,8 +32,10 @@ defaults:
     propagation: 60s
 
 blocks:
+  # Every scenario deploys its own API, and the cache keeps each API's entries apart, so the runners
+  # can share the gateway and Redis.
   - name: semantic-cache
-    parallel: 1
+    parallel: 7
     components:
       - name: platform-gateway
         db:
@@ -51,9 +53,96 @@ blocks:
         tags: "gateway-version>=1.2.0"
         features:
           - features/semantic_cache_isolation.feature
+      - name: semantic-cache-cacheability
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_cacheability.feature
+      - name: semantic-cache-request-text
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_request_text.feature
+      - name: semantic-cache-providers
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_providers.feature
+      - name: semantic-cache-validation
+        features:
+          - features/semantic_cache_validation.feature
       - name: semantic-cache
         features:
           - features/semantic_cache_error_compatibility.feature
+
+  # The gateway's own Jev settings, and debug logs that show the policy's decision. Every scenario
+  # deploys its own API, finds its log lines by that API's name and counts the Jev requests of its own
+  # partition, so the runners can share the gateway.
+  - name: semantic-cache-jev
+    parallel: 3
+    components:
+      - name: platform-gateway
+        overlay: overlays/jev.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      - name: semantic-cache-jev
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_jev.feature
+      - name: semantic-cache-jev-questions
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_jev_questions.feature
+      - name: semantic-cache-jev-failures
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_jev_failures.feature
+
+  # The fault scenario waits for the analytics collector to settle, and the collector is shared by
+  # every runner of a block, so it has a block of its own.
+  - name: semantic-cache-faults
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/gateway.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      # Gateway 1.2.0 neither runs an API's fault policies nor records a policy's fault in analytics.
+      - name: semantic-cache-faults
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/semantic_cache_faults.feature
+
+  # Stops Redis, which every runner of a block uses, so it has a block of its own.
+  - name: semantic-cache-redis-outage
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/gateway.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      - name: semantic-cache-redis-outage
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_redis_outage.feature
+
+  # Restarts the gateway runtime, so it has a block of its own.
+  - name: semantic-cache-restart
+    parallel: 1
+    components:
+      - name: platform-gateway
+        overlay: overlays/gateway.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      - name: semantic-cache-restart
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/semantic_cache_restart.feature
 
   # A gateway with no API key, so a cache hit shows the API's Azure identity authenticated. The
   # database plays no part in authentication, so this block runs on sqlite only.
