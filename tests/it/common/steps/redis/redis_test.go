@@ -25,20 +25,21 @@ import (
 	"testing"
 
 	"github.com/wso2/api-platform/tests/framework/core/catalog/infrastructure"
+	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
 )
 
-// fakeRedis returns a component whose docker CLI answers with err and records its calls.
-func fakeRedis(err error) (*Component, *[][]string) {
+// fakeRedis returns a component whose docker CLI answers with out and err and records its calls.
+func fakeRedis(out string, err error) (*Component, *[][]string) {
 	calls := &[][]string{}
 	return &Component{id: "abc123", docker: func(_ context.Context, args ...string) (string, error) {
 		*calls = append(*calls, args)
-		return "", err
+		return out, err
 	}}, calls
 }
 
 func TestStopAndStart(t *testing.T) {
 	ctx := context.Background()
-	c, calls := fakeRedis(nil)
+	c, calls := fakeRedis("", nil)
 	if err := c.start(ctx); err == nil {
 		t.Fatal("starting Redis that was never stopped should fail")
 	}
@@ -57,7 +58,7 @@ func TestStopAndStart(t *testing.T) {
 }
 
 func TestStopKeepingDataSavesFirst(t *testing.T) {
-	c, calls := fakeRedis(nil)
+	c, calls := fakeRedis("OK\n", nil)
 	if err := c.stop(context.Background(), " keeping its data"); err != nil {
 		t.Fatal(err)
 	}
@@ -75,12 +76,40 @@ func TestRedisNeedsATopology(t *testing.T) {
 	}
 }
 
-func TestFailedDockerCommandsAreReported(t *testing.T) {
-	for _, keepData := range []string{"", " keeping its data"} {
-		c, _ := fakeRedis(errors.New("docker is down"))
-		if err := c.stop(context.Background(), keepData); err == nil || c.stopped != "" {
-			t.Fatalf("a failed stop should be reported and not remembered: %v, %q", err, c.stopped)
+func TestFailedSaveLeavesRedisRunning(t *testing.T) {
+	for _, tc := range []struct {
+		out string
+		err error
+	}{
+		{err: errors.New("docker is down")},
+		{out: "ERR Background save already in progress\n"},
+	} {
+		c, calls := fakeRedis(tc.out, tc.err)
+		if err := c.stop(context.Background(), " keeping its data"); err == nil || c.stopped != "" || len(*calls) != 1 {
+			t.Fatalf("a failed save should be reported before Redis stops: %v, %q, %v", err, c.stopped, *calls)
 		}
+	}
+}
+
+func TestFailedStopCanBeStartedAgain(t *testing.T) {
+	c, _ := fakeRedis("", errors.New("docker timed out"))
+	if err := c.stop(context.Background(), ""); err == nil {
+		t.Fatal("a failed stop should be reported")
+	}
+	if c.stopped != "abc123" {
+		t.Fatalf("Redis may have stopped, so it should be remembered: %q", c.stopped)
+	}
+}
+
+func TestContainerIsRememberedPerTopology(t *testing.T) {
+	first, second := &frameworkruntime.Topology{}, &frameworkruntime.Topology{}
+	containers.Store(first, "abc123")
+	t.Cleanup(func() { containers.Delete(first) })
+	if id, err := (&Component{topo: first}).containerID(context.Background()); err != nil || id != "abc123" {
+		t.Fatalf("a later scenario of the block should find its container: %q, %v", id, err)
+	}
+	if id, err := (&Component{topo: second}).containerID(context.Background()); err == nil {
+		t.Fatalf("another block should not get the container %q", id)
 	}
 }
 

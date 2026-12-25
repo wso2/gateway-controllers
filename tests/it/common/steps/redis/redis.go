@@ -43,9 +43,9 @@ const (
 	dockerTimeout = 30 * time.Second
 )
 
-// containers maps the host port the framework published for Redis to the container behind it.
-// A container that is stopped and started again gets a new host port, while the framework keeps
-// reporting the first one, so a later scenario finds the container here.
+// containers maps a block's topology to its Redis container. A container that is stopped and started
+// again gets a new host port, while the framework keeps reporting the first one, so a later scenario
+// of the block finds the container here.
 var containers sync.Map
 
 // Component is one scenario's access to the block's Redis container.
@@ -88,15 +88,20 @@ func (c *Component) stop(ctx context.Context, keepData string) error {
 	}
 	if keepData != "" {
 		// Redis saves its data and indexes, so they are there again once it starts.
-		if _, err := c.CLI(ctx, "SAVE"); err != nil {
+		// redis-cli exits with 0 on an error reply too, so the reply is checked.
+		reply, err := c.CLI(ctx, "SAVE")
+		if err != nil {
 			return err
 		}
+		if reply = strings.TrimSpace(reply); reply != "OK" {
+			return fmt.Errorf("Redis did not save its data: %s", reply)
+		}
 	}
-	if _, err := c.docker(ctx, "stop", "--time", "1", id); err != nil {
-		return err
-	}
+	// Set before the command: one that fails or times out may still have stopped the container, and
+	// starting a running container does nothing.
 	c.stopped = id
-	return nil
+	_, err = c.docker(ctx, "stop", "--time", "1", id)
+	return err
 }
 
 // start starts the container stop stopped.
@@ -131,6 +136,10 @@ func (c *Component) containerID(ctx context.Context) (string, error) {
 	if c.topo == nil {
 		return "", fmt.Errorf("the scenario has no topology to find Redis in")
 	}
+	if id, found := containers.Load(c.topo); found {
+		c.id = id.(string)
+		return c.id, nil
+	}
 	instance, err := c.topo.Component(componentName)
 	if err != nil {
 		return "", err
@@ -138,10 +147,6 @@ func (c *Component) containerID(ctx context.Context) (string, error) {
 	port, err := instance.MappedPort(endpointName)
 	if err != nil {
 		return "", err
-	}
-	if id, found := containers.Load(port); found {
-		c.id = id.(string)
-		return c.id, nil
 	}
 	out, err := c.docker(ctx, "ps", "--quiet", "--filter", "publish="+strconv.Itoa(port))
 	if err != nil {
@@ -151,7 +156,7 @@ func (c *Component) containerID(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	containers.Store(port, id)
+	containers.Store(c.topo, id)
 	c.id = id
 	return id, nil
 }
