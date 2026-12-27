@@ -117,11 +117,11 @@ Feature: CORS policy on preflight requests
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
 
     Examples:
-      | case                           | key            | origin             | method | requestHeaders              |
-      | origin not allowed             | origin         | http://evil.com    | GET    | Content-Type                |
-      | method not allowed             | method         | http://example.com | PUT    | Content-Type                |
-      | header not allowed             | header         | http://example.com | GET    | Authorization               |
-      | one of two headers not allowed | one-of-two     | http://example.com | GET    | Content-Type, Authorization |
+      | case                           | key        | origin             | method | requestHeaders              |
+      | origin not allowed             | origin     | http://evil.com    | GET    | Content-Type                |
+      | method not allowed             | method     | http://example.com | PUT    | Content-Type                |
+      | header not allowed             | header     | http://example.com | GET    | Authorization               |
+      | one of two headers not allowed | one-of-two | http://example.com | GET    | Content-Type, Authorization |
 
   # COR06: A preflight may leave out Access-Control-Request-Headers when the request sends only
   # CORS-safelisted headers (such as Accept). A preflight from http://example.com for GET without
@@ -162,7 +162,8 @@ Feature: CORS policy on preflight requests
   # browser's CORS check, so it is an ordinary request, like a GET. It must reach the backend, which
   # replies 200 with the method it received; the "method" field shows the reply came from the
   # backend. The policy allows specific origins only, so the response carries no
-  # Access-Control-Allow-* headers.
+  # Access-Control-Allow-* headers. A GET from the allowed http://example.com is sent first, to show
+  # the policy is active on this API and adds CORS headers for an allowed origin.
   # Known issue https://github.com/wso2/api-platform/issues/4785: today the policy answers every
   # OPTIONS request itself with 204 and an empty body, so the request never reaches the backend.
   @known-issue
@@ -182,7 +183,13 @@ Feature: CORS policy on preflight requests
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 200
 
-    When I send a "OPTIONS" request to "${CTX:apiContext}/${CTX:apiVersion}/items"
+    When I set header "Origin" to "http://example.com"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items"
+    Then the response status code should be 200
+    And the response header "Access-Control-Allow-Origin" should be "http://example.com"
+
+    When I reset the request
+    And I send a "OPTIONS" request to "${CTX:apiContext}/${CTX:apiVersion}/items"
     Then the response status code should be 200
     And the JSON response field "method" should be "OPTIONS"
     And the response header "Access-Control-Allow-Origin" should not exist

@@ -19,7 +19,7 @@
 @cors
 Feature: CORS policy settings
   As an API developer
-  I want to tune which methods and headers browsers may use, credentials, preflight caching and forwarding
+  I want to set the methods, headers, credentials, preflight caching and forwarding of CORS
   So that the CORS answers of my API match how its web clients call it
 
   # A preflight is an OPTIONS request with Origin, Access-Control-Request-Method and, when the
@@ -187,12 +187,12 @@ Feature: CORS policy settings
       | case            | key     | params                                                             | maxAge |
       | left at default | default | {"allowedOrigins":["http://example.com"],"allowedMethods":["GET"]} | 3600   |
 
-  # COR34: forwardPreflight is true. A preflight from http://evil.com, an origin that is not
-  # allowed, must then be passed on to the backend instead of being answered by the policy: the
-  # backend replies 200 with the method it received, and the gateway adds no CORS headers. An
-  # allowed preflight on the same API is sent first: the policy still answers it itself, which
-  # also shows the configuration produces CORS headers.
-  Scenario: Forward a rejected preflight to the backend when forwardPreflight is on
+  # COR34 (forwarding on): forwardPreflight is true. A preflight from http://evil.com, an origin
+  # that is not allowed, must then be passed on to the backend instead of being answered by the
+  # policy: the backend replies 200 with the method it received, and the gateway adds no CORS
+  # headers. An allowed preflight on the same API is sent first: the policy still answers it itself,
+  # which also shows the configuration produces CORS headers.
+  Scenario: Forward a rejected preflight to the backend (forwarding on)
     Given I generate a unique value from "cor-forward-on" and store it as "apiName"
     And I generate a unique API version from "cor-forward-on" and store it as "apiVersion"
     And I generate a unique API context from "/cor-forward-on" and store it as "apiContext"
@@ -227,11 +227,11 @@ Feature: CORS policy settings
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
 
-  # COR34: forwardPreflight is false. A preflight from http://evil.com, an origin that is not
-  # allowed, must be answered by the policy itself with 204, an empty body and no CORS headers;
-  # the backend never sees it. An allowed preflight on the same API is sent first, to show the
-  # configuration does produce CORS headers.
-  Scenario: Answer a rejected preflight at the gateway when forwardPreflight is off
+  # COR34 (forwarding off): forwardPreflight is false. A preflight from http://evil.com, an origin
+  # that is not allowed, must be answered by the policy itself with 204, an empty body and no CORS
+  # headers; the backend never sees it. An allowed preflight on the same API is sent first, to show
+  # the configuration does produce CORS headers.
+  Scenario: Answer a rejected preflight at the gateway (forwarding off)
     Given I generate a unique value from "cor-forward-off" and store it as "apiName"
     And I generate a unique API version from "cor-forward-off" and store it as "apiVersion"
     And I generate a unique API context from "/cor-forward-off" and store it as "apiContext"

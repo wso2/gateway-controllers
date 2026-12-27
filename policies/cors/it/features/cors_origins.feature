@@ -22,10 +22,10 @@ Feature: CORS policy origin matching
   I want the gateway to match the Origin header exactly against the origins I allow
   So that only the web pages I listed can read my API's responses, and no lookalike origin can
 
-  # allowedOrigins accepts three forms. An exact origin (https://example.com) matches only itself,
-  # in any letter case. A subdomain wildcard (https://*.example.com) matches any subdomain, at any
-  # depth, with the same scheme and port, but not the bare domain. A value with regular expression
-  # characters (\ ^ $ | ? * + ( ) { }) is a Go regular expression that must match the whole origin.
+  # allowedOrigins accepts three forms. An exact origin (https://example.com) matches only itself;
+  # letter case should not matter (RFC 6454). A subdomain wildcard (https://*.example.com) matches
+  # any subdomain, at any depth, with the same scheme and port, but not the bare domain. A value
+  # with regular expression characters (\ ^ $ | ? * + ( ) { }) is a Go regular expression that must match the whole origin.
   #
   # Most scenarios send a GET, the simplest cross-origin request: an allowed origin gets
   # Access-Control-Allow-Origin set to that origin, and a rejected one gets no CORS headers while
@@ -76,12 +76,12 @@ Feature: CORS policy origin matching
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
 
     Examples:
-      | case                      | key        | origin                      |
-      | other scheme              | scheme     | http://example.com          |
-      | other port                | port       | https://example.com:8443    |
-      | trailing slash            | slash      | https://example.com/        |
-      | extra domain after host   | after      | https://example.com.evil.io |
-      | extra letters before host | before     | https://evilexample.com     |
+      | case                      | key    | origin                      |
+      | other scheme              | scheme | http://example.com          |
+      | other port                | port   | https://example.com:8443    |
+      | trailing slash            | slash  | https://example.com/        |
+      | extra domain after host   | after  | https://example.com.evil.io |
+      | extra letters before host | before | https://evilexample.com     |
 
   # COR17: The scheme and the host of an origin do not depend on letter case (RFC 6454, section 4),
   # so an origin that differs from an allowed one only in letter case is the same origin and must
@@ -241,10 +241,10 @@ Feature: CORS policy origin matching
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
 
-  # COR26: The policy allows the regular expression http://localhost:[0-9]+, which matches a local
-  # development server on any port. A preflight from http://localhost:5173 must be allowed: 204
-  # with the origin echoed and every allowed method listed.
-  Scenario: Allow a preflight from an origin that matches a regular expression
+  # COR26 (any port): The policy allows the regular expression http://localhost:[0-9]+, which
+  # matches a local development server on any port. A preflight from http://localhost:5173 must be
+  # allowed: 204 with the origin echoed and every allowed method listed.
+  Scenario: Allow a preflight from an origin that matches a regular expression (any port)
     Given I generate a unique value from "cor-regex-localhost" and store it as "apiName"
     And I generate a unique API version from "cor-regex-localhost" and store it as "apiVersion"
     And I generate a unique API context from "/cor-regex-localhost" and store it as "apiContext"
@@ -273,13 +273,13 @@ Feature: CORS policy origin matching
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
 
-  # COR26: The policy allows the regular expression ^https://[^.]+\.example\.com$, where "\." is a
-  # literal dot. The "\\\\." in the table cell reaches the policy as "\." (Gherkin turns "\\" into
-  # "\", then YAML does the same), so this also checks that a backslash survives API deployment.
-  # A preflight from https://app.example.com must be allowed. A preflight from
-  # https://appXexample.com must be rejected (204 with no CORS headers): it would match only if
-  # the "\." had arrived as ".", which matches any character.
-  Scenario: Match a regular expression origin with escaped dots
+  # COR26 (escaped dots): The policy allows the regular expression ^https://[^.]+\.example\.com$,
+  # where "\." is a literal dot. The "\\\\." in the table cell reaches the policy as "\." (Gherkin
+  # turns "\\" into "\", then YAML does the same), so this also checks that a backslash survives API
+  # deployment. A preflight from https://app.example.com must be allowed. A preflight from
+  # https://appXexample.com must be rejected (204 with no CORS headers): it would match only if the
+  # "\." had arrived as ".", which matches any character.
+  Scenario: Match a regular expression origin (escaped dots)
     Given I generate a unique value from "cor-regex-escaped" and store it as "apiName"
     And I generate a unique API version from "cor-regex-escaped" and store it as "apiVersion"
     And I generate a unique API context from "/cor-regex-escaped" and store it as "apiContext"
@@ -318,7 +318,7 @@ Feature: CORS policy origin matching
 
   # A regular expression origin gets the same response headers on a GET as an exact origin: the
   # echoed origin, Vary: Origin, Access-Control-Allow-Credentials and Access-Control-Expose-Headers.
-  # It uses the same escaped-dot expression as the scenario above.
+  # The expression is ^https://[^.]+\.example\.com$, where "\." is a literal dot.
   Scenario: Add every configured CORS header for an origin that matches a regular expression
     Given I generate a unique value from "cor-regex-headers" and store it as "apiName"
     And I generate a unique API version from "cor-regex-headers" and store it as "apiVersion"
