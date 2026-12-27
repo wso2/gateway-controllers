@@ -22,10 +22,10 @@ Feature: CORS policy origin matching
   I want the gateway to match the Origin header exactly against the origins I allow
   So that only the web pages I listed can read my API's responses, and no lookalike origin can
 
-  # allowedOrigins accepts three forms. An exact origin (https://example.com) matches only itself.
-  # A subdomain wildcard (https://*.example.com) matches any subdomain, at any depth, with the same
-  # scheme and port, but not the bare domain. A value with regular expression characters
-  # (\ ^ $ | ? * + ( ) { }) is a Go regular expression that must match the whole origin.
+  # allowedOrigins accepts three forms. An exact origin (https://example.com) matches only itself,
+  # in any letter case. A subdomain wildcard (https://*.example.com) matches any subdomain, at any
+  # depth, with the same scheme and port, but not the bare domain. A value with regular expression
+  # characters (\ ^ $ | ? * + ( ) { }) is a Go regular expression that must match the whole origin.
   #
   # Most scenarios send a GET, the simplest cross-origin request: an allowed origin gets
   # Access-Control-Allow-Origin set to that origin, and a rejected one gets no CORS headers while
@@ -36,13 +36,11 @@ Feature: CORS policy origin matching
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
 
-  # COR17, COR18, COR19, COR20: The policy allows the exact origin https://example.com. Each
-  # example sends an origin that differs from it in one way: letter case, scheme, port, a trailing
-  # slash, or a lookalike host that contains it or ends with it. The policy must not treat any of
-  # them as allowed, so the response carries no CORS headers. Browsers always send the host in
-  # lower case, so the policy compares origins exactly, letter case included. A GET from
-  # https://example.com on the same API is sent first, to show the policy does allow the exact
-  # origin.
+  # COR18, COR19, COR20: The policy allows the exact origin https://example.com. Each example
+  # sends an origin that differs from it in one way: scheme, port, a trailing slash, or a lookalike
+  # host that contains it or ends with it. The policy must not treat any of them as allowed, so the
+  # response carries no CORS headers. A GET from https://example.com on the same API is sent first,
+  # to show the policy does allow the exact origin.
   Scenario Outline: Reject an origin that is not exactly the allowed one (<case>)
     Given I generate a unique value from "cor-exact-<key>" and store it as "apiName"
     And I generate a unique API version from "cor-exact-<key>" and store it as "apiVersion"
@@ -79,12 +77,53 @@ Feature: CORS policy origin matching
 
     Examples:
       | case                      | key        | origin                      |
-      | upper case                | upper-case | https://EXAMPLE.COM         |
       | other scheme              | scheme     | http://example.com          |
       | other port                | port       | https://example.com:8443    |
       | trailing slash            | slash      | https://example.com/        |
       | extra domain after host   | after      | https://example.com.evil.io |
       | extra letters before host | before     | https://evilexample.com     |
+
+  # COR17: The scheme and the host of an origin do not depend on letter case (RFC 6454, section 4),
+  # so an origin that differs from an allowed one only in letter case is the same origin and must
+  # be allowed. One example sends an upper-case origin; the other allows an origin written with a
+  # capital letter and sends it in lower case, as a browser always does. The response must carry
+  # Vary: Origin and Access-Control-Allow-Origin set to the origin exactly as the request sent it,
+  # because the browser compares that header with its own origin character by character.
+  # Known issue https://github.com/wso2/api-platform/issues/4796: today the policy compares origins
+  # with letter case, so neither request gets CORS headers.
+  @known-issue
+  Scenario Outline: Allow an origin that differs from the allowed one only in letter case (<case>)
+    Given I generate a unique value from "cor-case-<key>" and store it as "apiName"
+    And I generate a unique API version from "cor-case-<key>" and store it as "apiVersion"
+    And I generate a unique API context from "/cor-case-<key>" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000      |
+      | spec.policies          | [{"name":"cors","version":"v1","params":{"allowedOrigins":["<allowed>"],"allowedMethods":["GET","POST"]}}] |
+      | spec.operations        | [{"method":"GET","path":"/items"}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 200
+
+    When I set header "Origin" to "<origin>"
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "GET"
+    And the response header "Access-Control-Allow-Origin" should be "<origin>"
+    And the response header "Vary" should be "Origin"
+
+    When I reset the request
+    And I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
+
+    Examples:
+      | case                            | key           | allowed             | origin              |
+      | upper case in the request       | request       | https://example.com | https://EXAMPLE.COM |
+      | upper case in the configuration | configuration | https://Example.com | https://example.com |
 
   # COR21, COR23: The policy allows the subdomain wildcard https://*.example.com. A subdomain one
   # level deep and one two levels deep must both be allowed: the response echoes the origin in

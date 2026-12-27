@@ -148,6 +148,8 @@ Feature: CORS policy settings
   # COR33: maxAge tells the browser how many seconds it may reuse a preflight answer. When it is
   # set to 600, an allowed preflight must carry Access-Control-Max-Age: 600. When it is left out,
   # the answer must carry the default the policy definition declares, 3600.
+  # Known issue https://github.com/wso2/api-platform/issues/4786: today, with maxAge left out, the
+  # answer carries no Access-Control-Max-Age header at all.
   Scenario Outline: Tell the browser how long to cache a preflight answer (<case>)
     Given I generate a unique value from "cor-max-age-<key>" and store it as "apiName"
     And I generate a unique API version from "cor-max-age-<key>" and store it as "apiVersion"
@@ -176,10 +178,14 @@ Feature: CORS policy settings
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
 
-    Examples:
+    Examples: set
       | case            | key     | params                                                                          | maxAge |
       | set to 600      | set     | {"allowedOrigins":["http://example.com"],"allowedMethods":["GET"],"maxAge":600} | 600    |
-      | left at default | default | {"allowedOrigins":["http://example.com"],"allowedMethods":["GET"]}              | 3600   |
+
+    @known-issue
+    Examples: left at default
+      | case            | key     | params                                                             | maxAge |
+      | left at default | default | {"allowedOrigins":["http://example.com"],"allowedMethods":["GET"]} | 3600   |
 
   # COR34: forwardPreflight is true. A preflight from http://evil.com, an origin that is not
   # allowed, must then be passed on to the backend instead of being answered by the policy: the

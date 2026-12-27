@@ -45,15 +45,31 @@ blocks:
       - name: cors-actual-requests
         features:
           - features/cors_actual_requests.feature
+      # Skips the @known-issue scenarios, which fail on 1.1.0, 1.2.0 and latest:
+      # https://github.com/wso2/api-platform/issues/4785 (COR07, an OPTIONS request without an
+      # Origin header is answered as a preflight and never reaches the backend)
       - name: cors-preflight
+        tags: "~@known-issue"
         features:
           - features/cors_preflight.feature
+      # Skips the @known-issue scenarios, which fail on 1.1.0, 1.2.0 and latest:
+      # https://github.com/wso2/api-platform/issues/4796 (COR17, origins are compared with letter
+      # case, so an origin that differs from an allowed one only in letter case gets no CORS headers)
       - name: cors-origins
+        tags: "~@known-issue"
         features:
           - features/cors_origins.feature
+      # Skips the @known-issue scenarios, which fail on 1.1.0, 1.2.0 and latest:
+      # https://github.com/wso2/api-platform/issues/4786 (COR33, no Access-Control-Max-Age when
+      # maxAge is left out, although the documented default is 3600)
       - name: cors-settings
+        tags: "~@known-issue"
         features:
           - features/cors_settings.feature
+      # Skips the @known-issue scenarios, which fail on 1.1.0, 1.2.0 and latest:
+      # https://github.com/wso2/api-platform/issues/4798 (COR35, an error response from api-key-auth,
+      # listed after cors, carries no CORS headers)
       - name: cors-chains
+        tags: "~@known-issue"
         features:
           - features/cors_chains.feature

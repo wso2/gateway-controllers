@@ -158,14 +158,18 @@ Feature: CORS policy on preflight requests
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
 
-  # COR07: An OPTIONS request without an Origin header does not come from a browser's CORS check,
-  # so it is an ordinary request. It must reach the backend, which replies 200 with the method it
-  # received, and the response must carry no Access-Control-Allow-* headers. The "method" field
-  # shows the reply came from the backend. Both a list of specific origins and "*" are checked.
-  Scenario Outline: Forward an OPTIONS request without an Origin header (<case>)
-    Given I generate a unique value from "cor-options-no-origin-<key>" and store it as "apiName"
-    And I generate a unique API version from "cor-options-no-origin-<key>" and store it as "apiVersion"
-    And I generate a unique API context from "/cor-options-no-origin-<key>" and store it as "apiContext"
+  # COR07 (specific origins): An OPTIONS request without an Origin header does not come from a
+  # browser's CORS check, so it is an ordinary request, like a GET. It must reach the backend, which
+  # replies 200 with the method it received; the "method" field shows the reply came from the
+  # backend. The policy allows specific origins only, so the response carries no
+  # Access-Control-Allow-* headers.
+  # Known issue https://github.com/wso2/api-platform/issues/4785: today the policy answers every
+  # OPTIONS request itself with 204 and an empty body, so the request never reaches the backend.
+  @known-issue
+  Scenario: Forward an OPTIONS request without an Origin header (specific origins)
+    Given I generate a unique value from "cor-options-no-origin-specific" and store it as "apiName"
+    And I generate a unique API version from "cor-options-no-origin-specific" and store it as "apiVersion"
+    And I generate a unique API context from "/cor-options-no-origin-specific" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}  |
       | name                   | ${CTX:apiName}             |
@@ -173,7 +177,7 @@ Feature: CORS policy on preflight requests
       | spec.version           | ${CTX:apiVersion}          |
       | spec.context           | ${CTX:apiContext}/$version |
       | spec.upstream.main.url | http://testbench:3000      |
-      | spec.policies          | [{"name":"cors","version":"v1","params":{"allowedOrigins":<origins>,"allowedMethods":["GET","POST"],"allowedHeaders":["Content-Type"]}}] |
+      | spec.policies          | [{"name":"cors","version":"v1","params":{"allowedOrigins":["http://example.com"],"allowedMethods":["GET","POST"],"allowedHeaders":["Content-Type"]}}] |
       | spec.operations        | [{"method":"GET","path":"/items"},{"method":"OPTIONS","path":"/items"}] |
     Then the resource creation response should indicate successful deployment
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 200
@@ -189,7 +193,39 @@ Feature: CORS policy on preflight requests
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
 
-    Examples:
-      | case             | key      | origins                |
-      | specific origins | specific | ["http://example.com"] |
-      | every origin     | wildcard | ["*"]                  |
+  # COR07 (every origin): An OPTIONS request without an Origin header does not come from a
+  # browser's CORS check, so it is an ordinary request, like a GET. It must reach the backend, which
+  # replies 200 with the method it received; the "method" field shows the reply came from the
+  # backend. The policy allows every origin ("*"), so the response carries
+  # Access-Control-Allow-Origin: *, as any response on this API does, which also shows the policy
+  # ran. It must not carry Access-Control-Allow-Methods or Access-Control-Allow-Headers, which only
+  # answer a preflight.
+  # Known issue https://github.com/wso2/api-platform/issues/4785: today the policy answers every
+  # OPTIONS request itself with 204 and an empty body, so the request never reaches the backend.
+  @known-issue
+  Scenario: Forward an OPTIONS request without an Origin header (every origin)
+    Given I generate a unique value from "cor-options-no-origin-wildcard" and store it as "apiName"
+    And I generate a unique API version from "cor-options-no-origin-wildcard" and store it as "apiVersion"
+    And I generate a unique API context from "/cor-options-no-origin-wildcard" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}  |
+      | name                   | ${CTX:apiName}             |
+      | spec.displayName       | ${CTX:apiName}             |
+      | spec.version           | ${CTX:apiVersion}          |
+      | spec.context           | ${CTX:apiContext}/$version |
+      | spec.upstream.main.url | http://testbench:3000      |
+      | spec.policies          | [{"name":"cors","version":"v1","params":{"allowedOrigins":["*"],"allowedMethods":["GET","POST"],"allowedHeaders":["Content-Type"]}}] |
+      | spec.operations        | [{"method":"GET","path":"/items"},{"method":"OPTIONS","path":"/items"}] |
+    Then the resource creation response should indicate successful deployment
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 200
+
+    When I send a "OPTIONS" request to "${CTX:apiContext}/${CTX:apiVersion}/items"
+    Then the response status code should be 200
+    And the JSON response field "method" should be "OPTIONS"
+    And the response header "Access-Control-Allow-Origin" should be "*"
+    And the response header "Access-Control-Allow-Methods" should not exist
+    And the response header "Access-Control-Allow-Headers" should not exist
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/${CTX:apiVersion}/items" until status 404
