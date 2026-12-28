@@ -293,18 +293,21 @@ func (p *CorsPolicy) handlePreflightHeaders(requestHeaders *policy.Headers) poli
 			}
 			headersAllowed = true
 		} else if len(requestedHeaders) > 0 {
-			var checkedHeaders []string
 			requestedList := strings.Split(requestedHeaders[0], ",")
-			allowedCount := 0
+			requested := make(map[string]bool, len(requestedList))
+			for _, requestedHeader := range requestedList {
+				requested[strings.ToLower(strings.TrimSpace(requestedHeader))] = true
+			}
+			// Removing each match counts a header once, even if either list repeats it.
+			var checkedHeaders []string
 			for _, allowedHeader := range p.AllowedHeaders {
-				for _, requestedHeader := range requestedList {
-					if strings.EqualFold(strings.TrimSpace(allowedHeader), strings.TrimSpace(requestedHeader)) {
-						checkedHeaders = append(checkedHeaders, allowedHeader)
-						allowedCount++
-					}
+				name := strings.ToLower(strings.TrimSpace(allowedHeader))
+				if requested[name] {
+					checkedHeaders = append(checkedHeaders, allowedHeader)
+					delete(requested, name)
 				}
 			}
-			if len(requestedList) == allowedCount {
+			if len(requested) == 0 {
 				headers["Access-Control-Allow-Headers"] = strings.Join(checkedHeaders, ",")
 				headersAllowed = true
 			}
