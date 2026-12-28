@@ -17,7 +17,7 @@ parameters:
         Subdomain wildcards require and match only their configured scheme,
         allow any subdomain depth, exclude the apex domain, and only match a
         port when one is explicitly configured. Exact origins are matched
-        literally. At least one origin is required; otherwise cross-origin
+        literally. Both ignore letter case. At least one origin is required; otherwise cross-origin
         requests are rejected.
       default:
         - "*"

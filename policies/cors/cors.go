@@ -129,11 +129,16 @@ const regexOnlyMetaChars = `\^$|?*+(){}`
 //   - Go regular expressions such as `https://.*\.example\.com`, and
 //   - exact origins, which are matched literally.
 //
+// Exact origins and subdomain wildcards ignore letter case, because the scheme
+// and the host of an origin do (RFC 6454, section 4) and browsers send both in
+// lower case. A regular expression keeps the case rules its author wrote: adding
+// (?i) would change what a class such as [^A-Z] matches.
+//
 // Every expression is anchored so a matching origin cannot be embedded in a
 // different host, path, or query.
 func compileAllowedOrigin(origin string) (*regexp.Regexp, error) {
 	if pattern, isWildcard := subdomainWildcardPattern(origin); isWildcard {
-		return regexp.Compile(`\A(?:` + pattern + `)\z`)
+		return regexp.Compile(`\A(?i:` + pattern + `)\z`)
 	}
 
 	if isRegexOrigin(origin) {
@@ -148,7 +153,7 @@ func compileAllowedOrigin(origin string) (*regexp.Regexp, error) {
 	}
 
 	pattern := regexp.QuoteMeta(origin)
-	return regexp.Compile(`\A(?:` + pattern + `)\z`)
+	return regexp.Compile(`\A(?i:` + pattern + `)\z`)
 }
 
 // isRegexOrigin reports whether the configured origin should be interpreted as

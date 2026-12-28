@@ -316,6 +316,10 @@ Use a scheme-specific subdomain wildcard to match multiple subdomains:
 - It does not match `http://app.example.com`, the apex `https://example.com`, or an origin with an unspecified port.
 - `"https://*.example.com:8443"` matches subdomains only when port `8443` is present.
 
+**Letter Case**
+
+Exact origins and subdomain wildcards are compared without regard to letter case, so `"https://Example.com"` matches the `https://example.com` that a browser sends. The `Access-Control-Allow-Origin` response header repeats the origin as it was sent in the request.
+
 **Preflight Caching**
 
 The `maxAge` parameter controls how long browsers cache the preflight response. A higher value reduces preflight requests but means changes to CORS configuration take longer to take effect. Recommended values:
