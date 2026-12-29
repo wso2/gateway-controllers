@@ -13,8 +13,9 @@ A block or runner that failed without a failed scenario (it did not compile, boo
 annotation of its own, with the lines of its output that say why.
 
 GitHub shows at most 10 error annotations a step. When there are more failures, the first 9 are printed and
-the last annotation names the rest. A missing or unreadable log prints nothing and exits zero, so a
-reporting problem never fails the job.
+the last annotation names the rest. A log that is missing, unreadable or cannot be parsed prints nothing
+(the reason goes to stderr) and exits zero, so a reporting problem never fails the job. Only a bad
+command line exits non-zero.
 
 Usage: python3 scripts/it/annotate-failures.py --log policy-it-1.2.0.log
 """
@@ -301,8 +302,8 @@ def main(argv=None):
     try:
         text = args.log.read_text(encoding="utf-8", errors="replace")
         lines = commands(annotations(text, args.gateway_version))
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"annotate-failures: no annotations: {error}", file=sys.stderr)
+    except Exception as error:
+        print(f"annotate-failures: no annotations: {type(error).__name__}: {error}", file=sys.stderr)
         return 0
     print("\n".join(lines))
     return 0

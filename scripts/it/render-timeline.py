@@ -308,7 +308,8 @@ def render(report):
         ("Time of all blocks added up", duration(block_ms)),
     ]
     out.append("| | |\n| --- | --- |\n" + "".join(f"| {k} | {v} |\n" for k, v in facts))
-    out.append("\nEach lane runs one block at a time and takes the next waiting block when it "
+    out.append("\n<details>\n<summary>Time graph, CPU and RAM usage, and time per lane</summary>\n\n")
+    out.append("Each lane runs one block at a time and takes the next waiting block when it "
                "ends the last one. A bar starts where its block started, counted from the start of the run, "
                "and is as long as the block ran, including the wait for its policy's test binary to "
                "compile; its label gives the block and its time. A green border is a passed block, a red "
@@ -333,6 +334,7 @@ def render(report):
         busy, finished = lane_totals(lane)
         share = f"{round(100 * busy / finished)}%" if finished else ""
         out.append(f"| {number} | {len(lane)} | {duration(busy)} | {duration(finished)} | {share} |\n")
+    out.append("\n</details>\n")
 
     out.append("\n<details>\n<summary>Time per block</summary>\n\n"
                "| Block | Lane | Result | Start | End | Time | CPU average | RAM peak |\n"

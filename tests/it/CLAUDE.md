@@ -169,11 +169,13 @@ charts): a bar starts where its block started, counted from the start
 of the run, and is as long as the block ran, labelled with the block's name (and so its policy) and its
 time. A passed block has a green border and a failed one is red; empty space after a lane's last bar is
 time the lane had nothing left to run. Under the chart, two line charts on the same time show the
-machine's CPU and RAM, each point the peak of its window. CPU and RAM are those of the whole machine,
+machine's CPU and RAM, each point the peak of its window. The charts are tall, so the Gantt chart, the two
+machine charts, the table of the machine's load and the table of the lanes sit together in one section,
+"Time graph, CPU and RAM usage, and time per lane", that is collapsed until opened. CPU and RAM are those of the whole machine,
 sampled every 5 seconds on Linux; the lanes share the machine, so each cannot be measured alone, and a
 local run on another system shows no CPU or RAM and no charts. The chart has one-second resolution, so a
 block under a second is drawn a second long, and a run too large for one chart is split by lanes.
-Below are a table of the machine's load, a table of the lanes and, collapsed, a table of every block
+Below that section are, each collapsed, a table of every block
 (lane, start, end, time, CPU average and RAM peak while it ran) and a table of every policy's suite: wall
 time from its first block's start to its last block's end, the added-up time of its blocks, its slowest
 block and the time to compile it. The same

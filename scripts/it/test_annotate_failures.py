@@ -314,6 +314,23 @@ class MainTests(unittest.TestCase):
         self.assertEqual((0, ""), (code, out.strip()))
         self.assertIn("no annotations", err)
 
+    def test_an_unexpected_error_while_parsing_still_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.log"
+            path.write_text(failed_block(), encoding="utf-8")
+            original = af.annotations
+
+            def broken(*_args, **_kwargs):
+                raise IndexError("list index out of range")
+
+            af.annotations = broken
+            try:
+                code, out, err = self.run_main(path)
+            finally:
+                af.annotations = original
+        self.assertEqual((0, ""), (code, out.strip()))
+        self.assertIn("IndexError: list index out of range", err)
+
 
 if __name__ == "__main__":
     unittest.main()
