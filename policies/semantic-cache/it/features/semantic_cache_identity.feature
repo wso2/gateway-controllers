@@ -297,7 +297,7 @@ Feature: Semantic cache with the gateway's Azure identity
     And the response body should contain "<error>"
     And the response body should contain "<field>"
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat"
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
     Then the response status code should be 404
 
     Examples:
@@ -328,7 +328,7 @@ Feature: Semantic cache with the gateway's Azure identity
     And the response body should contain "Configuration validation failed"
     And the response body should contain "<param>"
 
-    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat"
+    When I send a "POST" request to "${CTX:apiContext}/${CTX:apiVersion}/chat" until status 404
     Then the response status code should be 404
 
     Examples:

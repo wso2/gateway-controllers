@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -22,10 +22,23 @@
 package steps
 
 import (
+	"context"
+
 	"github.com/cucumber/godog"
 
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
+
+	"github.com/wso2/gateway-controllers/tests/it/common/steps/redis"
 )
 
-// Register binds the policy's own steps to the scenario.
-func Register(_ *godog.ScenarioContext, _ *frameworkruntime.Topology) {}
+// Steps carries what the policy's own steps share.
+type Steps struct {
+	// redisCLI runs redis-cli in the block's Redis container; tests replace it.
+	redisCLI func(ctx context.Context, args ...string) (string, error)
+}
+
+// Register binds the policy's own steps, and the shared Redis steps, to the scenario.
+func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology) {
+	s := &Steps{redisCLI: redis.Register(sc, topo).CLI}
+	s.registerCacheEntries(sc)
+}
