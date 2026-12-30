@@ -120,14 +120,14 @@ parameters:
       x-wso2-policy-advanced-param: true
       description: |
         Fallback token lifetime used when expires_in is omitted (Go
-        duration, e.g. "1h").
+        duration, e.g. "1h"). Must be greater than expiryBuffer.
       default: "1h"
     expiryBuffer:
       type: string
       x-wso2-policy-advanced-param: true
       description: |
         How long before expiry a token is refreshed early (Go
-        duration, e.g. "5m").
+        duration, e.g. "5m"). Must be less than defaultTokenTTL.
       default: "5m"
     tokenPurgeStatusCodes:
       type: array

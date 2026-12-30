@@ -288,6 +288,41 @@ func TestValidateAndExtractParams_TimeoutAndTTLNonPositive_FallsBackToDefault(t 
 	}
 }
 
+func TestValidateAndExtractParams_DefaultTokenTTLExceedsExpiryBuffer(t *testing.T) {
+	for _, grant := range []string{GrantTypeClientCredentials, GrantTypePassword} {
+		for _, tt := range []struct {
+			name, ttl, buffer string
+			wantError         bool
+		}{
+			{"below", "4s", "5s", true},
+			{"equal", "5s", "5s", true},
+			{"above", "6s", "5s", false},
+			{"zero buffer", "1s", "0s", false},
+			{"omitted buffer uses default", "1s", "", true},
+			{"negative buffer uses default", "1s", "-1s", true},
+		} {
+			t.Run(grant+"/"+tt.name, func(t *testing.T) {
+				params := validParams()
+				params["grantType"] = grant
+				params["username"] = "test-user"
+				params["password"] = "test-password"
+				params["defaultTokenTTL"] = tt.ttl
+				if tt.buffer != "" {
+					params["expiryBuffer"] = tt.buffer
+				}
+				_, err := validateAndExtractParams(params)
+				if tt.wantError {
+					if err == nil || !strings.Contains(err.Error(), "'defaultTokenTTL' must be greater than 'expiryBuffer'") {
+						t.Fatalf("expected TTL/buffer error, got %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // ─── expiryBuffer ─────────────────────────────────────────────────────────────
 
 func TestValidateAndExtractParams_ExpiryBufferDefaults(t *testing.T) {
@@ -2075,4 +2110,64 @@ func TestReuseTokenSource_JoiningCallerContextCancellation_ReturnsEarlyWithoutBl
 	if err != nil || cached == nil || cached.AccessToken != "slow-token" {
 		t.Errorf("expected a later caller to reuse the token the owner's fetch populated, got tok=%+v err=%v", cached, err)
 	}
+}
+
+// ─── defaultTokenTTL bounds reuse when the IdP omits expires_in ──────────────
+
+// defaultTokenTTL is documented as the lifetime a token gets when the token response omits
+// expires_in. It has to bound reuse as well: once that lifetime has passed, the next request must
+// fetch a new token rather than keep serving the first one for the life of the gateway.
+func TestClientCredentials_MissingExpiresIn_RefetchesAfterDefaultTokenTTL(t *testing.T) {
+	var fetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := fetches.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"access_token": fmt.Sprintf("no-expiry-token-%d", n),
+			"token_type":   "Bearer",
+			// expires_in deliberately omitted - the IdP leaves the lifetime to the client.
+		})
+	}))
+	defer server.Close()
+
+	params := validParams()
+	params["tokenEndpoint"] = server.URL
+	params["defaultTokenTTL"] = "60ms"
+	params["expiryBuffer"] = "0s"
+	// Redis pinned unreachable - see TestPasswordGrant_EndToEnd.
+	params["redis"] = map[string]interface{}{"host": "127.0.0.1", "port": 1}
+
+	p, err := GetPolicy(policy.PolicyMetadata{}, params)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	pol := p.(*Policy)
+
+	first := requestAuthorizationHeader(t, pol)
+	if want := "Bearer no-expiry-token-1"; first != want {
+		t.Fatalf("expected %q on the first request, got %q", want, first)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+
+	second := requestAuthorizationHeader(t, pol)
+	if second == first {
+		t.Errorf("expected a new token once defaultTokenTTL elapsed, still got %q after %d token endpoint call(s)",
+			second, fetches.Load())
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Errorf("expected 2 token endpoint calls, one per defaultTokenTTL lifetime, got %d", got)
+	}
+}
+
+// requestAuthorizationHeader drives one request through the policy and returns the Authorization
+// header value the policy set on the upstream request.
+func requestAuthorizationHeader(t *testing.T, pol *Policy) string {
+	t.Helper()
+	action := pol.OnRequestHeaders(context.Background(), newRequestHeaderCtx(), nil)
+	mods, ok := action.(policy.UpstreamRequestHeaderModifications)
+	if !ok {
+		t.Fatalf("expected UpstreamRequestHeaderModifications, got %T", action)
+	}
+	return mods.HeadersToSet["Authorization"]
 }
