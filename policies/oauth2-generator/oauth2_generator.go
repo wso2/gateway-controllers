@@ -995,6 +995,9 @@ func validateAndExtractParams(params map[string]interface{}) (oauth2Params, erro
 		// A negative buffer has no sane meaning - fall back rather than invert the freshness check.
 		p.expiryBuffer = defaultExpiryBuffer
 	}
+	if p.defaultTokenTTL <= p.expiryBuffer {
+		return oauth2Params{}, fmt.Errorf("'defaultTokenTTL' must be greater than 'expiryBuffer'")
+	}
 	p.tokenPurgeStatusCodes = getPurgeStatusCodesParam(params, "tokenPurgeStatusCodes", defaultPurgeStatusCodes)
 
 	p.proxyURL = getStringParam(params, "proxyURL")

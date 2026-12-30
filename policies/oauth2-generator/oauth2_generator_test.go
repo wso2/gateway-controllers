@@ -288,6 +288,41 @@ func TestValidateAndExtractParams_TimeoutAndTTLNonPositive_FallsBackToDefault(t 
 	}
 }
 
+func TestValidateAndExtractParams_DefaultTokenTTLExceedsExpiryBuffer(t *testing.T) {
+	for _, grant := range []string{GrantTypeClientCredentials, GrantTypePassword} {
+		for _, tt := range []struct {
+			name, ttl, buffer string
+			wantError         bool
+		}{
+			{"below", "4s", "5s", true},
+			{"equal", "5s", "5s", true},
+			{"above", "6s", "5s", false},
+			{"zero buffer", "1s", "0s", false},
+			{"omitted buffer uses default", "1s", "", true},
+			{"negative buffer uses default", "1s", "-1s", true},
+		} {
+			t.Run(grant+"/"+tt.name, func(t *testing.T) {
+				params := validParams()
+				params["grantType"] = grant
+				params["username"] = "test-user"
+				params["password"] = "test-password"
+				params["defaultTokenTTL"] = tt.ttl
+				if tt.buffer != "" {
+					params["expiryBuffer"] = tt.buffer
+				}
+				_, err := validateAndExtractParams(params)
+				if tt.wantError {
+					if err == nil || !strings.Contains(err.Error(), "'defaultTokenTTL' must be greater than 'expiryBuffer'") {
+						t.Fatalf("expected TTL/buffer error, got %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // ─── expiryBuffer ─────────────────────────────────────────────────────────────
 
 func TestValidateAndExtractParams_ExpiryBufferDefaults(t *testing.T) {
