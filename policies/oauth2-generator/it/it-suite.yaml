@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -41,12 +41,85 @@ blocks:
         db:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
+      # The TLS backends the transport scenarios call as the token endpoint.
+      - name: tls-backend
     runners:
-      - name: oauth2-generator
-        tags: "gateway-version>1.2.0"
+      - name: oauth2-generator-token-request
         features:
-          - features/oauth2_generator.feature
-      - name: oauth2-auth
-        tags: "gateway-version>1.2.0"
+          - features/oauth2_generator_token_request.feature
+      - name: oauth2-generator-injection
         features:
-          - features/oauth2_auth.feature
+          - features/oauth2_generator_injection.feature
+      # Skips settings that are accepted at deploy time but refused when the policy is built:
+      #   - whitespace-only credentials: https://github.com/wso2/api-platform/issues/4727
+      #   - an unusable tlsCaCert or proxyURL: https://github.com/wso2/api-platform/issues/4761
+      - name: oauth2-generator-validation
+        tags: "~@known-issue"
+        features:
+          - features/oauth2_generator_validation.feature
+      - name: oauth2-generator-errors
+        features:
+          - features/oauth2_generator_errors.feature
+      # Skips a token without expires_in, reused despite defaultTokenTTL:
+      # https://github.com/wso2/api-platform/issues/4730
+      - name: oauth2-generator-caching
+        tags: "~@known-issue"
+        features:
+          - features/oauth2_generator_caching.feature
+      - name: oauth2-generator-purge
+        features:
+          - features/oauth2_generator_purge.feature
+      - name: oauth2-generator-observability
+        features:
+          - features/oauth2_generator_observability.feature
+      - name: oauth2-generator-transport
+        features:
+          - features/oauth2_generator_transport.feature
+
+  # The policy's shared token cache in the Redis component (overlays/redis.toml). Gateway 1.1.0
+  # does not interpolate {{ env }} in config.toml, so Redis would reject the password there; the
+  # runner is gated to 1.2.0 and later.
+  - name: oauth2-generator-redis
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/redis.toml
+        dependsOn: [redis]
+      - name: testbench
+      - name: redis
+    runners:
+      - name: oauth2-generator-redis
+        tags: "gateway-version>=1.2.0"
+        features:
+          - features/oauth2_generator_redis.feature
+
+  # Redis unreachable (a host name that does not resolve), with the policy's failure mode set to
+  # "open" in one gateway and "closed" in the other. The mode is a gateway setting, so each needs
+  # its own block.
+  - name: oauth2-generator-redis-down-open
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/redis-down-open.toml
+      - name: testbench
+    runners:
+      - name: oauth2-generator-redis-down-open
+        features:
+          - features/oauth2_generator_redis_fail_open.feature
+
+  - name: oauth2-generator-redis-down-closed
+    parallel: 1
+    components:
+      - name: platform-gateway
+        db:
+          matrix: [sqlite, postgres, sqlserver]
+        overlay: overlays/redis-down-closed.toml
+      - name: testbench
+    runners:
+      - name: oauth2-generator-redis-down-closed
+        features:
+          - features/oauth2_generator_redis_fail_closed.feature

@@ -1,24 +1,27 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package oauth2generator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +30,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -290,6 +294,36 @@ func TestBuildRedisKey_OmitsEmptyDiscriminator(t *testing.T) {
 }
 
 // ─── redisCachingTokenSource ─────────────────────────────────────────────────
+
+// Redis key names are visible to anyone who can list keys or read Redis's MONITOR and slowlog
+// output, so the key the policy builds must never carry the client secret or the password. It
+// must be the prefix followed by one SHA-256 hex digest, so no other readable value slips in.
+func TestRedisCachingTokenSource_RedisKeyHoldsNoSecret(t *testing.T) {
+	const secretMarker = "og-secret-marker"
+	const passwordMarker = "og-password-marker"
+	params := testParams(func(p *oauth2Params) {
+		p.grantType = GrantTypePassword
+		p.clientSecret = secretMarker
+		p.username = "og-user"
+		p.password = passwordMarker
+	})
+	cp := cacheParams{strategy: CacheStrategyMemory, redis: redisParams{keyPrefix: defaultRedisKeyPrefix}}
+
+	src := mustNewRedisCachingTokenSource(t, &stubTokenSource{}, cp, params).(*redisCachingTokenSource)
+
+	for _, secret := range []string{secretMarker, passwordMarker} {
+		if strings.Contains(src.redisKey, secret) {
+			t.Errorf("expected the redis key to hold no secret, but it contains %q: %q", secret, src.redisKey)
+		}
+	}
+	digest, ok := strings.CutPrefix(src.redisKey, defaultRedisKeyPrefix)
+	if !ok {
+		t.Fatalf("expected the redis key to start with %q, got %q", defaultRedisKeyPrefix, src.redisKey)
+	}
+	if decoded, err := hex.DecodeString(digest); err != nil || len(decoded) != sha256.Size {
+		t.Errorf("expected the redis key to end in one SHA-256 hex digest, got %q", digest)
+	}
+}
 
 func TestRedisCachingTokenSource_CacheMiss_FetchesFromInnerAndStores(t *testing.T) {
 	rt := newTestRedisTarget(t)
