@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package subscriptionvalidation
 
 import (
@@ -39,6 +57,7 @@ type PolicyConfig struct {
 // rateLimitEntry tracks per-token request counts within a time window.
 type rateLimitEntry struct {
 	windowStart time.Time
+	window      time.Duration // length of the window the count belongs to
 	count       int
 	lastSeen    time.Time // used for TTL eviction
 }
@@ -76,13 +95,20 @@ func runRateLimitCleaner() {
 	defer ticker.Stop()
 	for range ticker.C {
 		ins.rateLimitMu.Lock()
-		cutoff := time.Now().Add(-rateLimitEvictionTTL)
-		for key, e := range ins.rateLimits {
-			if e != nil && e.lastSeen.Before(cutoff) {
-				delete(ins.rateLimits, key)
-			}
-		}
+		evictStaleRateLimits(ins.rateLimits, time.Now())
 		ins.rateLimitMu.Unlock()
+	}
+}
+
+// evictStaleRateLimits removes the entries that have been idle for longer than rateLimitEvictionTTL
+// and whose window has ended. An idle entry is kept until its window ends, so the count is not lost
+// mid-window. The caller holds the lock that guards entries.
+func evictStaleRateLimits(entries map[string]*rateLimitEntry, now time.Time) {
+	cutoff := now.Add(-rateLimitEvictionTTL)
+	for key, e := range entries {
+		if e != nil && e.lastSeen.Before(cutoff) && now.After(e.windowStart.Add(e.window)) {
+			delete(entries, key)
+		}
 	}
 }
 
@@ -351,8 +377,10 @@ func (p *SubscriptionValidationPolicy) checkRateLimit(apiID, token string, entry
 
 	p.rateLimitMu.Lock()
 	rl, exists := p.rateLimits[key]
-	if !exists || now.Sub(rl.windowStart) >= window {
-		p.rateLimits[key] = &rateLimitEntry{windowStart: now, count: 1, lastSeen: now}
+	// A new window starts when the current one has ended or the plan's unit has changed, so a
+	// count made under one unit never carries into a window of another length.
+	if !exists || rl.window != window || now.Sub(rl.windowStart) >= window {
+		p.rateLimits[key] = &rateLimitEntry{windowStart: now, window: window, count: 1, lastSeen: now}
 		p.rateLimitMu.Unlock()
 		return nil
 	}
