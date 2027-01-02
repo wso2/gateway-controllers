@@ -1,3 +1,19 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Release Policy
 #
 # Validates and tests a policy version (job: validate), then creates its git
@@ -382,6 +398,15 @@ jobs:
             echo "## ℹ️ Release Status"
             echo ""
             echo "$TAG_STATUS"
+            echo ""
+            echo "## ✋ Before You Approve"
+            echo ""
+            echo "1. Open the [internal policy list](https://github.com/wso2-support/gateway-controllers/blob/main/patched-policies.yaml) and look for \`$POLICY_INPUT\` v${VERSION_INPUT%%.*}."
+            echo "2. Not in the list: approve as usual."
+            echo "3. In the list: approve only after you confirm that this release includes the listed change. The version numbers do not have to match."
+            echo "4. Cannot open the list: do not approve."
+            echo ""
+            echo "This page and the approval comments are public. Do not write there what you found in the list."
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ------------------------------------------------------------
