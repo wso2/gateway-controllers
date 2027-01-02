@@ -1,0 +1,26 @@
+# --------------------------------------------------------------------
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+#
+# WSO2 LLC. licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+# --------------------------------------------------------------------
+
+# A key Mistral does not accept. Every scenario that reaches the moderation call gets no verdict
+# (Mistral answers 401, or the call fails if the gateway has no route to api.mistral.ai), so these
+# scenarios exercise the policy's failure handling and never depend on Mistral's classification.
+# The endpoint is not configurable from config.toml (only through the policy engine's
+# MISTRAL_MODERATION_ENDPOINT environment variable), which keeps an API definition from
+# redirecting the key.
+[policy_configurations.mistral_moderation_v1]
+api_key = "invalid-mistral-test-key"
