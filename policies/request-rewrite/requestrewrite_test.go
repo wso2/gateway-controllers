@@ -19,6 +19,7 @@ package requestrewrite
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -888,6 +889,60 @@ func TestGetPolicy(t *testing.T) {
 	if _, ok := p.(*RequestRewritePolicy); !ok {
 		t.Errorf("expected *RequestRewritePolicy, got %T", p)
 	}
+	// Regression test: GetPolicy(meta, nil) must still respect runtime params passed to OnRequestHeaders.
+	ctx := makeCtx("/api/v1", "/items", "/api/v1/items", nil)
+	res := p.(*RequestRewritePolicy).OnRequestHeaders(context.Background(), ctx, map[string]interface{}{
+		"queryRewrite": map[string]interface{}{
+			"rules": []interface{}{
+				map[string]interface{}{"action": "Add", "name": "k", "value": "v"},
+			},
+		},
+	})
+	assertPath(t, res, "/api/v1/items?k=v")
+}
+
+func TestGetPolicy_PreparsedConcurrentAndErrorContract(t *testing.T) {
+	params := map[string]interface{}{
+		"pathRewrite": map[string]interface{}{
+			"type": "ReplaceRegexMatch",
+			"replaceRegexMatch": map[string]interface{}{
+				"pattern":      "/v1/",
+				"substitution": "/v2/",
+			},
+		},
+	}
+	pol, err := GetPolicy(policy.PolicyMetadata{}, params)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				ctx := makeCtx("/api", "/v1/items", "/api/v1/items", nil)
+				res := pol.(*RequestRewritePolicy).OnRequestHeaders(context.Background(), ctx, params)
+				assertPath(t, res, "/api/v2/items")
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Invalid regex config must still return 500 JSON contract via OnRequestHeaders.
+	badParams := map[string]interface{}{
+		"queryRewrite": map[string]interface{}{
+			"rules": []interface{}{
+				map[string]interface{}{"action": "ReplaceRegexMatch", "name": "q", "pattern": "[unclosed", "substitution": "x"},
+			},
+		},
+	}
+	badPol, err := GetPolicy(policy.PolicyMetadata{}, badParams)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	res := badPol.(*RequestRewritePolicy).OnRequestHeaders(context.Background(), makeCtx("/api", "/items", "/api/items?q=a", nil), badParams)
+	assertImmediateResponse(t, res, 500)
 }
 
 func TestMode(t *testing.T) {

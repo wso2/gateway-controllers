@@ -45,17 +45,35 @@ const (
 	queryActionReplaceRegex = "REPLACEREGEXMATCH"
 )
 
-var ins = &RequestRewritePolicy{}
+var (
+	regexSubPattern = regexp.MustCompile(`\\([0-9]+)`)
+	ins             = &RequestRewritePolicy{}
+)
 
-// RequestRewritePolicy implements request rewriting (path, query, method)
-type RequestRewritePolicy struct{}
+// RequestRewritePolicy implements request rewriting (path, query, method).
+// Pre-parsed configuration and compiled regexes are stored on instances returned
+// by GetPolicy; a zero-value RequestRewritePolicy{} falls back to parsing params.
+type RequestRewritePolicy struct {
+	parsed bool
+	cfg    *policyConfig
+}
 
 // GetPolicy is the v1alpha2 factory entry point (loaded by v1alpha2 kernels).
 func GetPolicy(
 	metadata policy.PolicyMetadata,
 	params map[string]interface{},
 ) (policy.Policy, error) {
-	return ins, nil
+	if len(params) == 0 {
+		// Keep parsed=false so direct callers that pass runtime params to OnRequestHeaders preserve upstream behavior.
+		return ins, nil
+	}
+	cfg, err := parseConfig(params)
+	if err != nil {
+		// Defer configuration errors to OnRequestHeaders to preserve the existing 500 response contract.
+		return ins, nil
+	}
+	prepareConfig(cfg)
+	return &RequestRewritePolicy{parsed: true, cfg: cfg}, nil
 }
 
 
@@ -81,15 +99,19 @@ type matchConfig struct {
 }
 
 type headerMatcher struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Value      string `json:"value"`
+	compiledRe *regexp.Regexp
+	regexErr   error
 }
 
 type queryParamMatch struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	Value      string `json:"value"`
+	compiledRe *regexp.Regexp
+	regexErr   error
 }
 
 type pathRewrite struct {
@@ -102,6 +124,9 @@ type pathRewrite struct {
 type regexReplacement struct {
 	Pattern      string `json:"pattern"`
 	Substitution string `json:"substitution"`
+	compiledRe   *regexp.Regexp
+	regexErr     error
+	normSub      string
 }
 
 type queryRewrite struct {
@@ -115,6 +140,44 @@ type queryRule struct {
 	Separator    string `json:"separator"`
 	Pattern      string `json:"pattern"`
 	Substitution string `json:"substitution"`
+	compiledRe   *regexp.Regexp
+	regexErr     error
+	normSub      string
+}
+
+func prepareConfig(cfg *policyConfig) {
+	if cfg == nil {
+		return
+	}
+	if cfg.Match != nil {
+		for i := range cfg.Match.Headers {
+			m := &cfg.Match.Headers[i]
+			if strings.ToUpper(strings.TrimSpace(m.Type)) == matchTypeRegex {
+				m.compiledRe, m.regexErr = regexp.Compile(m.Value)
+			}
+		}
+		for i := range cfg.Match.QueryParams {
+			m := &cfg.Match.QueryParams[i]
+			if strings.ToUpper(strings.TrimSpace(m.Type)) == matchTypeRegex {
+				m.compiledRe, m.regexErr = regexp.Compile(m.Value)
+			}
+		}
+	}
+	if cfg.PathRewrite != nil && cfg.PathRewrite.ReplaceRegexMatch != nil &&
+		strings.ToUpper(strings.TrimSpace(cfg.PathRewrite.Type)) == pathReplaceRegex {
+		r := cfg.PathRewrite.ReplaceRegexMatch
+		r.compiledRe, r.regexErr = regexp.Compile(r.Pattern)
+		r.normSub = normalizeRegexSubstitution(r.Substitution)
+	}
+	if cfg.QueryRewrite != nil {
+		for i := range cfg.QueryRewrite.Rules {
+			r := &cfg.QueryRewrite.Rules[i]
+			if strings.ToUpper(strings.TrimSpace(r.Action)) == queryActionReplaceRegex {
+				r.compiledRe, r.regexErr = regexp.Compile(r.Pattern)
+				r.normSub = normalizeRegexSubstitution(r.Substitution)
+			}
+		}
+	}
 }
 
 func parseConfig(params map[string]interface{}) (*policyConfig, error) {
@@ -151,7 +214,10 @@ func matchQueryParam(values url.Values, matcher queryParamMatch) bool {
 		}
 		return false
 	case matchTypeRegex:
-		regex, err := regexp.Compile(matcher.Value)
+		regex, err := matcher.compiledRe, matcher.regexErr
+		if regex == nil && err == nil {
+			regex, err = regexp.Compile(matcher.Value)
+		}
 		if err != nil {
 			slog.Warn("[Request Rewrite]: Invalid query regex", "name", name, "pattern", matcher.Value, "error", err)
 			return false
@@ -195,12 +261,16 @@ func applyPathRewrite(operationPath string, currentPath string, cfg *pathRewrite
 		if cfg.ReplaceRegexMatch == nil {
 			return currentPath
 		}
-		regex, err := regexp.Compile(cfg.ReplaceRegexMatch.Pattern)
+		regex, err := cfg.ReplaceRegexMatch.compiledRe, cfg.ReplaceRegexMatch.regexErr
+		substitution := cfg.ReplaceRegexMatch.normSub
+		if regex == nil && err == nil {
+			regex, err = regexp.Compile(cfg.ReplaceRegexMatch.Pattern)
+			substitution = normalizeRegexSubstitution(cfg.ReplaceRegexMatch.Substitution)
+		}
 		if err != nil {
 			slog.Warn("[Request Rewrite]: Invalid path regex", "pattern", cfg.ReplaceRegexMatch.Pattern, "error", err)
 			return currentPath
 		}
-		substitution := normalizeRegexSubstitution(cfg.ReplaceRegexMatch.Substitution)
 		return regex.ReplaceAllString(currentPath, substitution)
 	default:
 		slog.Warn("[Request Rewrite]: Unsupported path rewrite type", "type", cfg.Type)
@@ -268,7 +338,12 @@ func applyQueryRewrite(values url.Values, cfg *queryRewrite) error {
 			}
 			values[name] = updated
 		case queryActionReplaceRegex:
-			regex, err := regexp.Compile(rule.Pattern)
+			regex, err := rule.compiledRe, rule.regexErr
+			substitution := rule.normSub
+			if regex == nil && err == nil {
+				regex, err = regexp.Compile(rule.Pattern)
+				substitution = normalizeRegexSubstitution(rule.Substitution)
+			}
 			if err != nil {
 				return fmt.Errorf("invalid query regex pattern: %w", err)
 			}
@@ -276,7 +351,6 @@ func applyQueryRewrite(values url.Values, cfg *queryRewrite) error {
 			if !exists || len(vals) == 0 {
 				break
 			}
-			substitution := normalizeRegexSubstitution(rule.Substitution)
 			updated := make([]string, 0, len(vals))
 			for _, v := range vals {
 				updated = append(updated, regex.ReplaceAllString(v, substitution))
@@ -311,8 +385,7 @@ func normalizeRegexSubstitution(value string) string {
 		return value
 	}
 	// Convert RE2-style \1 to Go's $1 replacement syntax.
-	re := regexp.MustCompile(`\\([0-9]+)`)
-	return re.ReplaceAllString(value, `$$$1`)
+	return regexSubPattern.ReplaceAllString(value, `$$$1`)
 }
 
 func isAllowedMethod(method string) bool {
@@ -356,9 +429,15 @@ func (p *RequestRewritePolicy) OnRequestHeaders(ctx context.Context, reqCtx *pol
 // computeRewrite parses config and computes path/method rewrites from the provided request fields.
 // Called from both OnRequestHeaders and OnRequestBody to share logic without duplication.
 func (p *RequestRewritePolicy) computeRewrite(reqCtx *policy.RequestHeaderContext, params map[string]interface{}) (newPath *string, newMethod *string, err error) {
-	cfg, parseErr := parseConfig(params)
-	if parseErr != nil {
-		return nil, nil, parseErr
+	var cfg *policyConfig
+	if p != nil && p.parsed {
+		cfg = p.cfg
+	} else {
+		var parseErr error
+		cfg, parseErr = parseConfig(params)
+		if parseErr != nil {
+			return nil, nil, parseErr
+		}
 	}
 
 	if cfg == nil {
@@ -396,7 +475,7 @@ func (p *RequestRewritePolicy) computeRewrite(reqCtx *policy.RequestHeaderContex
 	}
 
 	if finalPath != originalPath {
-		slog.Info("[Request Rewrite]: Scheduling path rewrite", "from", originalPath, "to", finalPath)
+		slog.Debug("[Request Rewrite]: Scheduling path rewrite", "from", originalPath, "to", finalPath)
 		newPath = &finalPath
 	}
 
@@ -406,7 +485,7 @@ func (p *RequestRewritePolicy) computeRewrite(reqCtx *policy.RequestHeaderContex
 		if !isAllowedMethod(method) {
 			return nil, nil, fmt.Errorf("invalid methodRewrite value: unsupported method: %s", method)
 		}
-		slog.Info("[Request Rewrite]: Scheduling method rewrite", "method", method)
+		slog.Debug("[Request Rewrite]: Scheduling method rewrite", "method", method)
 		newMethod = &method
 	}
 
@@ -462,7 +541,10 @@ func matchHeader(reqCtx *policy.RequestHeaderContext, matcher headerMatcher) boo
 		}
 		return false
 	case matchTypeRegex:
-		regex, err := regexp.Compile(matcher.Value)
+		regex, err := matcher.compiledRe, matcher.regexErr
+		if regex == nil && err == nil {
+			regex, err = regexp.Compile(matcher.Value)
+		}
 		if err != nil {
 			slog.Warn("[Request Rewrite]: Invalid header regex", "name", name, "pattern", matcher.Value, "error", err)
 			return false
