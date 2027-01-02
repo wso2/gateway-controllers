@@ -250,6 +250,19 @@ func (e *CostExtractor) extractFromResponseBody(respCtx *policy.ResponseContext,
 }
 
 // isRequestPhaseSource returns true if the source type is available during request phase
+// isKnownCostSourceType reports whether t is a type the extractor handles. Each of these has a
+// case in the request or response extraction switch; anything else falls through to the
+// unsupported-type default, which returns no cost.
+func isKnownCostSourceType(t CostSourceType) bool {
+	switch t {
+	case CostSourceRequestHeader, CostSourceRequestMetadata, CostSourceRequestBody, CostSourceRequestCEL,
+		CostSourceResponseHeader, CostSourceResponseMetadata, CostSourceResponseBody, CostSourceResponseCEL:
+		return true
+	default:
+		return false
+	}
+}
+
 func isRequestPhaseSource(t CostSourceType) bool {
 	switch t {
 	case CostSourceRequestHeader, CostSourceRequestMetadata, CostSourceRequestBody, CostSourceRequestCEL:
@@ -691,9 +704,10 @@ func parseCostExtractionConfig(raw interface{}) (*CostExtractionConfig, error) {
 	// Parse sources
 	sourcesRaw, ok := costExtractionMap["sources"].([]interface{})
 	if !ok || len(sourcesRaw) == 0 {
-		// No sources configured but enabled - disable it
-		config.Enabled = false
-		return config, nil
+		// Enabled with nothing to read a cost from would charge the default for every
+		// request while the configuration says a cost is being measured, so it is refused
+		// at deployment rather than quietly turned off.
+		return nil, fmt.Errorf("costExtraction is enabled but declares no sources")
 	}
 
 	config.Sources = make([]CostSource, 0, len(sourcesRaw))
@@ -706,6 +720,12 @@ func parseCostExtractionConfig(raw interface{}) (*CostExtractionConfig, error) {
 		sourceType, ok := sourceMap["type"].(string)
 		if !ok {
 			continue
+		}
+
+		// A type the extractor does not handle yields no cost at runtime, so accepting it here
+		// would leave the quota measuring nothing while its configuration says it measures.
+		if !isKnownCostSourceType(CostSourceType(sourceType)) {
+			return nil, fmt.Errorf("sources[%d]: unknown type '%s'", i, sourceType)
 		}
 
 		source := CostSource{
@@ -748,7 +768,11 @@ func parseCostExtractionConfig(raw interface{}) (*CostExtractionConfig, error) {
 	}
 
 	if len(config.Sources) == 0 {
-		config.Enabled = false
+		// Every entry was skipped because it is not a map carrying a string 'type', so the
+		// list names nothing this policy can read a cost from. Turning cost extraction off
+		// here would leave the deployment measuring no cost while its configuration says it
+		// does, so the configuration is refused instead.
+		return nil, fmt.Errorf("costExtraction is enabled but no entry in sources is a usable source; each source needs a 'type'")
 	}
 
 	return config, nil

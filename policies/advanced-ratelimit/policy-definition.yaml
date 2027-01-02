@@ -153,6 +153,17 @@ parameters:
               Configures per-quota dynamic cost extraction from request or response data.
               Values from successful sources are summed after multipliers.
             additionalProperties: false
+            allOf:
+              - if:
+                  required: ["enabled"]
+                  properties:
+                    enabled:
+                      const: true
+                then:
+                  required: ["sources"]
+                  properties:
+                    sources:
+                      minItems: 1
             properties:
               enabled:
                 type: boolean

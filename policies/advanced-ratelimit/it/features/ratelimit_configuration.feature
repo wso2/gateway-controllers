@@ -78,9 +78,9 @@ Feature: Advanced rate limit configuration validation and lifecycle
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
 
-  # The documentation requires sources once cost extraction is enabled, but the schema accepts a
-  # quota without any and the policy silently charges the default cost.
-  @known-issue
+  # The documentation requires sources once cost extraction is enabled, so a quota that enables it
+  # without any is refused at deployment: the schema requires sources, and the parser refuses a
+  # list with no usable source.
   Scenario: Cost extraction that is enabled without any source is refused at deployment
     Given I generate a unique value from "arl-cost-no-sources" and store it as "apiName"
     And I generate a unique API version from "arl-cost-no-sources" and store it as "apiVersion"
