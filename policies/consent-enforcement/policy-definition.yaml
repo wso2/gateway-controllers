@@ -1,0 +1,159 @@
+name: consent-enforcement
+version: v1.0.0
+displayName: Consent Enforcement
+description: |
+  Validates each request against an Open Banking consent service.
+
+  Per request it extracts the consent id from the bearer token, builds a signed
+  JWT describing the call (headers, body, consent id, elected resource, user and
+  client), POSTs it to the consent validation service, and acts on the verdict:
+  allow -- optionally replacing the request body with the service's
+  modifiedPayload and attaching consentInformation as a header -- or reject with
+  the service's own error code, message and status.
+
+  THIS MAKES A BLOCKING OUTBOUND CALL ON THE REQUEST PATH. Every request to a
+  route carrying this policy waits for the consent service, so its latency and
+  availability become this API's.
+
+  It must run AFTER an authentication policy: the consent id is read from the
+  token WITHOUT verifying its signature.
+
+  Every rejection carries a stable CSE-<n> error code. The README describes
+  each one and what to do about it.
+
+    CSE-101..106  the consent id could not be read from the token
+                  (all six return the same description; the code says which)
+    CSE-201       the request body is not a JSON object
+    CSE-301..302  the validation request could not be signed
+    CSE-401..407  the consent validation service could not be used
+    CSE-501       the service said the consent is NOT VALID -- the only code
+                  that means a genuine denial
+    CSE-901       the policy is misconfigured
+
+  Rejections carry an errorCode naming the check that failed. code and title
+  keep the values the Open Banking error shape expects, so a client that
+  already parses them is unaffected.
+
+parameters:
+  type: object
+  additionalProperties: false
+  properties:
+    consentIdClaimName:
+      type: string
+      description: |
+        Name of the token claim holding the consent id. Required. A request
+        whose token lacks it is rejected with 401.
+      example: "consent_id"
+    consentServiceBaseUrl:
+      type: string
+      description: |
+        Absolute http(s) base URL of the consent validation service. Required.
+        Reached from inside the gateway-runtime container, so `localhost` is
+        that container, not your host.
+      example: "https://consent-service:9446"
+    consentValidateEndpoint:
+      type: string
+      description: Path appended to the base URL. Must start with "/".
+      default: "/api/fs/consent/validate/validate"
+    consentServiceBasicAuthCredentials:
+      type: string
+      description: |
+        Base64 of user:password, sent as `Authorization: Basic <value>` to the
+        consent service. Required. The "Basic " prefix is added by the policy.
+
+        Stored as configuration, so anyone who can read the API definition or
+        the controller database recovers it.
+    consentServiceCACertPath:
+      type: string
+      description: |
+        Optional PEM bundle of extra CAs to trust for the consent service, on
+        top of the system roots. Needed when it is behind a private CA. The path
+        is resolved inside the gateway-runtime container.
+    consentServiceVerifyHostName:
+      type: boolean
+      description: |
+        Whether the consent service's certificate must also match the host in
+        consentServiceBaseUrl. The certificate CHAIN is verified either way,
+        against the system roots plus consentServiceCACertPath; this controls
+        only the name match. Mirrors the gateway's own upstream
+        `tls.verifyHostName`.
+
+        Set it to false for a server certificate that carries no
+        subjectAltName -- Go refuses the legacy Common Name fallback outright
+        ("certificate relies on legacy Common Name field"), so with such a
+        certificate no URL can ever pass the name check. The WSO2 Identity
+        Server's default self-signed certificate is one of these.
+
+        Prefer reissuing that certificate with
+        subjectAltName = DNS:<the host in consentServiceBaseUrl> and leaving
+        this at true.
+      default: true
+    timeoutMs:
+      type: integer
+      description: Timeout for the whole consent service exchange.
+      default: 15000
+      minimum: 1
+    signingKeyPath:
+      type: string
+      description: |
+        Path to the PEM RSA private key used to sign the validation request.
+        Required, read inside the gateway-runtime container, and validated when
+        the policy is attached.
+
+        To take the key out of a WSO2 keystore:
+          keytool -importkeystore -srckeystore wso2carbon.jks \
+                  -destkeystore k.p12 -deststoretype PKCS12
+          openssl pkcs12 -in k.p12 -nodes -nocerts -legacy -out signing-key.pem
+        -legacy is required: the keystores use RC2-40-CBC, which OpenSSL 3
+        refuses without it.
+    signingAlgorithm:
+      type: string
+      description: JWS algorithm for the validation request.
+      default: RS512
+      enum: [RS256, RS384, RS512, PS256, PS384, PS512]
+    apiContext:
+      type: string
+      description: |
+        The API's context path. Sent as resourceParams.context, and stripped
+        from the request path to derive electedResource.
+      example: "/open-banking/v3.1/aisp"
+    userIdClaim:
+      type: string
+      description: Token claim used as userId in the validation request.
+      default: sub
+    clientIdHeader:
+      type: string
+      description: |
+        Header consulted first for the client id -- by default the one the
+        extract-client-id policy sets. Falls back to clientIdClaims.
+      default: x-wso2-client-id
+    clientIdClaims:
+      type: array
+      description: Token claims tried in order when the header is absent.
+      items:
+        type: string
+      default: [client_id, azp, sub]
+    tokenHeaders:
+      type: array
+      description: |
+        Headers to look for the bearer token in, tried in order. Read from the
+        downstream snapshot -- the client request as it arrived, before any
+        header-phase policy touched it -- so a policy that rewrites or moves
+        the Authorization header does not hide the token from this one.
+      items:
+        type: string
+      default: [authorization, x-forwarded-authorization]
+    infoHeaderName:
+      type: string
+      description: Header carrying consentInformation upstream when the service returns it.
+      default: Account-Request-Information
+  required:
+    - consentIdClaimName
+    - consentServiceBaseUrl
+    - consentServiceBasicAuthCredentials
+    - signingKeyPath
+
+systemParameters:
+  type: object
+  additionalProperties: false
+  properties: {}

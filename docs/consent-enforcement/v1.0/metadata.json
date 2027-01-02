@@ -1,0 +1,12 @@
+{
+  "name": "consent-enforcement",
+  "displayName": "Consent Enforcement",
+  "version": "1.0",
+  "provider": "Choreo Labs",
+  "categories": [
+    "Security",
+    "BFSI",
+    "PSD2"
+  ],
+  "description": "Validates each request against an Open Banking consent service.\nPer request it extracts the consent id from the bearer token, builds a signed JWT describing the call, POSTs it to the consent validation service, and acts on the verdict: allow, optionally replacing the request body and attaching consent information, or reject with the service's own error."
+}
